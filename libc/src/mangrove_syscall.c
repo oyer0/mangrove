@@ -754,6 +754,20 @@ static usize terminal_append_u32_decimal(char *buffer, usize offset,
     return offset;
 }
 
+static usize terminal_format_color_style(char *buffer, u32 foreground,
+                                         u32 background)
+{
+    usize length = 0U;
+
+    buffer[length++] = '\x1b';
+    buffer[length++] = '[';
+    length = terminal_append_u32_decimal(buffer, length, foreground);
+    buffer[length++] = ';';
+    length = terminal_append_u32_decimal(buffer, length, background);
+    buffer[length++] = 'c';
+    return length;
+}
+
 static mg_result_t terminal_emit_position(u32 row, u32 column)
 {
     mg_terminal_size_t size = {0};
@@ -768,26 +782,23 @@ static mg_result_t terminal_emit_position(u32 row, u32 column)
         return MG_ERR_BAD_ARGUMENT;
 
     sequence[length++] = '\x1b';
-    sequence[length++] = '{';
-    sequence[length++] = 'a';
-    sequence[length++] = 't';
-    sequence[length++] = ':';
-    length = terminal_append_u32_decimal(sequence, length, row + 1U);
-    sequence[length++] = ',';
+    sequence[length++] = '[';
     length = terminal_append_u32_decimal(sequence, length, column + 1U);
-    sequence[length++] = '}';
+    sequence[length++] = ';';
+    length = terminal_append_u32_decimal(sequence, length, row + 1U);
+    sequence[length++] = 'p';
     return terminal_write_control_bytes(sequence, length);
 }
 
 mg_result_t terminal_alternate_enter(void)
 {
-    static const char sequence[] = "\x1b{alt}";
+    static const char sequence[] = "\x1b[av";
     return terminal_emit_control(sequence, sizeof(sequence) - 1U);
 }
 
 mg_result_t terminal_alternate_leave(void)
 {
-    static const char sequence[] = "\x1b{main}";
+    static const char sequence[] = "\x1b[mv";
     return terminal_emit_control(sequence, sizeof(sequence) - 1U);
 }
 
@@ -798,21 +809,21 @@ mg_result_t terminal_cursor_move(u32 row, u32 column)
 
 mg_result_t terminal_cursor_set_visible(bool visible)
 {
-    static const char show[] = "\x1b{show}";
-    static const char hide[] = "\x1b{hide}";
+    static const char show[] = "\x1b[sk";
+    static const char hide[] = "\x1b[hk";
     return visible ? terminal_emit_control(show, sizeof(show) - 1U) :
                      terminal_emit_control(hide, sizeof(hide) - 1U);
 }
 
 mg_result_t terminal_clear_line(void)
 {
-    static const char sequence[] = "\x1b{cll}";
+    static const char sequence[] = "\x1b[we";
     return terminal_emit_control(sequence, sizeof(sequence) - 1U);
 }
 
 mg_result_t terminal_clear_to_end(void)
 {
-    static const char sequence[] = "\x1b{cleol}";
+    static const char sequence[] = "\x1b[re";
     return terminal_emit_control(sequence, sizeof(sequence) - 1U);
 }
 
@@ -820,7 +831,7 @@ mg_result_t terminal_clear_screen(void)
 {
     /* Screen clearing and cursor positioning are distinct stream operations.
      * Preserve the userspace helper's clear-and-home contract explicitly. */
-    static const char sequence[] = "\x1b{cls}\x1b{at:1,1}";
+    static const char sequence[] = "\x1b[se\x1b[p";
     return terminal_emit_control(sequence, sizeof(sequence) - 1U);
 }
 
@@ -922,15 +933,10 @@ mg_result_t terminal_write_styled(const void *buffer, usize length,
                                   mg_terminal_color_t foreground,
                                   mg_terminal_color_t background)
 {
-    static const char *const colors[MG_TERMINAL_COLOR_COUNT] = {
-        "black", "red", "green", "yellow", "blue", "magenta", "cyan",
-        "l_gray", "d_gray", "b_red", "b_green", "b_yellow", "b_blue",
-        "b_magenta", "b_cyan", "white"
-    };
-    static const char reset[] = "\x1b{reset}";
+    static const char reset[] = "\x1b[c";
     mg_terminal_capabilities_t capabilities = {0};
-    char prefix[40];
-    usize prefix_length = 0U;
+    char prefix[16];
+    usize prefix_length;
     mg_result_t result;
     mg_result_t text_result;
     mg_result_t reset_result;
@@ -945,22 +951,7 @@ mg_result_t terminal_write_styled(const void *buffer, usize length,
     if (!(capabilities.capabilities & MG_TERMINAL_CAP_INTERACTIVE_OUTPUT))
         return console_write_literal(buffer, length);
 
-    prefix[prefix_length++] = '\x1b';
-    prefix[prefix_length++] = '{';
-    prefix[prefix_length++] = 'f';
-    prefix[prefix_length++] = 'g';
-    prefix[prefix_length++] = ':';
-    for (const char *name = colors[foreground]; *name; name++)
-        prefix[prefix_length++] = *name;
-    prefix[prefix_length++] = '}';
-    prefix[prefix_length++] = '\x1b';
-    prefix[prefix_length++] = '{';
-    prefix[prefix_length++] = 'b';
-    prefix[prefix_length++] = 'g';
-    prefix[prefix_length++] = ':';
-    for (const char *name = colors[background]; *name; name++)
-        prefix[prefix_length++] = *name;
-    prefix[prefix_length++] = '}';
+    prefix_length = terminal_format_color_style(prefix, foreground, background);
 
     result = terminal_write_control_bytes(prefix, prefix_length);
     if (result != MG_OK) return result;
@@ -975,19 +966,9 @@ mg_result_t terminal_write_styled(const void *buffer, usize length,
 mg_result_t terminal_write_semantic(const void *buffer, usize length,
                                     mg_terminal_style_role_t role)
 {
-    static const char *const styles[MG_TERMINAL_STYLE_COUNT] = {
-        "\x1b{reset}", "\x1b{fg:b_blue}\x1b{bg:black}",
-        "\x1b{err}", "\x1b{warn}", "\x1b{ok}", "\x1b{head}"
-    };
-    static const usize style_lengths[MG_TERMINAL_STYLE_COUNT] = {
-        sizeof("\x1b{reset}") - 1U,
-        sizeof("\x1b{fg:b_blue}\x1b{bg:black}") - 1U,
-        sizeof("\x1b{err}") - 1U,
-        sizeof("\x1b{warn}") - 1U,
-        sizeof("\x1b{ok}") - 1U,
-        sizeof("\x1b{head}") - 1U
-    };
-    static const char reset[] = "\x1b{reset}";
+    static const char reset[] = "\x1b[c";
+    char style_sequence[16];
+    usize style_length;
     mg_terminal_capabilities_t capabilities = {0};
     mg_result_t result;
     mg_result_t text_result;
@@ -1001,7 +982,17 @@ mg_result_t terminal_write_semantic(const void *buffer, usize length,
     if (!(capabilities.capabilities & MG_TERMINAL_CAP_INTERACTIVE_OUTPUT))
         return console_write_literal(buffer, length);
 
-    result = terminal_write_control_bytes(styles[role], style_lengths[role]);
+    if (role == MG_TERMINAL_STYLE_DEFAULT) {
+        style_sequence[0] = '\x1b';
+        style_sequence[1] = '[';
+        style_sequence[2] = 'c';
+        style_length = 3U;
+    } else {
+        mg_terminal_style_t style = mg_terminal_style_for_role(role);
+        style_length = terminal_format_color_style(style_sequence,
+            (u32)style.foreground, (u32)style.background);
+    }
+    result = terminal_write_control_bytes(style_sequence, style_length);
     if (result != MG_OK) return result;
     text_result = console_write_literal(buffer, length);
     reset_result = terminal_write_control_bytes(reset, sizeof(reset) - 1U);

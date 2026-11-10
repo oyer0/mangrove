@@ -6,9 +6,9 @@
 #include <terminal_colors.h>
 
 /* Versioned native terminal input, geometry, and presentation ABI. Ordinary
- * output controls use the canonical ESC{...} stream through stdout; the
- * libc helpers below encode that stream rather than issuing a second set of
- * output-control syscalls. */
+ * output controls use the native ESC-[ stream through stdout; the libc
+ * helpers below encode that stream rather than issuing separate control
+ * syscalls. */
 #define MG_TERMINAL_API_VERSION 1U
 #define MG_TERMINAL_WAIT_FOREVER 0xFFFFFFFFU
 
@@ -155,8 +155,8 @@ typedef struct PACKED {
 #define MG_TERMINAL_MODIFIER_RIGHT_ALT   (1U << 6)
 #define MG_TERMINAL_MODIFIER_RIGHT_GUI   (1U << 7)
 
-/* Output-control conveniences in the C library emit canonical ESC{...}
- * commands to stdout. They do not write to the framebuffer or bypass
+/* Output-control conveniences in the C library emit native ESC-[ commands
+ * to stdout. They do not write to the framebuffer or bypass
  * redirection. The styled-write helpers emit literal payload bytes between
  * control commands and finish in the default style. */
 mg_result_t terminal_alternate_enter(void);
@@ -185,7 +185,7 @@ mg_result_t terminal_input_raw(bool enabled);
 mg_result_t terminal_update_begin(void);
 mg_result_t terminal_update_end(void);
 
-/* These convenience helpers use the canonical output stream. Payload bytes
+/* These convenience helpers use the native output-control stream. Payload bytes
  * are written literally, so text containing ESC cannot invoke controls. A
  * redirected stdout receives only payload text. The helper resets stream
  * style to the default after a successful styled write. */

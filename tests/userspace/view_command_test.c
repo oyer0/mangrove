@@ -129,9 +129,9 @@ static void test_read_only_pager_handoff_and_errors(void)
     assert(view_program_main(2, args) != 0 && !pager_called);
 
     {
-        char *hostile[] = {"view", "\x1b{cls}", NULL};
+        char *hostile[] = {"view", "\x1b[se", NULL};
         static const char expected[] =
-            "view: \x1b{cls}: test error\n";
+            "view: \x1b[se: test error\n";
 
         reset();
         file_result = MG_ERR_ACCESS_DENIED;
@@ -145,9 +145,9 @@ static void test_read_only_pager_handoff_and_errors(void)
     assert(view_program_main(2, args) != 0 && pager_called);
 
     {
-        char *hostile[] = {"view", "\x1b{at:1,1}", NULL};
+        char *hostile[] = {"view", "\x1b[p", NULL};
         static const char expected[] =
-            "view: could not display \x1b{at:1,1}: test error\n";
+            "view: could not display \x1b[p: test error\n";
 
         reset();
         pager_result = MG_ERR_IO;

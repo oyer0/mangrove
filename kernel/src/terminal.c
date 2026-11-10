@@ -1014,8 +1014,12 @@ static void terminal_put_codepoint_with_colors_locked(u32 codepoint,
     if (!terminal.batch_active) terminal_cursor_hide_locked();
 
     /* Literal writes and rejected native commands render ESC visibly instead
-     * of allowing it to start a different control language such as ANSI/CSI. */
+     * of interpreting it as a terminal-control prefix. */
     if (codepoint == 0x1BU) codepoint = 0xfffdU;
+
+    /* BEL is the protocol's attention request. Pith has no audio or
+     * notification backend, so consume it without altering terminal cells. */
+    if (codepoint == 0x07U) return;
 
     if (codepoint == '\r') {
         terminal.cursor_col = 0;
@@ -1241,81 +1245,6 @@ static void terminal_clear_locked(void) {
                           terminal_color_pixel(terminal.bg_color));
     terminal.vram_valid = true;
     terminal.cursor_visible = false;
-    terminal_reset_dirty();
-    terminal_mark_all_dirty();
-    if (!terminal.batch_active) {
-        terminal_cursor_show_locked();
-        terminal_flush_dirty_locked();
-    }
-}
-
-/* Clear the visible screen without moving the logical cursor. On the live
- * normal screen, preserve the vacated viewport by advancing the ring origin;
- * on a historical view, blank only the presentation. Clear-and-home remains
- * a separate operation. */
-static void terminal_clear_visible_locked(void)
-{
-    terminal_overlay_clear_locked(false);
-    terminal_cursor_hide_locked();
-
-    if (!terminal_view_is_live_locked()) {
-        /* A clear while viewing history is a presentation-only blank page.
-         * Keep every retained cell intact so returning to live or navigating
-         * again can reveal the original output. */
-        terminal.history_view_cleared = true;
-        terminal.history_view_clear_bg_color = terminal.bg_color;
-        framebuffer_fill_rows(0U, terminal.height,
-                              terminal_color_pixel(terminal.bg_color));
-        terminal.vram_valid = true;
-        terminal.pending_scroll_rows = 0U;
-        terminal.viewport_redraw_pending = false;
-        terminal_reset_dirty();
-        terminal_mark_all_dirty();
-        if (!terminal.batch_active) {
-            terminal_cursor_show_locked();
-            terminal_flush_dirty_locked();
-        }
-        return;
-    }
-
-    if (!terminal.alternate_active && terminal.visible_rows != 0U) {
-        /* Preserve the rows that were visible immediately before cls by
-         * advancing the live origin one viewport. They become the newest
-         * history rows; only ring capacity pressure may evict older output.
-         * Keep the cursor's screen row and column while assigning it to the
-         * fresh live viewport, so a later write does not target history. */
-        u32 cursor_row = phys_to_live_screen_row(terminal.cursor_phys_row);
-        u32 capacity = terminal_history_capacity_locked();
-        u32 available = capacity > terminal.history_rows ?
-                        capacity - terminal.history_rows : 0U;
-
-        if (cursor_row >= terminal.visible_rows)
-            cursor_row = terminal.visible_rows - 1U;
-        terminal.live_top_row_idx =
-            (terminal.live_top_row_idx + terminal.visible_rows) %
-            TERMINAL_BUFFER_ROWS;
-        terminal.top_row_idx = terminal.live_top_row_idx;
-        terminal.history_rows = terminal.visible_rows > available ?
-                                capacity :
-                                terminal.history_rows + terminal.visible_rows;
-        terminal.cursor_phys_row = live_screen_to_phys_row(cursor_row);
-        terminal.history_view_cleared = false;
-    }
-
-    /* On the normal screen, these are fresh ring rows after advancing the
-     * live viewport. On the alternate screen retain its existing clear
-     * behavior; its owner manages navigation and the saved normal ring is
-     * restored when the alternate screen closes. */
-    for (u32 row = 0U; row < terminal.visible_rows; row++)
-        terminal_clear_phys_row(screen_to_phys_row(row), terminal.bg_color);
-
-    /* The framebuffer now represents the blank logical viewport. Discard
-     * deferred scroll copies from the old pixels and present the final rows
-     * through the normal dirty-span path. */
-    framebuffer_fill_rows(0U, terminal.height,
-                          terminal_color_pixel(terminal.bg_color));
-    terminal.vram_valid = true;
-    terminal.pending_scroll_rows = 0U;
     terminal_reset_dirty();
     terminal_mark_all_dirty();
     if (!terminal.batch_active) {
@@ -1621,125 +1550,14 @@ i64 terminal_write_semantic_for_process(u64 process_id, const char *buffer,
 }
 
 typedef enum {
-    TERMINAL_ESCAPE_FOREGROUND,
-    TERMINAL_ESCAPE_BACKGROUND,
-    TERMINAL_ESCAPE_WARNING,
-    TERMINAL_ESCAPE_ERROR,
-    TERMINAL_ESCAPE_SUCCESS,
-    TERMINAL_ESCAPE_HEADING,
-    TERMINAL_ESCAPE_RESET,
-    TERMINAL_ESCAPE_POSITION,
-    TERMINAL_ESCAPE_MOVE_UP,
-    TERMINAL_ESCAPE_MOVE_DOWN,
-    TERMINAL_ESCAPE_MOVE_LEFT,
-    TERMINAL_ESCAPE_MOVE_RIGHT,
-    TERMINAL_ESCAPE_HIDE_CURSOR,
-    TERMINAL_ESCAPE_SHOW_CURSOR,
-    TERMINAL_ESCAPE_CLEAR_SCREEN,
-    TERMINAL_ESCAPE_CLEAR_LINE,
-    TERMINAL_ESCAPE_CLEAR_TO_END,
-    TERMINAL_ESCAPE_ALT_SCREEN,
-    TERMINAL_ESCAPE_MAIN_SCREEN,
-} terminal_escape_kind_t;
+    TERMINAL_MOVE_UP,
+    TERMINAL_MOVE_DOWN,
+    TERMINAL_MOVE_LEFT,
+    TERMINAL_MOVE_RIGHT,
+} terminal_move_direction_t;
 
-typedef struct {
-    terminal_escape_kind_t kind;
-    u32 first;
-    u32 second;
-} terminal_escape_command_t;
-
-static bool terminal_escape_name(const u8 *text, u32 length,
-                                 const char *name)
-{
-    u32 index = 0U;
-    while (name[index]) {
-        if (index >= length || text[index] != (u8)name[index]) return false;
-        index++;
-    }
-    return index == length;
-}
-
-static bool terminal_escape_color(const u8 *text, u32 length, u32 *out_color)
-{
-    static const char *const names[TERMINAL_COLOR_COUNT] = {
-        "black", "red", "green", "yellow", "blue", "magenta", "cyan",
-        "l_gray", "d_gray", "b_red", "b_green", "b_yellow", "b_blue",
-        "b_magenta", "b_cyan", "white"
-    };
-
-    if (!text || !out_color) return false;
-    for (u32 color = 0U; color < TERMINAL_COLOR_COUNT; color++) {
-        if (terminal_escape_name(text, length, names[color])) {
-            *out_color = color;
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool terminal_escape_semantic_style(const u8 *text, u32 length,
-                                           terminal_escape_kind_t *out_kind)
-{
-    if (!text || !out_kind) return false;
-    if (terminal_escape_name(text, length, "warn"))
-        *out_kind = TERMINAL_ESCAPE_WARNING;
-    else if (terminal_escape_name(text, length, "err"))
-        *out_kind = TERMINAL_ESCAPE_ERROR;
-    else if (terminal_escape_name(text, length, "ok"))
-        *out_kind = TERMINAL_ESCAPE_SUCCESS;
-    else if (terminal_escape_name(text, length, "head"))
-        *out_kind = TERMINAL_ESCAPE_HEADING;
-    else return false;
-    return true;
-}
-
-static bool terminal_escape_plain_command(const u8 *text, u32 length,
-                                          terminal_escape_kind_t *out_kind)
-{
-    if (!text || !out_kind) return false;
-    if (terminal_escape_name(text, length, "reset"))
-        *out_kind = TERMINAL_ESCAPE_RESET;
-    else if (terminal_escape_name(text, length, "warn") ||
-             terminal_escape_name(text, length, "err") ||
-             terminal_escape_name(text, length, "ok") ||
-             terminal_escape_name(text, length, "head"))
-        return terminal_escape_semantic_style(text, length, out_kind);
-    else if (terminal_escape_name(text, length, "cls"))
-        *out_kind = TERMINAL_ESCAPE_CLEAR_SCREEN;
-    else if (terminal_escape_name(text, length, "cll"))
-        *out_kind = TERMINAL_ESCAPE_CLEAR_LINE;
-    else if (terminal_escape_name(text, length, "cleol"))
-        *out_kind = TERMINAL_ESCAPE_CLEAR_TO_END;
-    else if (terminal_escape_name(text, length, "hide"))
-        *out_kind = TERMINAL_ESCAPE_HIDE_CURSOR;
-    else if (terminal_escape_name(text, length, "show"))
-        *out_kind = TERMINAL_ESCAPE_SHOW_CURSOR;
-    else if (terminal_escape_name(text, length, "alt"))
-        *out_kind = TERMINAL_ESCAPE_ALT_SCREEN;
-    else if (terminal_escape_name(text, length, "main"))
-        *out_kind = TERMINAL_ESCAPE_MAIN_SCREEN;
-    else return false;
-    return true;
-}
-
-static bool terminal_escape_motion(const u8 *text, u32 length,
-                                   terminal_escape_kind_t *out_kind)
-{
-    if (!text || !out_kind) return false;
-    if (terminal_escape_name(text, length, "up"))
-        *out_kind = TERMINAL_ESCAPE_MOVE_UP;
-    else if (terminal_escape_name(text, length, "down"))
-        *out_kind = TERMINAL_ESCAPE_MOVE_DOWN;
-    else if (terminal_escape_name(text, length, "left"))
-        *out_kind = TERMINAL_ESCAPE_MOVE_LEFT;
-    else if (terminal_escape_name(text, length, "right"))
-        *out_kind = TERMINAL_ESCAPE_MOVE_RIGHT;
-    else return false;
-    return true;
-}
-
-static bool terminal_escape_unsigned(const u8 *text, u32 length,
-                                     u32 *out_value)
+static bool terminal_parse_unsigned(const u8 *text, u32 length,
+                                    u32 *out_value)
 {
     u32 value = 0U;
 
@@ -1753,68 +1571,6 @@ static bool terminal_escape_unsigned(const u8 *text, u32 length,
     }
     *out_value = value;
     return true;
-}
-
-/* The sequence includes ESC and the braces. A full command is validated
- * before this returns true or any terminal state is changed. */
-static bool terminal_escape_parse(const u8 *sequence, u16 length,
-                                  terminal_escape_command_t *out_command)
-{
-    const u8 *body;
-    u32 body_length;
-    u32 colon = 0U;
-    const u8 *argument;
-    u32 argument_length;
-    u32 value;
-
-    if (!sequence || !out_command || length < 4U ||
-        length > TERMINAL_ESCAPE_SEQUENCE_MAX || sequence[0] != 0x1bU ||
-        sequence[1] != '{' || sequence[length - 1U] != '}') return false;
-    body = sequence + 2U;
-    body_length = length - 3U;
-    while (colon < body_length && body[colon] != ':') colon++;
-    if (colon == body_length) {
-        if (!terminal_escape_plain_command(body, body_length,
-                                           &out_command->kind)) return false;
-        out_command->first = out_command->second = 0U;
-        return true;
-    }
-
-    argument = body + colon + 1U;
-    argument_length = body_length - colon - 1U;
-    if (!argument_length) return false;
-    if (terminal_escape_name(body, colon, "fg") ||
-        terminal_escape_name(body, colon, "bg")) {
-        if (!terminal_escape_color(argument, argument_length, &value))
-            return false;
-        out_command->kind = terminal_escape_name(body, colon, "fg") ?
-            TERMINAL_ESCAPE_FOREGROUND : TERMINAL_ESCAPE_BACKGROUND;
-        out_command->first = value;
-        out_command->second = 0U;
-        return true;
-    }
-    if (terminal_escape_name(body, colon, "at")) {
-        u32 comma = 0U;
-        while (comma < argument_length && argument[comma] != ',') comma++;
-        if (comma == argument_length || !comma || comma + 1U >= argument_length ||
-            !terminal_escape_unsigned(argument, comma, &value) || !value ||
-            !terminal_escape_unsigned(argument + comma + 1U,
-                                      argument_length - comma - 1U,
-                                      &out_command->second) ||
-            !out_command->second)
-            return false;
-        out_command->kind = TERMINAL_ESCAPE_POSITION;
-        out_command->first = value;
-        return true;
-    }
-    if (terminal_escape_motion(body, colon, &out_command->kind)) {
-        if (!terminal_escape_unsigned(argument, argument_length, &value) ||
-            !value) return false;
-        out_command->first = value;
-        out_command->second = 0U;
-        return true;
-    }
-    return false;
 }
 
 typedef struct {
@@ -1890,8 +1646,8 @@ static bool terminal_csi_style_parse(const u8 *sequence, u16 length,
                                      terminal_csi_style_t *out_style)
 {
     u32 body_length;
-    u32 token_starts[TERMINAL_ESCAPE_SEQUENCE_MAX / 2U + 1U];
-    u32 token_lengths[TERMINAL_ESCAPE_SEQUENCE_MAX / 2U + 1U];
+    u32 token_starts[TERMINAL_CONTROL_SEQUENCE_MAX / 2U + 1U];
+    u32 token_lengths[TERMINAL_CONTROL_SEQUENCE_MAX / 2U + 1U];
     u32 token_count = 0U;
     u32 start = 2U;
     u32 color_fields = 0U;
@@ -1899,7 +1655,7 @@ static bool terminal_csi_style_parse(const u8 *sequence, u16 length,
     terminal_csi_style_t style = {0};
 
     if (!sequence || !out_style || length < 3U ||
-        length > TERMINAL_ESCAPE_SEQUENCE_MAX || sequence[0] != 0x1bU ||
+        length > TERMINAL_CONTROL_SEQUENCE_MAX || sequence[0] != 0x1bU ||
         sequence[1] != '[' || sequence[length - 1U] != 'c') return false;
     body_length = length - 3U;
     if (!body_length) {
@@ -2018,7 +1774,7 @@ static bool terminal_csi_cursor_parse(const u8 *sequence, u16 length,
     terminal_csi_cursor_t command = {0};
 
     if (!sequence || !out_command || length < 3U ||
-        length > TERMINAL_ESCAPE_SEQUENCE_MAX || sequence[0] != 0x1bU ||
+        length > TERMINAL_CONTROL_SEQUENCE_MAX || sequence[0] != 0x1bU ||
         sequence[1] != '[') return false;
     body = sequence + 2U;
     body_length = length - 3U;
@@ -2028,7 +1784,7 @@ static bool terminal_csi_cursor_parse(const u8 *sequence, u16 length,
             command.kind = TERMINAL_CSI_CURSOR_MOVE;
             command.direction = final;
             if (!body_length) command.first = 1U;
-            else if (!terminal_escape_unsigned(body, body_length,
+            else if (!terminal_parse_unsigned(body, body_length,
                                                &command.first) ||
                      !command.first) return false;
             break;
@@ -2043,10 +1799,10 @@ static bool terminal_csi_cursor_parse(const u8 *sequence, u16 length,
                 while (separator < body_length && body[separator] != ';')
                     separator++;
                 if (!separator || separator + 1U >= body_length ||
-                    !terminal_escape_unsigned(body, separator,
+                    !terminal_parse_unsigned(body, separator,
                                               &command.first) ||
                     !command.first ||
-                    !terminal_escape_unsigned(body + separator + 1U,
+                    !terminal_parse_unsigned(body + separator + 1U,
                         body_length - separator - 1U, &command.second) ||
                     !command.second)
                     return false;
@@ -2054,7 +1810,7 @@ static bool terminal_csi_cursor_parse(const u8 *sequence, u16 length,
             break;
         case 'x': case 'y':
             if (!body_length ||
-                !terminal_escape_unsigned(body, body_length,
+                !terminal_parse_unsigned(body, body_length,
                                           &command.first) || !command.first)
                 return false;
             command.kind = final == 'x' ? TERMINAL_CSI_CURSOR_COLUMN :
@@ -2116,13 +1872,13 @@ static bool terminal_csi_cursor_apply_locked(u64 process_id,
         case TERMINAL_CSI_CURSOR_MOVE:
             switch (command->direction) {
                 case 'U': return terminal_move_cursor_relative_locked(
-                    TERMINAL_ESCAPE_MOVE_UP, command->first);
+                    TERMINAL_MOVE_UP, command->first);
                 case 'D': return terminal_move_cursor_relative_locked(
-                    TERMINAL_ESCAPE_MOVE_DOWN, command->first);
+                    TERMINAL_MOVE_DOWN, command->first);
                 case 'L': return terminal_move_cursor_relative_locked(
-                    TERMINAL_ESCAPE_MOVE_LEFT, command->first);
+                    TERMINAL_MOVE_LEFT, command->first);
                 case 'R': return terminal_move_cursor_relative_locked(
-                    TERMINAL_ESCAPE_MOVE_RIGHT, command->first);
+                    TERMINAL_MOVE_RIGHT, command->first);
                 default: return false;
             }
         case TERMINAL_CSI_CURSOR_POSITION:
@@ -2204,7 +1960,7 @@ static bool terminal_csi_positive_number(const u8 *text, u32 length,
         *out_value = default_value;
         return true;
     }
-    return terminal_escape_unsigned(text, length, out_value) && *out_value;
+    return terminal_parse_unsigned(text, length, out_value) && *out_value;
 }
 
 static bool terminal_csi_count_selector(const u8 *body, u32 length,
@@ -2224,7 +1980,7 @@ static bool terminal_csi_extended_parse(const u8 *sequence, u16 length,
     terminal_csi_extended_t command = {0};
 
     if (!sequence || !out_command || length < 3U ||
-        length > TERMINAL_ESCAPE_SEQUENCE_MAX || sequence[0] != 0x1bU ||
+        length > TERMINAL_CONTROL_SEQUENCE_MAX || sequence[0] != 0x1bU ||
         sequence[1] != '[') return false;
     body = sequence + 2U;
     body_length = length - 3U;
@@ -2616,16 +2372,16 @@ static bool terminal_move_cursor_relative_locked(u32 direction, u32 amount)
              terminal.cursor_col : last_column;
 
     switch (direction) {
-        case TERMINAL_ESCAPE_MOVE_UP:
+        case TERMINAL_MOVE_UP:
             row = amount > row ? 0U : row - amount;
             break;
-        case TERMINAL_ESCAPE_MOVE_DOWN:
+        case TERMINAL_MOVE_DOWN:
             row = amount > last_row - row ? last_row : row + amount;
             break;
-        case TERMINAL_ESCAPE_MOVE_LEFT:
+        case TERMINAL_MOVE_LEFT:
             column = amount > column ? 0U : column - amount;
             break;
-        case TERMINAL_ESCAPE_MOVE_RIGHT:
+        case TERMINAL_MOVE_RIGHT:
             column = amount > last_column - column ?
                      last_column : column + amount;
             break;
@@ -2633,95 +2389,6 @@ static bool terminal_move_cursor_relative_locked(u32 direction, u32 amount)
             return false;
     }
     return terminal_move_cursor_locked(row, column);
-}
-
-static bool terminal_escape_apply_locked(u64 process_id,
-                                         terminal_output_state_t *state,
-                                         const terminal_escape_command_t *command)
-{
-    terminal_style_t style;
-
-    if (!terminal_process_controls_locked(process_id) || !state || !command)
-        return false;
-    switch (command->kind) {
-        case TERMINAL_ESCAPE_FOREGROUND:
-            state->foreground = (u8)command->first;
-            break;
-        case TERMINAL_ESCAPE_BACKGROUND:
-            state->background = (u8)command->first;
-            break;
-        case TERMINAL_ESCAPE_WARNING:
-            style = terminal_style_for_role(
-                TERMINAL_STYLE_WARNING);
-            state->foreground = (u8)style.foreground;
-            state->background = (u8)style.background;
-            break;
-        case TERMINAL_ESCAPE_ERROR:
-            style = terminal_style_for_role(TERMINAL_STYLE_ERROR);
-            state->foreground = (u8)style.foreground;
-            state->background = (u8)style.background;
-            break;
-        case TERMINAL_ESCAPE_SUCCESS:
-            style = terminal_style_for_role(TERMINAL_STYLE_SUCCESS);
-            state->foreground = (u8)style.foreground;
-            state->background = (u8)style.background;
-            break;
-        case TERMINAL_ESCAPE_HEADING:
-            style = terminal_style_for_role(TERMINAL_STYLE_HEADING);
-            state->foreground = (u8)style.foreground;
-            state->background = (u8)style.background;
-            break;
-        case TERMINAL_ESCAPE_RESET:
-            style = terminal_style_for_role(TERMINAL_STYLE_DEFAULT);
-            state->foreground = (u8)style.foreground;
-            state->background = (u8)style.background;
-            break;
-        case TERMINAL_ESCAPE_POSITION:
-            if (!command->first || !command->second ||
-                command->first > terminal.visible_rows ||
-                command->second > terminal.visible_cols)
-                return false;
-            return terminal_move_cursor_locked(command->first - 1U,
-                                               command->second - 1U);
-        case TERMINAL_ESCAPE_MOVE_UP:
-        case TERMINAL_ESCAPE_MOVE_DOWN:
-        case TERMINAL_ESCAPE_MOVE_LEFT:
-        case TERMINAL_ESCAPE_MOVE_RIGHT:
-            return terminal_move_cursor_relative_locked(command->kind,
-                                                        command->first);
-        case TERMINAL_ESCAPE_HIDE_CURSOR:
-            terminal_set_cursor_visible_locked(false);
-            break;
-        case TERMINAL_ESCAPE_SHOW_CURSOR:
-            terminal_set_cursor_visible_locked(true);
-            break;
-        case TERMINAL_ESCAPE_CLEAR_LINE:
-            return terminal_clear_current_line_locked();
-        case TERMINAL_ESCAPE_CLEAR_TO_END:
-            return terminal_clear_current_to_end_locked();
-        case TERMINAL_ESCAPE_CLEAR_SCREEN:
-            terminal_clear_visible_locked();
-            break;
-        case TERMINAL_ESCAPE_ALT_SCREEN:
-            if (terminal.alternate_active)
-                return terminal.alternate_owner_pid == process_id;
-            if (!terminal_alternate_enter_process_locked(process_id))
-                return false;
-            /* Entering an alternate screen closes any outer update batch.
-             * Start a fresh one so later bytes in this write remain atomic. */
-            terminal_begin_batch_locked();
-            break;
-        case TERMINAL_ESCAPE_MAIN_SCREEN:
-            if (!terminal.alternate_active) return true;
-            if (!terminal_process_is_owner_locked(process_id) ||
-                !terminal_alternate_leave_process_locked(process_id))
-                return false;
-            terminal_begin_batch_locked();
-            break;
-        default:
-            return false;
-    }
-    return true;
 }
 
 static void terminal_output_literal_byte_locked(
@@ -2761,7 +2428,7 @@ static void terminal_csi_feed_extended_final_locked(
 {
     terminal_csi_extended_t command;
 
-    if (state->pending_length >= TERMINAL_ESCAPE_SEQUENCE_MAX) {
+    if (state->pending_length >= TERMINAL_CONTROL_SEQUENCE_MAX) {
         terminal_output_flush_pending_locked(state);
         terminal_output_feed_byte_locked(process_id, state, final);
         return;
@@ -2808,9 +2475,13 @@ static void terminal_output_feed_byte_locked(u64 process_id,
         return;
     }
 
-    if (state->pending_length == 1U && byte != '{' && byte != '[') {
+    if (state->pending_length == 1U && byte != '[') {
         terminal_output_flush_pending_locked(state);
         terminal_output_feed_byte_locked(process_id, state, byte);
+        return;
+    }
+    if (state->pending_length == 1U) {
+        state->pending[state->pending_length++] = byte;
         return;
     }
 
@@ -2827,7 +2498,7 @@ static void terminal_output_feed_byte_locked(u64 process_id,
             return;
         }
         if (byte == 'c') {
-            if (state->pending_length >= TERMINAL_ESCAPE_SEQUENCE_MAX) {
+            if (state->pending_length >= TERMINAL_CONTROL_SEQUENCE_MAX) {
                 terminal_output_flush_pending_locked(state);
                 terminal_output_feed_byte_locked(process_id, state, byte);
                 return;
@@ -2843,7 +2514,7 @@ static void terminal_output_feed_byte_locked(u64 process_id,
         }
         if (byte == 'k' || byte == 'p' || byte == 'x' || byte == 'y' ||
             byte == 'U' || byte == 'D' || byte == 'L' || byte == 'R') {
-            if (state->pending_length >= TERMINAL_ESCAPE_SEQUENCE_MAX) {
+            if (state->pending_length >= TERMINAL_CONTROL_SEQUENCE_MAX) {
                 terminal_output_flush_pending_locked(state);
                 terminal_output_feed_byte_locked(process_id, state, byte);
                 return;
@@ -2868,7 +2539,7 @@ static void terminal_output_feed_byte_locked(u64 process_id,
             return;
         }
         if (!parameter_byte ||
-            state->pending_length >= TERMINAL_ESCAPE_SEQUENCE_MAX) {
+            state->pending_length >= TERMINAL_CONTROL_SEQUENCE_MAX) {
             terminal_output_flush_pending_locked(state);
             terminal_output_feed_byte_locked(process_id, state, byte);
             return;
@@ -2878,27 +2549,8 @@ static void terminal_output_feed_byte_locked(u64 process_id,
         return;
     }
 
-    if (byte == 0x1bU || byte < 0x20U || byte == 0x7fU ||
-        state->pending_length >= TERMINAL_ESCAPE_SEQUENCE_MAX) {
-        terminal_output_flush_pending_locked(state);
-        terminal_output_feed_byte_locked(process_id, state, byte);
-        return;
-    }
-
-    state->pending[state->pending_length++] = byte;
-    if (state->pending_length == 2U && byte != '{') {
-        return;
-    }
-    if (byte == '}') {
-        terminal_escape_command_t command;
-        if (terminal_escape_parse(state->pending, state->pending_length,
-                                  &command) &&
-            terminal_escape_apply_locked(process_id, state, &command)) {
-            state->pending_length = 0U;
-        } else {
-            terminal_output_flush_pending_locked(state);
-        }
-    }
+    terminal_output_flush_pending_locked(state);
+    terminal_output_feed_byte_locked(process_id, state, byte);
 }
 
 void terminal_output_finish_for_process(u64 process_id,

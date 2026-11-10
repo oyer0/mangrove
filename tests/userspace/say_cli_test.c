@@ -56,8 +56,8 @@ static void reset(void)
 
 static void test_literal_default(void)
 {
-    char *argv[] = {"say", "left\\n", "\\e{cls}"};
-    static const u8 expected[] = "left\\n \\e{cls}\n";
+    char *argv[] = {"say", "left\\n", "\\e[se"};
+    static const u8 expected[] = "left\\n \\e[se\n";
     reset();
     assert(say_main(3, argv) == 0);
     assert(!used_escape_output);
@@ -68,10 +68,10 @@ static void test_literal_default(void)
 static void test_escape_option(void)
 {
     char *argv[] = {"say", "--escapes",
-                    "\\e{fg:b_green}ok\\e{ok}\\n\\q"};
+                    "\\e[10cok\\e[10;0c\\n\\q"};
     static const u8 expected[] = {
-        0x1bU, '{', 'f', 'g', ':', 'b', '_', 'g', 'r', 'e', 'e', 'n', '}',
-        'o', 'k', 0x1bU, '{', 'o', 'k', '}', '\n', '\\', 'q', '\n'
+        0x1bU, '[', '1', '0', 'c', 'o', 'k',
+        0x1bU, '[', '1', '0', ';', '0', 'c', '\n', '\\', 'q', '\n'
     };
     reset();
     assert(say_main(3, argv) == 0);
@@ -100,11 +100,11 @@ static void test_no_newline_and_grouped_options(void)
 {
     char *no_newline[] = {"say", "-n", "text"};
     static const u8 text[] = "text";
-    char *escapes_first[] = {"say", "-ne", "\\e{cls}\\e{at:1,1}"};
-    char *newline_first[] = {"say", "-en", "\\e{cls}\\e{at:1,1}"};
+    char *escapes_first[] = {"say", "-ne", "\\e[se\\e[p"};
+    char *newline_first[] = {"say", "-en", "\\e[se\\e[p"};
     static const u8 controls[] = {
-        0x1bU, '{', 'c', 'l', 's', '}',
-        0x1bU, '{', 'a', 't', ':', '1', ',', '1', '}',
+        0x1bU, '[', 's', 'e',
+        0x1bU, '[', 'p',
     };
     char *long_forms[] = {"say", "--no-newline", "--escapes", "x\\n"};
     static const u8 long_expected[] = {'x', '\n'};

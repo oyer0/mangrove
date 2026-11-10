@@ -808,7 +808,7 @@ mg_result_t process_spawn_argv(const char *const *argv, usize argc)
         free(mutable_argv);
     } else if (!strcmp(argv[0], "/bin/say")) {
         if (argc == 3U && !strcmp(argv[1], "-e")) {
-            if (!strcmp(argv[2], "\\e{fg:green}ESC OUTPUT PASS\\e{reset}")) {
+            if (!strcmp(argv[2], "\\e[2cESC OUTPUT PASS\\e[c")) {
                 /* The guest terminal strips the control command and renders
                  * its text. Keep this integration fixture's console capture
                  * at the visible-text boundary. */
@@ -851,8 +851,8 @@ mg_result_t process_spawn_argv(const char *const *argv, usize argc)
         assert(file);
         if (!strcmp(argv[1], "/temp/say-escape-bytes.txt")) {
             static const char literal_view[] =
-                "\xef\xbf\xbd{fg:yellow}raw redirected bytes"
-                "\xef\xbf\xbd{reset}\n";
+                "\xef\xbf\xbd[3craw redirected bytes"
+                "\xef\xbf\xbd[c\n";
             assert(output_bytes(literal_view, sizeof(literal_view) - 1U));
         } else {
             assert(output_bytes(file->contents, file->length));
@@ -1742,16 +1742,16 @@ static void test_existing_shoot_script(void)
            child_close_count == 19U);
     mock_file_t *escaped = file_find("/temp/say-escape-bytes.txt");
     static const u8 escaped_expected[] =
-        "\x1b{fg:yellow}raw redirected bytes\x1b{reset}\n";
+        "\x1b[3craw redirected bytes\x1b[c\n";
     assert(escaped && escaped->length == sizeof(escaped_expected) - 1U);
     assert(!memcmp(escaped->contents, escaped_expected,
                    sizeof(escaped_expected) - 1U));
     static const char console_prefix[] =
         "Shoot scripting test for Mangrove\n"
         "ESC OUTPUT PASS\n"
-        "{fg:red}ESC LITERAL PASS{reset}\n"
-        "\xef\xbf\xbd{fg:yellow}raw redirected bytes"
-        "\xef\xbf\xbd{reset}\n"
+        "BRACE TEXT PASS {literal}\n"
+        "\xef\xbf\xbd[3craw redirected bytes"
+        "\xef\xbf\xbd[c\n"
         "report created\n";
     assert(console_output_length == sizeof(console_prefix) - 1U +
                                      sizeof(expected) - 1U);

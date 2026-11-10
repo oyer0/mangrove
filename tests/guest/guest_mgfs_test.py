@@ -65,9 +65,9 @@ SHOOT_V1_REPORT = (
 def validate_shoot_v1_evidence(transcript, report, completion, run):
     expected_transcript = (
         'Shoot scripting test for Mangrove\n'
-        '\x1b{fg:green}ESC OUTPUT PASS\x1b{reset}\n'
-        '{fg:red}ESC LITERAL PASS{reset}\n'
-        '\x1b{fg:yellow}raw redirected bytes\x1b{reset}\n'
+        '\x1b[2cESC OUTPUT PASS\x1b[c\n'
+        'BRACE TEXT PASS {literal}\n'
+        '\x1b[3craw redirected bytes\x1b[c\n'
         'report created\n' + SHOOT_V1_REPORT)
     if transcript != expected_transcript:
         raise ValueError('native Shoot language transcript is incomplete or malformed')
@@ -410,9 +410,9 @@ def create_disk(folder, build, run, relative_launch=False,
             interactive_esc = (
                 "/bin/clear\n"
                 "/bin/clear > /temp/clear-redirected.log\n"
-                "/bin/say -e '\\e{fg:green}ESC INTERACTIVE PASS\\e{reset}'\n"
-                "/bin/say -e '\\e{warn}ESC STYLE PASS\\e{reset}'\n"
-                "/bin/say -e '\\e{cls}UNTRUSTED LITERAL\\e{reset}' > /temp/literal-esc.txt\n"
+                "/bin/say -e '\\e[2cESC INTERACTIVE PASS\\e[c'\n"
+                "/bin/say -e '\\e[11;0cESC STYLE PASS\\e[c'\n"
+                "/bin/say -e '\\e[seUNTRUSTED LITERAL\\e[c' > /temp/literal-esc.txt\n"
                 "/bin/say BEFORE LITERAL TYPE\n"
                 "/bin/type /temp/literal-esc.txt\n"
                 "/bin/say AFTER LITERAL TYPE\n"
@@ -1221,7 +1221,7 @@ def inspect_shoot_v1(folder, disk, build, run):
     completion = payload(image, completion_record).decode('ascii')
     if payload(image, redirected_clear_record):
         raise ValueError('clear wrote data while stdout was redirected')
-    expected_escaped_output = b'\x1b{fg:yellow}raw redirected bytes\x1b{reset}\n'
+    expected_escaped_output = b'\x1b[3craw redirected bytes\x1b[c\n'
     if payload(image, escaped_output_record) != expected_escaped_output:
         raise ValueError('say -e redirected bytes were not preserved exactly')
     source = payload(image, script_record)
@@ -1231,22 +1231,22 @@ def inspect_shoot_v1(folder, disk, build, run):
     (folder / 'shoot-v1-guest.log').write_text(transcript)
     framebuffer_text = (folder / 'shoot-v1' / 'screen.txt').read_text()
     for marker in ('BEFORE LITERAL TYPE',
-                   '?{cls}UNTRUSTED LITERAL?{reset}',
+                   '?[seUNTRUSTED LITERAL?[c',
                    'AFTER LITERAL TYPE'):
         if marker not in framebuffer_text:
             raise ValueError('type did not preserve literal ESC data: ' + marker)
     ppm = folder / 'shoot-v1' / 'screen.ppm'
     header, dimensions, maximum, pixels = ppm.read_bytes().split(b'\n', 3)
     if header != b'P6' or maximum != b'255':
-        raise ValueError('unsupported native ESC-control framebuffer capture')
+        raise ValueError('unsupported native terminal framebuffer capture')
     width, height = map(int, dimensions.split())
     if len(pixels) != width * height * 3:
-        raise ValueError('native ESC-control framebuffer pixel length mismatch')
+        raise ValueError('native terminal framebuffer pixel length mismatch')
     rows = framebuffer_text.splitlines()
     glyph_height, line_height, _, _ = screen_geometry(width, height)
     for marker, expected_rgb in (
-            ('ESC INTERACTIVE PASS', bytes((0x32, 0xc7, 0x6d))),
-            ('ESC STYLE PASS', bytes((0xff, 0xd1, 0x66)))):
+            ('ESC INTERACTIVE PASS', bytes((0x00, 0x80, 0x00))),
+            ('ESC STYLE PASS', bytes((0xff, 0xff, 0x00)))):
         if marker not in framebuffer_text:
             raise ValueError(f'interactive say -e text is not visible: {marker}')
         marker_row = next(index for index, row in enumerate(rows)
@@ -1265,7 +1265,7 @@ def inspect_shoot_v1(folder, disk, build, run):
             if colored_pixel:
                 break
         if not colored_pixel:
-            raise ValueError(f'native ESC color pixels missing for {marker}')
+            raise ValueError(f'native palette pixels missing for {marker}')
     evidence = validate_shoot_v1_evidence(transcript, report, completion, run)
     evidence['interactive_esc_text'] = True
     evidence['interactive_esc_palette_pixels'] = True

@@ -185,7 +185,7 @@ mg_result_t terminal_clear_line(void)
 
 mg_result_t terminal_clear_screen(void)
 {
-    static const char sequence[] = "\x1b{cls}\x1b{at:1,1}";
+    static const char sequence[] = "\x1b[se\x1b[p";
     assert(terminal_write_for_process(EDITOR_TEST_PID, sequence,
         sizeof(sequence) - 1U) == (i64)(sizeof(sequence) - 1U));
     clear_screen_called = true;
@@ -791,19 +791,19 @@ static void test_scrollback_clear_cursor_and_alternate_passthrough(void)
     retained_codepoint = retained->codepoint;
     displayed_origin = terminal.top_row_idx;
 
-    assert(terminal_write_for_process(7U, "\x1b{at:1,1}", 9U) == 9);
+    assert(terminal_write_for_process(7U, "\x1b[p", 3U) == 3);
     assert(terminal.top_row_idx == displayed_origin &&
            terminal.cursor_phys_row == terminal.live_top_row_idx &&
            terminal.cursor_col == 0U && !terminal.cursor_visible);
     assert_pixels_match_cells();
 
-    assert(terminal_write_for_process(7U, "\x1b{cls}", 6U) == 6);
+    assert(terminal_write_for_process(7U, "\x1b[se", 4U) == 4);
     assert(terminal.history_view_cleared && !terminal_view_is_live_locked());
     assert(retained->codepoint == retained_codepoint);
     assert(terminal.cursor_phys_row == terminal.live_top_row_idx &&
            terminal.cursor_col == 0U);
     assert_pixels_match_cells();
-    assert(terminal_write_for_process(7U, "\x1b{at:1,1}", 9U) == 9);
+    assert(terminal_write_for_process(7U, "\x1b[p", 3U) == 3);
     assert(terminal.cursor_phys_row == terminal.live_top_row_idx &&
            terminal.cursor_col == 0U && !terminal.cursor_visible);
 
@@ -819,7 +819,7 @@ static void test_scrollback_clear_cursor_and_alternate_passthrough(void)
     event = scroll_event(TERMINAL_KEY_PAGE_UP, 0U, 0U);
     assert(read_scroll_event(&event, &returned) == MG_ERR_WOULD_BLOCK);
     assert(terminal_write_for_process(7U,
-        "\x1b{cls}\x1b{at:1,1}", 15U) == 15);
+        "\x1b[se\x1b[p", 7U) == 7);
     assert(terminal.cursor_phys_row == terminal.live_top_row_idx &&
            terminal.cursor_col == 0U && !terminal.cursor_visible &&
            terminal.history_view_cleared);
@@ -845,7 +845,7 @@ static void test_scrollback_clear_cursor_and_alternate_passthrough(void)
                 saw_retained_z = true;
     assert(saw_retained_z);
     u32 oldest_origin = terminal.top_row_idx;
-    assert(terminal_write_for_process(7U, "\x1b{cls}", 6U) == 6);
+    assert(terminal_write_for_process(7U, "\x1b[se", 4U) == 4);
     assert(terminal.history_view_cleared &&
            terminal.top_row_idx == oldest_origin);
     event = scroll_event(TERMINAL_KEY_PAGE_UP,
@@ -1433,13 +1433,25 @@ static void test_escape_sequences_are_literal(void)
     assert(screen_cell(0U, 1U)->fg_color == TERMINAL_COLOR_GREEN);
 }
 
+static void test_bell_requests_attention_without_cell_output(void)
+{
+    static const char bell_and_text[] = "\aA";
+
+    initialize(120U, 92U);
+    assert(terminal_write_for_process(EDITOR_TEST_PID, bell_and_text,
+        sizeof(bell_and_text) - 1U) == (i64)(sizeof(bell_and_text) - 1U));
+    assert(terminal.cursor_col == 1U);
+    assert(screen_cell(0U, 0U)->codepoint == 'A');
+    assert(screen_cell(0U, 1U)->codepoint == ' ');
+}
+
 static void test_native_escape_commands(void)
 {
     static const char colors[] =
-        "\x1b{fg:green}mang\x1b{fg:yellow}rove\x1b{reset}";
+        "\x1b[2cmang\x1b[3crove\x1b[c";
     static const char attributes[] =
-        "\x1b{bg:blue}\x1b{fg:white}X"
-        "\x1b{warn}Y\x1b{reset}Z";
+        "\x1b[;4c\x1b[15cX"
+        "\x1b[11;0cY\x1b[cZ";
 
     initialize(116U, 92U);
     assert(terminal_write_for_process(EDITOR_TEST_PID, colors,
@@ -1463,14 +1475,14 @@ static void test_native_escape_commands(void)
     assert(screen_cell(0U, 10U)->codepoint == 'Z');
     assert(screen_cell(0U, 10U)->fg_color == TERMINAL_COLOR_LIGHT_GRAY);
 
-    static const char position[] = "\x1b{at:2,2}Q";
+    static const char position[] = "\x1b[2;2pQ";
     assert(terminal_write_for_process(EDITOR_TEST_PID, position,
         sizeof(position) - 1U) == (i64)(sizeof(position) - 1U));
     assert(screen_cell(1U, 1U)->codepoint == 'Q');
     assert(terminal.cursor_phys_row == screen_to_phys_row(1U));
     assert(terminal.cursor_col == 2U);
 
-    static const char clearing[] = "\x1b{at:2,4}AB\x1b{cleol}";
+    static const char clearing[] = "\x1b[4;2pAB\x1b[re";
     assert(terminal_write_for_process(EDITOR_TEST_PID, clearing,
         sizeof(clearing) - 1U) == (i64)(sizeof(clearing) - 1U));
     assert(screen_cell(1U, 3U)->codepoint == 'A');
@@ -1478,23 +1490,23 @@ static void test_native_escape_commands(void)
     for (u32 column = 5U; column < terminal.visible_cols; column++)
         assert(screen_cell(1U, column)->codepoint == ' ');
 
-    static const char visibility[] = "\x1b{hide}";
+    static const char visibility[] = "\x1b[hk";
     assert(terminal_write_for_process(EDITOR_TEST_PID, visibility,
         sizeof(visibility) - 1U) == (i64)(sizeof(visibility) - 1U));
     assert(!terminal.cursor_enabled);
-    static const char show[] = "\x1b{show}";
+    static const char show[] = "\x1b[sk";
     assert(terminal_write_for_process(EDITOR_TEST_PID, show,
         sizeof(show) - 1U) == (i64)(sizeof(show) - 1U));
     assert(terminal.cursor_enabled);
 
-    static const char clear_line[] = "\x1b{at:1,1}X\x1b{cll}";
+    static const char clear_line[] = "\x1b[pX\x1b[we";
     assert(terminal_write_for_process(EDITOR_TEST_PID, clear_line,
         sizeof(clear_line) - 1U) == (i64)(sizeof(clear_line) - 1U));
     for (u32 column = 0U; column < terminal.visible_cols; column++)
         assert(screen_cell(0U, column)->codepoint == ' ');
 
-    static const char clear_screen[] = "\x1b{cls}";
-    static const char position_before_clear[] = "\x1b{at:3,4}";
+    static const char clear_screen[] = "\x1b[se";
+    static const char position_before_clear[] = "\x1b[4;3p";
     assert(terminal_write_for_process(EDITOR_TEST_PID,
         position_before_clear, sizeof(position_before_clear) - 1U) ==
         (i64)(sizeof(position_before_clear) - 1U));
@@ -2416,11 +2428,11 @@ static void test_csi_scroll_rejection(void)
     }
 }
 
-static void test_clear_sequence_preserves_viewport_cursor(void)
+static void test_erase_screen_preserves_history_and_cursor(void)
 {
-    static const char position[] = "\x1b{at:3,4}";
-    static const char clear[] = "\x1b{cls}";
-    static const char clear_and_home[] = "\x1b{cls}\x1b{at:1,1}";
+    static const char position[] = "\x1b[4;3p";
+    static const char clear[] = "\x1b[se";
+    static const char clear_and_home[] = "\x1b[se\x1b[p";
 
     initialize(240U, 160U);
     for (u32 line = 0U; line < terminal.visible_rows + 2U; line++) {
@@ -2442,14 +2454,9 @@ static void test_clear_sequence_preserves_viewport_cursor(void)
 
     assert(terminal_write_for_process(EDITOR_TEST_PID, clear,
         sizeof(clear) - 1U) == (i64)(sizeof(clear) - 1U));
-    assert(terminal.live_top_row_idx ==
-           (old_top + terminal.visible_rows) % TERMINAL_BUFFER_ROWS);
-    assert(terminal.top_row_idx == terminal.live_top_row_idx);
-    assert(terminal.history_rows ==
-           (old_history_rows + terminal.visible_rows <=
-                    terminal_history_capacity_locked() ?
-                old_history_rows + terminal.visible_rows :
-                terminal_history_capacity_locked()));
+    assert(terminal.live_top_row_idx == old_top);
+    assert(terminal.top_row_idx == old_top);
+    assert(terminal.history_rows == old_history_rows);
     assert(phys_to_live_screen_row(terminal.cursor_phys_row) ==
            old_cursor_row);
     assert(terminal.cursor_col == old_cursor_column);
@@ -2461,13 +2468,13 @@ static void test_clear_sequence_preserves_viewport_cursor(void)
             assert(screen_cell(row, column)->codepoint == ' ');
     assert_pixels_match_cells();
 
-    /* The entire pre-clear live page is now one PageUp away, including the
-     * rows that occupied the visible screen rather than prior history. */
+    /* Screen erasure leaves retained scrollback available. The erased live
+     * page itself is not shifted into history. */
     assert(terminal_set_raw_input_for_process(EDITOR_TEST_PID, true) == MG_OK);
     terminal_key_event_t page_up = scroll_event(TERMINAL_KEY_PAGE_UP, 0U, 0U);
     terminal_key_event_t returned = {0};
     assert(read_scroll_event(&page_up, &returned) == MG_ERR_WOULD_BLOCK);
-    assert(terminal.top_row_idx == old_top);
+    assert(terminal.top_row_idx != terminal.live_top_row_idx);
     assert(terminal_cell_at(screen_to_phys_row(0U), 0U)->codepoint == 'H');
     assert_pixels_match_cells();
     terminal_key_event_t live = scroll_event(TERMINAL_KEY_PAGE_DOWN,
@@ -2518,10 +2525,10 @@ static void test_clear_sequence_preserves_viewport_cursor(void)
     assert_pixels_match_cells();
 }
 
-static void test_clear_retains_visible_and_older_history(void)
+static void test_erase_screen_preserves_older_history(void)
 {
-    static const char clear[] = "\x1b{cls}";
-    static const char clear_and_home[] = "\x1b{cls}\x1b{at:1,1}";
+    static const char clear[] = "\x1b[se";
+    static const char clear_and_home[] = "\x1b[se\x1b[p";
     terminal_key_event_t returned = {0};
     terminal_key_event_t event;
     u32 prior_live;
@@ -2541,20 +2548,17 @@ static void test_clear_retains_visible_and_older_history(void)
 
     assert(terminal_write_for_process(EDITOR_TEST_PID, clear,
         sizeof(clear) - 1U) == (i64)(sizeof(clear) - 1U));
-    assert(terminal.live_top_row_idx ==
-           (prior_live + terminal.visible_rows) % TERMINAL_BUFFER_ROWS);
-    assert(terminal.top_row_idx == terminal.live_top_row_idx);
-    assert(terminal.history_rows == prior_history + terminal.visible_rows);
+    assert(terminal.live_top_row_idx == prior_live);
+    assert(terminal.top_row_idx == prior_live);
+    assert(terminal.history_rows == prior_history);
     assert(!screen_contains_ascii("recent-row"));
     assert_pixels_match_cells();
 
-    /* Page Up reaches the exact viewport that cls just vacated. Older output
-     * remains farther back in the same ring. */
+    /* Page Up still navigates to rows that preceded the erased live screen. */
     assert(terminal_set_raw_input_for_process(EDITOR_TEST_PID, true) == MG_OK);
     event = scroll_event(TERMINAL_KEY_PAGE_UP, 0U, 0U);
     assert(read_scroll_event(&event, &returned) == MG_ERR_WOULD_BLOCK);
-    assert(terminal.top_row_idx == prior_live);
-    assert(screen_contains_ascii("recent-row"));
+    assert(terminal.top_row_idx != prior_live);
     assert_pixels_match_cells();
     event = scroll_event(TERMINAL_KEY_PAGE_UP,
                          TERMINAL_KEY_MODIFIER_LEFT_ALT, 0U);
@@ -2566,9 +2570,9 @@ static void test_clear_retains_visible_and_older_history(void)
     assert(read_scroll_event(&event, &returned) == MG_ERR_WOULD_BLOCK);
     assert(terminal_view_is_live_locked());
 
-    /* Cursor positioning remains independent: cls keeps its row and column,
-     * while at: changes them. Output after the clear targets fresh live cells. */
-    static const char position[] = "\x1b{at:3,4}";
+    /* Cursor positioning remains independent: screen erase keeps its row and
+     * column, while home changes them. Output after the erase targets live cells. */
+    static const char position[] = "\x1b[4;3p";
     assert(terminal_write_for_process(EDITOR_TEST_PID, position,
         sizeof(position) - 1U) == (i64)(sizeof(position) - 1U));
     assert(terminal_write_for_process(EDITOR_TEST_PID, clear,
@@ -2578,15 +2582,15 @@ static void test_clear_retains_visible_and_older_history(void)
     assert(terminal_write_for_process(EDITOR_TEST_PID, "Z", 1U) == 1);
     assert(screen_cell(2U, 3U)->codepoint == 'Z');
 
-    /* Repeated clears append their vacated rows to history until ordinary
-     * ring capacity eviction. They never make the history count exceed the
-     * 512-row store minus the visible viewport. */
+    /* Repeated visible-screen erases do not add rows to or consume
+     * scrollback. */
     assert(terminal_write_for_process(EDITOR_TEST_PID, clear_and_home,
         sizeof(clear_and_home) - 1U) == (i64)(sizeof(clear_and_home) - 1U));
+    u32 history_before_repeated_erases = terminal.history_rows;
     for (u32 index = 0U; index < 140U; index++)
         assert(terminal_write_for_process(EDITOR_TEST_PID, clear,
             sizeof(clear) - 1U) == (i64)(sizeof(clear) - 1U));
-    assert(terminal.history_rows == terminal_history_capacity_locked());
+    assert(terminal.history_rows == history_before_repeated_erases);
     assert(terminal.history_rows + terminal.visible_rows <=
            TERMINAL_BUFFER_ROWS);
     assert(terminal.top_row_idx == terminal.live_top_row_idx);
@@ -2599,17 +2603,17 @@ static void test_clear_retains_visible_and_older_history(void)
     assert(terminal_set_raw_input_for_process(EDITOR_TEST_PID, false) == MG_OK);
 }
 
-static void test_say_no_newline_clear_home(void)
+static void test_say_no_newline_erase_and_home(void)
 {
-    char *say_clear_only[] = {"say", "-ne", "\\e{cls}"};
-    char *say_position[] = {"say", "-ne", "\\e{at:1,1}"};
-    char *say_clear[] = {"say", "-ne", "\\e{cls}\\e{at:1,1}"};
-    char *say_clear_with_newline[] = {"say", "-e", "\\e{cls}\\e{at:1,1}"};
-    static const char clear_home[] = "\x1b{cls}\x1b{at:1,1}";
+    char *say_clear_only[] = {"say", "-ne", "\\e[se"};
+    char *say_position[] = {"say", "-ne", "\\e[p"};
+    char *say_clear[] = {"say", "-ne", "\\e[se\\e[p"};
+    char *say_clear_with_newline[] = {"say", "-e", "\\e[se\\e[p"};
+    static const char clear_home[] = "\x1b[se\x1b[p";
 
     initialize(120U, 92U);
     assert(terminal_write_for_process(EDITOR_TEST_PID, "before", 6U) == 6);
-    static const char nonzero_position[] = "\x1b{at:2,4}marker";
+    static const char nonzero_position[] = "\x1b[4;2pmarker";
     assert(terminal_write_for_process(EDITOR_TEST_PID, nonzero_position,
         sizeof(nonzero_position) - 1U) ==
         (i64)(sizeof(nonzero_position) - 1U));
@@ -2679,48 +2683,26 @@ static void test_ctrl_l_clears_and_homes_before_prompt_redraw(void)
     assert_cursor_at(0U, (u32)strlen(prompt));
     assert_pixels_match_cells();
 
-    /* Ctrl+L clears and homes the edited live screen, but the preceding
-     * visible prompt/output page remains available through terminal history. */
+    /* Ctrl+L erases the visible cells in place; it does not move the erased
+     * page into scrollback. */
     assert(terminal_set_raw_input_for_process(EDITOR_TEST_PID, true) == MG_OK);
     terminal_key_event_t page_up = scroll_event(TERMINAL_KEY_PAGE_UP, 0U, 0U);
     terminal_key_event_t returned = {0};
     assert(read_scroll_event(&page_up, &returned) == MG_ERR_WOULD_BLOCK);
-    assert(screen_contains_ascii("previous output"));
-    assert(screen_contains_ascii(prompt));
+    assert(!screen_contains_ascii("previous output"));
+    assert(terminal.history_rows == 0U);
     assert_pixels_match_cells();
     assert(terminal_set_raw_input_for_process(EDITOR_TEST_PID, false) == MG_OK);
 }
 
-static void test_canonical_palette_and_style_names(void)
+static void test_csi_palette_indices(void)
 {
-    static const char *const command_names[] = {
-        "fg", "bg", "warn", "err", "ok", "head", "reset", "cls",
-        "cll", "cleol", "at", "up", "down", "left", "right", "hide",
-        "show", "alt", "main"
-    };
-    static const char *const colors[TERMINAL_COLOR_COUNT] = {
-        "black", "red", "green", "yellow", "blue", "magenta", "cyan",
-        "l_gray", "d_gray", "b_red", "b_green", "b_yellow", "b_blue",
-        "b_magenta", "b_cyan", "white"
-    };
-    static const char *const style_commands[] = {
-        "warn", "err", "ok", "head"
-    };
-    static const terminal_style_role_t style_roles[] = {
-        TERMINAL_STYLE_WARNING, TERMINAL_STYLE_ERROR,
-        TERMINAL_STYLE_SUCCESS, TERMINAL_STYLE_HEADING
-    };
-
-    for (usize index = 0U;
-         index < sizeof(command_names) / sizeof(command_names[0]); index++)
-        assert(strlen(command_names[index]) <= 5U);
-
     for (u32 color = 0U; color < TERMINAL_COLOR_COUNT; color++) {
         char sequence[64];
         int length;
         initialize(116U, 92U);
         length = snprintf(sequence, sizeof(sequence),
-            "\x1b{fg:%s}F\x1b{bg:%s}B", colors[color], colors[color]);
+            "\x1b[%ucF\x1b[;%ucB", color, color);
         assert(length > 0 && (usize)length < sizeof(sequence));
         assert(terminal_write_for_process(EDITOR_TEST_PID, sequence,
             (u64)length) == length);
@@ -2730,23 +2712,6 @@ static void test_canonical_palette_and_style_names(void)
         assert(screen_cell(0U, 1U)->codepoint == 'B');
         assert(screen_cell(0U, 1U)->fg_color == color);
         assert(screen_cell(0U, 1U)->bg_color == color);
-    }
-
-    for (usize index = 0U;
-         index < sizeof(style_commands) / sizeof(style_commands[0]);
-         index++) {
-        char sequence[24];
-        int length;
-        terminal_style_t expected = terminal_style_for_role(style_roles[index]);
-        initialize(116U, 92U);
-        length = snprintf(sequence, sizeof(sequence), "\x1b{%s}S",
-                          style_commands[index]);
-        assert(length > 0 && (usize)length < sizeof(sequence));
-        assert(terminal_write_for_process(EDITOR_TEST_PID, sequence,
-            (u64)length) == length);
-        assert(screen_cell(0U, 0U)->codepoint == 'S');
-        assert(screen_cell(0U, 0U)->fg_color == expected.foreground);
-        assert(screen_cell(0U, 0U)->bg_color == expected.background);
     }
 }
 
@@ -2758,15 +2723,15 @@ static void assert_cursor_at(u32 row, u32 column)
 
 static void test_canonical_cursor_motion(void)
 {
-    static const char start[] = "\x1b{at:3,5}X";
-    static const char right[] = "\x1b{right:2}";
-    static const char up[] = "\x1b{up:1}";
-    static const char left[] = "\x1b{left:3}";
-    static const char down[] = "\x1b{down:2}";
-    static const char right_edge[] = "\x1b{right:4294967295}";
-    static const char down_edge[] = "\x1b{down:4294967295}";
-    static const char up_edge[] = "\x1b{up:4294967295}";
-    static const char left_edge[] = "\x1b{left:4294967295}";
+    static const char start[] = "\x1b[5;3pX";
+    static const char right[] = "\x1b[2R";
+    static const char up[] = "\x1b[U";
+    static const char left[] = "\x1b[3L";
+    static const char down[] = "\x1b[2D";
+    static const char right_edge[] = "\x1b[4294967295R";
+    static const char down_edge[] = "\x1b[4294967295D";
+    static const char up_edge[] = "\x1b[4294967295U";
+    static const char left_edge[] = "\x1b[4294967295L";
 
     initialize(116U, 92U);
     assert(terminal_write_for_process(EDITOR_TEST_PID, start,
@@ -2799,19 +2764,19 @@ static void test_canonical_cursor_motion(void)
         sizeof(left_edge) - 1U) == (i64)(sizeof(left_edge) - 1U));
     assert_cursor_at(0U, 0U);
 
-    static const char zero_motion[] = "\x1b{right:0}";
+    static const char zero_motion[] = "\x1b[0R";
     assert(terminal_write_for_process(EDITOR_TEST_PID, zero_motion,
         sizeof(zero_motion) - 1U) == (i64)(sizeof(zero_motion) - 1U));
     assert(screen_cell(0U, 0U)->codepoint == UTF8_REPLACEMENT_CODEPOINT);
-    assert(screen_cell(0U, 1U)->codepoint == '{');
+    assert(screen_cell(0U, 1U)->codepoint == '[');
 }
 
 static void test_canonical_alternate_screen_commands(void)
 {
-    static const char enter_and_write[] = "\x1b{alt}A";
-    static const char repeated_enter[] = "\x1b{alt}";
-    static const char write_and_return[] = "\x1b{at:1,2}B\x1b{main}X";
-    static const char repeated_return[] = "\x1b{main}Y";
+    static const char enter_and_write[] = "\x1b[avA";
+    static const char repeated_enter[] = "\x1b[av";
+    static const char write_and_return[] = "\x1b[2;1pB\x1b[mvX";
+    static const char repeated_return[] = "\x1b[mvY";
 
     initialize(240U, 160U);
     assert(terminal_write_for_process(EDITOR_TEST_PID, "normal", 6U) == 6);
@@ -2825,7 +2790,7 @@ static void test_canonical_alternate_screen_commands(void)
 
     terminal_output_state_t other_process_state;
     terminal_output_state_init(&other_process_state);
-    static const char unauthorized_main[] = "\x1b{main}";
+    static const char unauthorized_main[] = "\x1b[mv";
     assert(terminal_write_for_process_state(EDITOR_TEST_PID + 1U,
         &other_process_state, unauthorized_main,
         sizeof(unauthorized_main) - 1U) == MG_ERR_ACCESS_DENIED);
@@ -2852,60 +2817,11 @@ static void test_canonical_alternate_screen_commands(void)
     assert(screen_cell(0U, 7U)->codepoint == 'Y');
 }
 
-static void test_obsolete_escape_spellings_are_literal(void)
-{
-    static const char old_clear[] = "\x1b{clear:screen}";
-    static const char old_style[] = "\x1b{style:warning}";
-    static const char old_cursor[] = "\x1b{cursor:hide}";
-    static const char old_color[] = "\x1b{fg:bright-red}";
-    static const char forbidden_colors[][20] = {
-        "\x1b{fg:b_black}", "\x1b{bg:b_white}"
-    };
-
-    initialize(240U, 160U);
-    assert(terminal_write_for_process(EDITOR_TEST_PID, "KEEP", 4U) == 4);
-    assert(terminal_write_for_process(EDITOR_TEST_PID, old_clear,
-        sizeof(old_clear) - 1U) == (i64)(sizeof(old_clear) - 1U));
-    assert(screen_cell(0U, 0U)->codepoint == 'K');
-    assert(screen_cell(0U, 4U)->codepoint == UTF8_REPLACEMENT_CODEPOINT);
-
-    initialize(240U, 160U);
-    assert(terminal_write_for_process(EDITOR_TEST_PID, old_style,
-        sizeof(old_style) - 1U) == (i64)(sizeof(old_style) - 1U));
-    assert(screen_cell(0U, sizeof(old_style) - 2U)->codepoint == '}');
-    assert(test_output_state.foreground == TERMINAL_COLOR_LIGHT_GRAY);
-
-    initialize(240U, 160U);
-    assert(terminal_set_cursor_visible(true));
-    assert(terminal_write_for_process(EDITOR_TEST_PID, old_cursor,
-        sizeof(old_cursor) - 1U) == (i64)(sizeof(old_cursor) - 1U));
-    assert(terminal.cursor_enabled);
-    assert(screen_cell(0U, sizeof(old_cursor) - 2U)->codepoint == '}');
-
-    initialize(240U, 160U);
-    assert(terminal_write_for_process(EDITOR_TEST_PID, old_color,
-        sizeof(old_color) - 1U) == (i64)(sizeof(old_color) - 1U));
-    assert(screen_cell(0U, 0U)->codepoint == UTF8_REPLACEMENT_CODEPOINT);
-    assert(test_output_state.foreground == TERMINAL_COLOR_LIGHT_GRAY);
-    for (usize index = 0U;
-         index < sizeof(forbidden_colors) / sizeof(forbidden_colors[0]);
-         index++) {
-        initialize(240U, 160U);
-        usize length = strlen(forbidden_colors[index]);
-        assert(terminal_write_for_process(EDITOR_TEST_PID,
-            forbidden_colors[index], length) == (i64)length);
-        assert(screen_cell(0U, 0U)->codepoint ==
-               UTF8_REPLACEMENT_CODEPOINT);
-        assert(test_output_state.foreground == TERMINAL_COLOR_LIGHT_GRAY);
-        assert(test_output_state.background == TERMINAL_COLOR_BLACK);
-    }
-}
-
 static void test_escape_recovery_and_literal_output(void)
 {
     initialize(116U, 92U);
-    static const char first[] = "\x1b{fg:";
-    static const char second[] = "green}G";
+    static const char first[] = "\x1b[2;";
+    static const char second[] = "4cG";
     assert(terminal_write_for_process(EDITOR_TEST_PID, first,
         sizeof(first) - 1U) == (i64)(sizeof(first) - 1U));
     assert(terminal.cursor_col == 0U);
@@ -2914,17 +2830,18 @@ static void test_escape_recovery_and_literal_output(void)
     assert(screen_cell(0U, 0U)->codepoint == 'G');
     assert(screen_cell(0U, 0U)->fg_color == TERMINAL_COLOR_GREEN);
 
-    static const char unknown[] = "\x1b{unknown}X";
+    static const char unknown[] = "\x1b[qX";
     u32 before = terminal.cursor_col;
     assert(terminal_write_for_process(EDITOR_TEST_PID, unknown,
         sizeof(unknown) - 1U) == (i64)(sizeof(unknown) - 1U));
     assert(screen_cell(0U, before)->codepoint == UTF8_REPLACEMENT_CODEPOINT);
-    assert(screen_cell(0U, before + 1U)->codepoint == '{');
-    assert(screen_cell(0U, before + sizeof(unknown) - 2U)->codepoint == 'X');
+    assert(screen_cell(0U, before + 1U)->codepoint == '[');
+    assert(screen_cell(0U, before + 2U)->codepoint == 'q');
+    assert(screen_cell(0U, before + 3U)->codepoint == 'X');
     assert(test_output_state.foreground == TERMINAL_COLOR_GREEN);
 
     initialize(116U, 92U);
-    static const char invalid_position[] = "\x1b{at:0,1}";
+    static const char invalid_position[] = "\x1b[0;1p";
     assert(terminal_write_for_process(EDITOR_TEST_PID, invalid_position,
         sizeof(invalid_position) - 1U) ==
         (i64)(sizeof(invalid_position) - 1U));
@@ -2932,7 +2849,7 @@ static void test_escape_recovery_and_literal_output(void)
 
     /* An authorized literal-data write is a parser barrier and cannot clear
      * the screen or change the writer's format state. */
-    static const char literal[] = "\x1b{cls}literal";
+    static const char literal[] = "\x1b[seliteral";
     initialize(116U, 92U);
     assert(terminal_write_for_process(EDITOR_TEST_PID, "keep", 4U) == 4);
     before = terminal.cursor_col;
@@ -2944,7 +2861,7 @@ static void test_escape_recovery_and_literal_output(void)
     assert(screen_cell(0U, before)->codepoint == UTF8_REPLACEMENT_CODEPOINT);
 
     initialize(1200U, 92U);
-    static const char incomplete[] = "\x1b{fg:green";
+    static const char incomplete[] = "\x1b[2;";
     assert(terminal_write_for_process(EDITOR_TEST_PID, incomplete,
         sizeof(incomplete) - 1U) == (i64)(sizeof(incomplete) - 1U));
     assert(terminal.cursor_col == 0U);
@@ -2953,10 +2870,10 @@ static void test_escape_recovery_and_literal_output(void)
     assert(screen_cell(0U, 0U)->codepoint == UTF8_REPLACEMENT_CODEPOINT);
 
     initialize(1200U, 1200U);
-    u8 oversized[TERMINAL_ESCAPE_SEQUENCE_MAX + 4U];
+    u8 oversized[TERMINAL_CONTROL_SEQUENCE_MAX + 4U];
     oversized[0] = 0x1bU;
-    oversized[1] = '{';
-    memset(oversized + 2U, 'q', sizeof(oversized) - 2U);
+    oversized[1] = '[';
+    memset(oversized + 2U, '0', sizeof(oversized) - 2U);
     assert(terminal_write_for_process(EDITOR_TEST_PID, (const char *)oversized,
         sizeof(oversized)) == (i64)sizeof(oversized));
     assert(terminal.cursor_col == sizeof(oversized));
@@ -2968,24 +2885,20 @@ typedef struct {
     u8 color;
     char letter;
     i64 result;
-} concurrent_escape_writer_t;
+} concurrent_style_writer_t;
 
 static volatile u32 concurrent_writers_ready;
 static volatile u32 concurrent_writers_go;
 
-static void *concurrent_escape_writer(void *argument)
+static void *concurrent_style_writer(void *argument)
 {
-    concurrent_escape_writer_t *writer =
-        (concurrent_escape_writer_t *)argument;
+    concurrent_style_writer_t *writer = (concurrent_style_writer_t *)argument;
     char sequence[32] = {0};
-    const char *color = writer->color == TERMINAL_COLOR_GREEN ? "green" : "red";
     usize offset = 0U;
     sequence[offset++] = 0x1b;
-    sequence[offset++] = '{';
-    memcpy(sequence + offset, "fg:", 3U); offset += 3U;
-    usize name_length = strlen(color);
-    memcpy(sequence + offset, color, name_length); offset += name_length;
-    sequence[offset++] = '}';
+    sequence[offset++] = '[';
+    sequence[offset++] = (char)('0' + writer->color);
+    sequence[offset++] = 'c';
     memset(sequence + offset, writer->letter, 6U); offset += 6U;
     __atomic_add_fetch(&concurrent_writers_ready, 1U, __ATOMIC_RELEASE);
     while (!__atomic_load_n(&concurrent_writers_go, __ATOMIC_ACQUIRE)) { }
@@ -2994,9 +2907,9 @@ static void *concurrent_escape_writer(void *argument)
     return NULL;
 }
 
-static void test_concurrent_process_escape_state(void)
+static void test_concurrent_process_style_state(void)
 {
-    concurrent_escape_writer_t writers[2] = {
+    concurrent_style_writer_t writers[2] = {
         {.process_id = 101U, .color = TERMINAL_COLOR_GREEN,
          .letter = 'G', .result = 0},
         {.process_id = 102U, .color = TERMINAL_COLOR_RED,
@@ -3009,9 +2922,9 @@ static void test_concurrent_process_escape_state(void)
     terminal_output_state_init(&writers[1].state);
     concurrent_writers_ready = 0U;
     concurrent_writers_go = 0U;
-    assert(pthread_create(&threads[0], NULL, concurrent_escape_writer,
+    assert(pthread_create(&threads[0], NULL, concurrent_style_writer,
                           &writers[0]) == 0);
-    assert(pthread_create(&threads[1], NULL, concurrent_escape_writer,
+    assert(pthread_create(&threads[1], NULL, concurrent_style_writer,
                           &writers[1]) == 0);
     while (__atomic_load_n(&concurrent_writers_ready, __ATOMIC_ACQUIRE) != 2U) { }
     __atomic_store_n(&concurrent_writers_go, 1U, __ATOMIC_RELEASE);
@@ -3038,9 +2951,9 @@ static void test_concurrent_process_escape_state(void)
     /* An incomplete command from one process cannot be completed by another
      * process's output. */
     initialize(116U, 92U);
-    static const char prefix[] = "\x1b{fg:";
-    static const char other[] = "\x1b{fg:red}R";
-    static const char suffix[] = "green}G";
+    static const char prefix[] = "\x1b[2;";
+    static const char other[] = "\x1b[1cR";
+    static const char suffix[] = "4cG";
     assert(terminal_write_for_process_state(101U, &writers[0].state,
         prefix, sizeof(prefix) - 1U) == (i64)(sizeof(prefix) - 1U));
     assert(terminal_write_for_process_state(102U, &writers[1].state,
@@ -3057,7 +2970,7 @@ static void test_concurrent_process_escape_state(void)
     assert(terminal_write_for_process_state(9U, &writers[0].state,
         "owner", 5U) == 5);
     u32 cell = screen_cell(0U, 0U)->codepoint;
-    static const char denied[] = "\x1b{cls}";
+    static const char denied[] = "\x1b[se";
     assert(terminal_write_for_process_state(7U, &test_output_state,
         denied, sizeof(denied) - 1U) == MG_ERR_ACCESS_DENIED);
     assert(screen_cell(0U, 0U)->codepoint == cell);
@@ -3123,7 +3036,7 @@ static void test_normal_screen_key_event_ownership(void)
     assert(terminal_set_raw_input_for_process(42U, true) == MG_OK);
     assert(terminal.key_event_owner_pid == 42U && mock_raw_input);
     assert(mock_raw_input_includes_cooked);
-    static const char denied_alternate[] = "\x1b{alt}";
+    static const char denied_alternate[] = "\x1b[av";
     assert(terminal_write_for_process(43U, denied_alternate,
         sizeof(denied_alternate) - 1U) ==
         (i64)(sizeof(denied_alternate) - 1U));
@@ -3465,6 +3378,8 @@ int main(int argument_count, char **arguments)
         test_wrap_cursor_stays_in_last_cell();
     if (run_all || !strcmp(arguments[1], "literal-escape"))
         test_escape_sequences_are_literal();
+    if (run_all || !strcmp(arguments[1], "bell"))
+        test_bell_requests_attention_without_cell_output();
     if (run_all || !strcmp(arguments[1], "esc-controls"))
         test_native_escape_commands();
     if (run_all || !strcmp(arguments[1], "csi-style"))
@@ -3491,26 +3406,24 @@ int main(int argument_count, char **arguments)
         test_csi_scroll_regions_and_screen_state();
     if (run_all || !strcmp(arguments[1], "csi-scroll-invalid"))
         test_csi_scroll_rejection();
-    if (run_all || !strcmp(arguments[1], "esc-clear-position"))
-        test_clear_sequence_preserves_viewport_cursor();
-    if (run_all || !strcmp(arguments[1], "clear-retains-history"))
-        test_clear_retains_visible_and_older_history();
+    if (run_all || !strcmp(arguments[1], "csi-clear-position"))
+        test_erase_screen_preserves_history_and_cursor();
+    if (run_all || !strcmp(arguments[1], "csi-clear-history"))
+        test_erase_screen_preserves_older_history();
     if (run_all || !strcmp(arguments[1], "say-clear"))
-        test_say_no_newline_clear_home();
+        test_say_no_newline_erase_and_home();
     if (run_all || !strcmp(arguments[1], "ctrl-l-clear-home"))
         test_ctrl_l_clears_and_homes_before_prompt_redraw();
-    if (run_all || !strcmp(arguments[1], "esc-palette"))
-        test_canonical_palette_and_style_names();
+    if (run_all || !strcmp(arguments[1], "csi-palette"))
+        test_csi_palette_indices();
     if (run_all || !strcmp(arguments[1], "esc-motion"))
         test_canonical_cursor_motion();
     if (run_all || !strcmp(arguments[1], "esc-screens"))
         test_canonical_alternate_screen_commands();
-    if (run_all || !strcmp(arguments[1], "esc-legacy"))
-        test_obsolete_escape_spellings_are_literal();
     if (run_all || !strcmp(arguments[1], "esc-recovery"))
         test_escape_recovery_and_literal_output();
-    if (run_all || !strcmp(arguments[1], "esc-concurrent"))
-        test_concurrent_process_escape_state();
+    if (run_all || !strcmp(arguments[1], "csi-concurrent"))
+        test_concurrent_process_style_state();
     if (run_all || !strcmp(arguments[1], "utf8"))
         test_utf8_across_write_boundaries();
     if (run_all || !strcmp(arguments[1], "alternate"))
@@ -3527,6 +3440,6 @@ int main(int argument_count, char **arguments)
         test_production_line_editor_incremental_rendering();
     free(pixel_backbuffer);
     free(pixel_display);
-    puts("terminal renderer: pixel scrollback, session-history reset, startup cursor ownership, geometry, canonical ESC commands, screen ownership, literal data, UTF-8 and incremental editing passed");
+    puts("terminal renderer: pixel scrollback, session-history reset, startup cursor ownership, geometry, native CSI commands, screen ownership, literal data, UTF-8 and incremental editing passed");
     return 0;
 }

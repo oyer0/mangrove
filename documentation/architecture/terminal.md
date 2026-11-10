@@ -142,18 +142,14 @@ viewport advances only to the oldest row that remains valid. The live cursor
 stays at its logical position and is hidden over historical output, then is
 restored when the viewport returns live.
 
-`ESC{cls}` is a viewport clear and preserves the logical cursor row and
-column. On the live normal screen, it advances the live origin by one visible
-page and clears the fresh live rows. The just-vacated rows become the newest
-scrollback page; if the 512-row ring is full, only its oldest rows are evicted
-to make room. The cursor is remapped to the same row and column in the new
-viewport, so later output cannot overwrite retained history. While viewing
-history, `cls` blanks only the displayed frame and retains its origin and
-cells; navigating, including a boundary Page key, restores the retained page.
-On the alternate screen, `cls` clears that screen's visible rows in place,
-preserving its existing cursor behavior. Cursor movement commands continue to
-address the live logical screen. The `clear` command and Ctrl+L explicitly
-clear and home the live cursor after preserving the vacated page.
+The native visible-screen erase blanks cells in the active screen without
+shifting them or moving the cursor. It never adds rows to or erases rows from
+scrollback. While the normal screen is displaying history, erasing blanks that
+presentation while retaining the ring contents; the next history navigation
+redraws the retained rows. The `clear` command and Ctrl+L issue a visible-screen
+erase followed by cursor home. At a login-session boundary, the separate
+restricted session-history reset remains responsible for clearing both rings
+and their validity metadata.
 
 At a login-session boundary, after sessiond has retired the previous session's
 processes, logind invokes a separate kernel operation restricted to its
@@ -251,102 +247,80 @@ one cell when possible, without erasing), and line feed (column zero on the
 next row). A tab advances with blank cells to the next eight-column stop.
 Wrapping is deferred until the next printable character; while that wrap is
 pending, the visible cursor is drawn on the last cell of the current row.
-Mangrove's byte-oriented console output recognizes its native control stream:
-an actual ASCII ESC byte (`0x1b`) followed either by CSI (`[`, parameters,
-and a final command letter) or by the legacy `{command}` form during
-migration. The CSI protocol borrows no compatibility claim from ANSI, ECMA-48,
-VT, or xterm. Both forms pass through one parser, terminal state, renderer,
-and process-ownership check. CSI parser state is per process and retains
-incomplete sequences across writes; command meaning is independent of write
-boundaries. The `mg/terminal.h` output convenience functions emit these bytes
-through stdout; they do not invoke a second output-control syscall. Ordinary
-braces are printable text;
-the source spelling `\e` is not itself a terminal command and is interpreted
-only by a program that explicitly translates it to byte `0x1b`.
-A C program can emit the same stream with `printf("\x1b{fg:green}...")` or
-`console_write()`; Shoot's `say -e` explicitly translates `\e` in an
-argument to the ESC byte.
+Mangrove's byte-oriented console recognizes a native control protocol whose
+sequences begin with the actual ESC byte (`0x1b`) followed by `[`. Parameters
+are separated by semicolons and the final command letter ends the sequence;
+there is no closing delimiter. The protocol borrows structural ideas from
+ANSI/ECMA-48 but does not claim ANSI, VT, or xterm compatibility. The
+`mg/terminal.h` convenience functions encode controls on stdout; they do not
+invoke a second output-control syscall. The source spelling `\e` is not a
+terminal command; `say -e` translates it to byte `0x1b` before writing.
+A C program can emit controls with `printf("\x1b[2c...")` or `console_write()`.
 
-The CSI styling and cursor commands currently recognized are:
+The terminal supports the following commands. Coordinates and color indices
+are one-based and zero-based respectively, as shown in each command. All
+styling, cursor, editing, scrolling, and screen commands are parsed as a
+complete sequence before changing state.
 
-The shared logical color indices use the classic 16-color RGB palette in this
-order: `0 #000000`, `1 #800000`, `2 #008000`, `3 #808000`, `4 #000080`,
-`5 #800080`, `6 #008080`, `7 #C0C0C0`, `8 #808080`, `9 #FF0000`,
-`10 #00FF00`, `11 #FFFF00`, `12 #0000FF`, `13 #FF00FF`, `14 #00FFFF`,
-`15 #FFFFFF`. The kernel owns this one RGB mapping; kernel and userspace
-share the logical index definitions.
+The shared logical color indices map to this classic 16-color RGB palette:
+
+| Index | Color | RGB | Index | Color | RGB |
+| ---: | --- | --- | ---: | --- | --- |
+| 0 | Black | `#000000` | 8 | Dark gray | `#808080` |
+| 1 | Red | `#800000` | 9 | Bright red | `#FF0000` |
+| 2 | Green | `#008000` | 10 | Bright green | `#00FF00` |
+| 3 | Yellow | `#808000` | 11 | Bright yellow | `#FFFF00` |
+| 4 | Blue | `#000080` | 12 | Bright blue | `#0000FF` |
+| 5 | Magenta | `#800080` | 13 | Bright magenta | `#FF00FF` |
+| 6 | Cyan | `#008080` | 14 | Bright cyan | `#00FFFF` |
+| 7 | Light gray | `#C0C0C0` | 15 | White | `#FFFFFF` |
+
+The kernel owns the single RGB mapping; userspace shares its logical indices.
+The default foreground is light gray and the default background is black.
 
 | Sequence | Effect |
 | --- | --- |
-| `ESC[FG;BGc`, `ESC[FGc`, `ESC[;BGc` | Set numeric foreground and/or background palette indices from 0 through 15. An empty field leaves that color unchanged; `-` restores its default. `ESC[-c`, `ESC[;-c`, and `ESC[-;-c` reset foreground, background, or both while retaining attributes. `ESC[c` resets all styling. |
-| `ESC[bc`, `ESC[dc`, `ESC[uc`, `ESC[ic`, `ESC[rc` | Enable bold, dim, underline, italic, or reverse-video state. Prefix the attribute with `-` to disable it. Attributes are retained per process but are not visually rendered by the current framebuffer renderer. |
-| `ESC[30;12p`, `ESC[30x`, `ESC[12y`, `ESC[p` | Set one-based X/Y position, column, row, or home. Valid out-of-range coordinates clamp to the visible grid; zero, malformed values, and numeric overflow reject the complete command. |
-| `ESC[3U`, `ESC[3D`, `ESC[3L`, `ESC[3R`; `ESC[U`, `ESC[D`, `ESC[L`, `ESC[R` | Move up, down, left, or right by the positive parameter, defaulting to one cell. Motion clamps at the visible screen edge and does not wrap. Uppercase finals keep cursor movement distinct from lowercase styling attributes. |
-| `ESC[se`, `ESC[we` | Erase the active screen or the complete current line. |
-| `ESC[ue`, `ESC[de`, `ESC[le`, `ESC[re` | Erase from the screen start through the cursor, from the cursor through the screen end, or from the cursor through the current line's left or right edge. Directional erases include the cursor cell. |
-| `ESC[Ne` | Erase `N` cells starting at the cursor; an omitted count means one. Counts clamp at the visible screen end. Erasing writes blank cells using the current output background and does not move the cursor or shift content. A visible-screen erase preserves scrollback. |
-| `ESC[Nti`, `ESC[Ntd` | Insert or delete `N` character cells starting at the cursor. `N` defaults to one and clamps at the current line's right edge. |
-| `ESC[Nli`, `ESC[Nld` | Insert or delete `N` lines starting at the cursor. `N` defaults to one and clamps at the bottom of the active screen. Lines shift only within the remaining visible screen area; content shifted past its edge is discarded. |
-| `ESC[Nus`, `ESC[Nds` | Scroll the active buffer up or down by `N` rows; the omitted count defaults to one and excessive counts clamp to the region height. Scrolling preserves the cursor and does not add rows to scrollback. |
-| `ESC[TOP;BOTTOMs`, `ESC[;s` | Set an inclusive one-based scrolling region or restore the full-screen region. Invalid, reversed, zero, out-of-range, or overflowing bounds reject the command. The region is saved across alternate-screen use; line insertion and deletion are limited to its remaining rows. |
-| `ESC[av`, `ESC[mv` | Enter the owned alternate screen or return to the retained main screen. The alternate screen starts with a full-screen scroll region and wrapping enabled; returning restores both main-screen settings. |
-| `ESC[wv`, `ESC[-wv` | Enable or disable automatic line wrapping on the active screen. With wrapping disabled, printing at the last column replaces that cell rather than advancing to the next row. The setting is restored with the main screen after alternate-screen use. |
+| `ESC[2c`, `ESC[10c` | Set foreground to a palette index, here green or bright green. Indices range from 0 through 15. |
+| `ESC[;4c`, `ESC[2;4c` | Set background only, or foreground and background together. Empty color fields leave that field unchanged; `-` restores its default. |
+| `ESC[-c`, `ESC[;-c`, `ESC[-;-c` | Reset foreground, background, or both colors while retaining attributes. `ESC[c` resets all character styling. |
+| `ESC[bc`, `ESC[dc`, `ESC[uc`, `ESC[ic`, `ESC[rc` | Enable bold, dim, underline, italic, or reverse-video state. Prefix an attribute with `-` to disable it. Combined styling may put colors first, followed by attributes, for example `ESC[2;4;b;uc`. The state is retained per process; these attributes are not visually rendered by the framebuffer terminal. |
+| `ESC[3U`, `ESC[3D`, `ESC[3L`, `ESC[3R`; `ESC[U`, `ESC[D`, `ESC[L`, `ESC[R` | Move up, down, left, or right by the positive parameter, defaulting to one cell. Motion clamps at the active screen edge and does not wrap. Uppercase finals distinguish movement from lowercase style attributes. |
+| `ESC[30;12p`, `ESC[30x`, `ESC[12y`, `ESC[p` | Set one-based X/Y position, set column, set row, or home. X precedes Y. Valid out-of-range coordinates clamp to the visible grid; zero, malformed values, and numeric overflow reject the complete command. |
 | `ESC[hk`, `ESC[sk` | Hide or show the active screen's cursor. |
-| `ESC[bk`, `ESC[uk`, `ESC[vk` | Store block, underline, or vertical-bar cursor shape for the active screen. The framebuffer cursor currently renders the same inverted-cell shape for each value. |
+| `ESC[bk`, `ESC[uk`, `ESC[vk` | Store block, underline, or vertical-bar cursor shape for the active screen. The framebuffer currently renders each as the same inverted-cell cursor. |
 | `ESC[+k`, `ESC[-k` | Save or restore the position in the calling process's output state. Restoring clamps to current dimensions. |
+| `ESC[se`, `ESC[we` | Erase the active visible screen or complete current line. |
+| `ESC[ue`, `ESC[de`, `ESC[le`, `ESC[re` | Erase from screen start through cursor, cursor through screen end, or cursor through the current line's left or right edge. Directional erases include the cursor cell. |
+| `ESC[5e` | Erase five cells starting at the cursor. An omitted count means one; excessive counts clamp at the visible screen end. Erasing writes blank cells with the current background and does not move the cursor or shift content. Visible-screen erasure preserves scrollback. |
+| `ESC[5ti`, `ESC[5td` | Insert or delete five character cells starting at the cursor. Counts default to one, clamp at the current line's right edge, and preserve the cursor. Shifted content beyond the line is discarded. |
+| `ESC[3li`, `ESC[3ld` | Insert or delete three lines starting at the cursor. Counts default to one, clamp at the active editing boundary, and preserve the cursor. Shifted content beyond the boundary is discarded. |
+| `ESC[3us`, `ESC[3ds` | Scroll the active buffer up or down three rows; counts default to one and clamp to the region height. Scrolling preserves the cursor and does not add rows to scrollback. |
+| `ESC[5;20s`, `ESC[;s` | Set an inclusive one-based scrolling region or reset it to the full screen. Invalid, reversed, zero, out-of-range, or overflowing bounds reject the command. The region is saved across alternate-screen use; line editing is constrained to its remaining area. |
+| `ESC[av`, `ESC[mv` | Enter the owned alternate screen or return to the retained main screen. The alternate screen starts with full-screen scrolling and wrapping enabled; returning restores main-screen settings and contents. |
+| `ESC[wv`, `ESC[-wv` | Enable or disable automatic wrapping on the active screen. With wrapping disabled, output at the last column replaces that cell rather than advancing. The setting is restored with the main screen after alternate-screen use. |
+| BEL (`0x07`, `\a`) | Request terminal attention. The framebuffer renderer has no bell or notification effect. |
 
-The legacy command set remains accepted while existing output producers are
-migrated:
+The output parser has a 128-byte bound including ESC and the final byte. Its
+incremental state belongs to each process, so writes may split a sequence but
+one process cannot complete another's sequence. Complete commands are
+validated before application. Unknown, malformed, oversized, and process-final
+incomplete sequences are rendered literally (ESC itself appears as the
+replacement glyph), with no partial terminal-state change. Output writes are
+serialized under the terminal lock. The parser's meaning does not depend on
+write boundaries.
 
-| Sequence | Effect |
-| --- | --- |
-| `ESC{fg:COLOR}`, `ESC{bg:COLOR}` | Set foreground or background using the same 16 palette names: standard `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `l_gray`; bright `d_gray`, `b_red`, `b_green`, `b_yellow`, `b_blue`, `b_magenta`, `b_cyan`, `white`. These names map in order to the shared logical indices above. |
-| `ESC{warn}`, `ESC{err}`, `ESC{ok}`, `ESC{head}` | Apply the existing warning, error, success, and heading semantic styles. |
-| `ESC{reset}` | Restore default foreground and background. |
-| `ESC{at:ROW,COL}` | Move to one-based visible-screen coordinates. Zero, overflow, and out-of-range coordinates are rejected as a command and displayed literally. |
-| `ESC{up:N}`, `ESC{down:N}`, `ESC{left:N}`, `ESC{right:N}` | Move by a positive number of rows or columns. Motion stops at the visible screen edge; it does not wrap. |
-| `ESC{hide}`, `ESC{show}` | Hide or show the cursor. |
-| `ESC{cls}`, `ESC{cll}`, `ESC{cleol}` | Clear the visible viewport without moving the logical cursor, clear the current line, or clear from the cursor to the line end. On the live normal screen, `cls` retains the vacated page in the ring; on a historical view it blanks only the presentation. |
-| `ESC{alt}`, `ESC{main}` | Enter the alternate screen or return to the retained main screen. Repeating `alt` by the current owner preserves the alternate screen; repeating `main` when already on main is a no-op. |
-
-Only the exact forms above are recognized; compatibility aliases and RGB
-colors are not accepted. A candidate sequence is bounded to 128 bytes
-including its introducer and final. The parser validates a complete command
-before applying it and keeps parse/style/saved-position state per process.
-Different processes cannot complete each other's partial sequences. Unknown,
-malformed, oversized, and process-final incomplete sequences are rendered as
-literal text (ESC itself appears as the replacement glyph). A rejected
-command has no terminal-state side effect. Output writes are serialized under
-the terminal lock; separate process writes may appear between one another's
-completed commands.
-
-Commands use the existing terminal control authorization. A process that does
-not own an active alternate screen cannot write to it or change it. The ESC
-grammar cannot claim keyboard input; applications use the native input API for
-that operation. `alt` and `main` use the kernel's existing process-ownership
-and raw-input checks. On the ordinary screen, commands can move or clear the
-display, so they are not safe for untrusted text:
-applications displaying file, network, or log contents must use
-`console_write_literal()`/`object_write_literal()`. The styled-write helpers
-also send their payload through literal output between canonical style and
-reset commands. `type` and `logv` use literal writes. `say` is literal by
-default; its explicit `-e`/`--escapes` option
-translates selected backslash escapes before writing. When output is
-redirected, emitted bytes go to the file unchanged and are not interpreted by
-the terminal. Shared command tables treat cell values as literal data, even
-when a filename or process name contains an actual ESC byte.
-
-On the live normal screen, `ESC{cls}` retains the vacated visible rows in the
-same ring and advances the live origin by one viewport. It preserves the
-cursor's row and column by remapping them into the fresh live rows. If the
-user is scrolled into history, `cls` blanks the presentation only; the next
-scrollback navigation redraws retained cells. Alternate-screen `cls` clears
-its visible rows in place. `ESC{at:ROW,COL}` moves without clearing, so a
-caller that wants a cleared screen at the origin emits both operations. The
-loam `terminal_clear_screen()` helper, used by the `clear` command and Ctrl+L,
-emits `ESC{cls}` followed by `ESC{at:1,1}`. Ctrl+L then redraws the Shoot
-prompt at the origin. The kernel's authorized session reset remains a
-separate operation that erases both rings and their validity metadata.
+A process that does not own an active alternate screen cannot write to or
+change it. The control protocol cannot claim keyboard input; applications use
+the native input API. Screen commands use existing ownership and raw-input
+checks. On the ordinary screen, controls can move or erase the display and
+must not be applied to untrusted text. Applications displaying file, network,
+or log contents use `console_write_literal()`/`object_write_literal()`. Styled
+write helpers also send their payload literally between style and reset
+commands. `type` and `logv` use literal writes. `say` is literal by default;
+its explicit `-e`/`--escapes` option translates selected backslash escapes
+before writing. Redirected output receives bytes unchanged and is not
+interpreted by the terminal. Shared command tables treat cell values as
+literal data even when a filename or process name contains ESC.
 
 The terminal ioctl-style operation slots formerly used for alternate-screen,
 cursor, clear, and direct styled writes remain reserved in the version-1 ABI
@@ -412,6 +386,6 @@ combined to reduce rendering work.
 - Native process API: `libc/include/mg/terminal.h`, implemented by the
   terminal syscall path for dimensions, input, overlays, and update
   transactions in `kernel/src/syscall.c`; its output helpers encode the
-  canonical ESC stream through stdout.
+  native CSI stream through stdout.
 - Standard streams and line editor: `libc/src/stdio_stream.c` and
   `libc/src/line_editor.c`.

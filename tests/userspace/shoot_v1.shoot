@@ -5,9 +5,9 @@ report = "/temp/shoot-report.txt"
 rounds = 3
 
 say "Shoot scripting test for $name"
-say -e '\e{fg:green}ESC OUTPUT PASS\e{reset}'
-say '{fg:red}ESC LITERAL PASS{reset}'
-say -e '\e{fg:yellow}raw redirected bytes\e{reset}' > /temp/say-escape-bytes.txt
+say -e '\e[2cESC OUTPUT PASS\e[c'
+say 'BRACE TEXT PASS {literal}'
+say -e '\e[3craw redirected bytes\e[c' > /temp/say-escape-bytes.txt
 type /temp/say-escape-bytes.txt
 
 say "System report" > $report

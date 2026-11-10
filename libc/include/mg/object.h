@@ -10,10 +10,10 @@ mg_result_t file_open(const char *path, u32 flags);
 mg_result_t file_open_administrative(const char *path, u32 flags);
 /* Reads and writes may transfer fewer bytes than requested. */
 mg_result_t object_read(mg_handle_t handle, void *buffer, usize length);
-/* Console object writes recognize the native ESC{...} stream; other objects
+/* Console object writes recognize the native ESC-[ stream; other objects
  * receive bytes as-is. Use object_write_literal for untrusted display text. */
 mg_result_t object_write(mg_handle_t handle, const void *buffer, usize length);
-/* A console object_write() recognizes Mangrove's actual ESC{...} controls.
+/* A console object_write() recognizes Mangrove's actual ESC-[ controls.
  * Use this variant for file, network, or log text that must remain literal.
  * For non-console objects it has ordinary write semantics. */
 mg_result_t object_write_literal(mg_handle_t handle, const void *buffer,

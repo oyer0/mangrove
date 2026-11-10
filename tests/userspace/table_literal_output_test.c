@@ -51,8 +51,8 @@ static bool contains_bytes(const u8 *buffer, usize length,
 int main(void)
 {
     static const mg_table_column_t column = {MG_TABLE_ALIGN_LEFT};
-    static const u8 cls[] = "\x1b{cls}";
-    static const u8 position[] = "\x1b{at:1,1}";
+    static const u8 cls[] = "\x1b[se";
+    static const u8 position[] = "\x1b[p";
     mg_table_t table;
 
     table_init(&table, rows, 1U);

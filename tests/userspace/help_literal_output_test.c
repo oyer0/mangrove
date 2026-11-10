@@ -23,12 +23,12 @@ mg_result_t console_write_literal(const void *buffer, usize length)
 
 int main(void)
 {
-    static const char option[] = "\x1b{cls}";
-    static const char name[] = "\x1b{at:1,1}";
+    static const char option[] = "\x1b[se";
+    static const char name[] = "\x1b[p";
     static const char expected[] =
-        "Unknown option: \x1b{cls}\n"
+        "Unknown option: \x1b[se\n"
         "Usage: view FILE\n"
-        "Try '\x1b{at:1,1} --help' for more information.\n";
+        "Try '\x1b[p --help' for more information.\n";
 
     command_usage_error(name, "view FILE", option);
     assert(output_length == sizeof(expected) - 1U);

@@ -142,12 +142,12 @@ static void test_control_helpers(void)
 {
     reset_capture();
     assert(terminal_alternate_enter() == MG_OK);
-    expect_control("\x1b{alt}");
+    expect_control("\x1b[av");
     assert(terminal_alternate_leave() == MG_OK);
-    expect_control("\x1b{alt}\x1b{main}");
+    expect_control("\x1b[av\x1b[mv");
 
     assert(terminal_cursor_move(4U, 9U) == MG_OK);
-    expect_control("\x1b{alt}\x1b{main}\x1b{at:5,10}");
+    expect_control("\x1b[av\x1b[mv\x1b[10;5p");
     usize previous_length = control_length;
     assert(terminal_cursor_move(25U, 0U) == MG_ERR_BAD_ARGUMENT);
     assert(terminal_cursor_move(0U, 80U) == MG_ERR_BAD_ARGUMENT);
@@ -158,9 +158,9 @@ static void test_control_helpers(void)
     assert(terminal_clear_line() == MG_OK);
     assert(terminal_clear_to_end() == MG_OK);
     assert(terminal_clear_screen() == MG_OK);
-    expect_control("\x1b{alt}\x1b{main}\x1b{at:5,10}"
-                   "\x1b{hide}\x1b{show}\x1b{cll}\x1b{cleol}"
-                   "\x1b{cls}\x1b{at:1,1}");
+    expect_control("\x1b[av\x1b[mv\x1b[10;5p"
+                   "\x1b[hk\x1b[sk\x1b[we\x1b[re"
+                   "\x1b[se\x1b[p");
     expect_operation_set();
 }
 
@@ -176,12 +176,7 @@ static void test_session_history_reset_helper(void)
 
 static void test_styled_helper_palette(void)
 {
-    static const char *const colors[MG_TERMINAL_COLOR_COUNT] = {
-        "black", "red", "green", "yellow", "blue", "magenta", "cyan",
-        "l_gray", "d_gray", "b_red", "b_green", "b_yellow", "b_blue",
-        "b_magenta", "b_cyan", "white"
-    };
-    static const char literal[] = "safe \x1b{cls} payload";
+    static const char literal[] = "safe \x1b[se payload";
     char expected[128];
 
     for (u32 color = 0U; color < MG_TERMINAL_COLOR_COUNT; color++) {
@@ -191,8 +186,8 @@ static void test_styled_helper_palette(void)
             (mg_terminal_color_t)((color + 1U) % MG_TERMINAL_COLOR_COUNT)) ==
             (mg_result_t)(sizeof(literal) - 1U));
         int length = snprintf(expected, sizeof(expected),
-            "\x1b{fg:%s}\x1b{bg:%s}\x1b{reset}",
-            colors[color], colors[(color + 1U) % MG_TERMINAL_COLOR_COUNT]);
+            "\x1b[%u;%uc\x1b[c", color,
+            (color + 1U) % MG_TERMINAL_COLOR_COUNT);
         assert(length > 0 && (usize)length < sizeof(expected));
         expect_control(expected);
         assert(literal_length == sizeof(literal) - 1U);
@@ -204,16 +199,16 @@ static void test_styled_helper_palette(void)
     fail_literal_write = true;
     assert(terminal_write_styled("text", 4U, MG_TERMINAL_COLOR_GREEN,
         MG_TERMINAL_COLOR_BLACK) == MG_ERR_IO);
-    expect_control("\x1b{fg:green}\x1b{bg:black}\x1b{reset}");
+    expect_control("\x1b[2;0c\x1b[c");
 }
 
 static void test_semantic_helper_styles(void)
 {
     static const char *const commands[MG_TERMINAL_STYLE_COUNT] = {
-        "\x1b{reset}", "\x1b{fg:b_blue}\x1b{bg:black}",
-        "\x1b{err}", "\x1b{warn}", "\x1b{ok}", "\x1b{head}"
+        "\x1b[c", "\x1b[12;0c", "\x1b[9;0c",
+        "\x1b[11;0c", "\x1b[10;0c", "\x1b[14;0c"
     };
-    static const char reset[] = "\x1b{reset}";
+    static const char reset[] = "\x1b[c";
     char expected[96];
 
     for (u32 role = 0U; role < MG_TERMINAL_STYLE_COUNT; role++) {
@@ -230,7 +225,7 @@ static void test_semantic_helper_styles(void)
 
 static void test_redirected_output_has_no_controls(void)
 {
-    static const char text[] = "literal \x1b{cls}";
+    static const char text[] = "literal \x1b[se";
 
     reset_capture();
     interactive_output = false;
@@ -275,7 +270,7 @@ static void test_line_editor_output_destination(void)
             assert(control_length == 0U);
             assert(literal_length == strlen("developer ~: "));
         } else {
-            static const char show[] = "\x1b{show}";
+            static const char show[] = "\x1b[sk";
             assert(control_length >= sizeof(show) - 1U);
             assert(!memcmp(control_bytes + control_length - (sizeof(show) - 1U),
                            show, sizeof(show) - 1U));
