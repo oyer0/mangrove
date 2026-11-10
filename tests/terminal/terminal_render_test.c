@@ -1595,6 +1595,18 @@ static void test_csi_character_styling(void)
     }
 }
 
+static void test_classic_palette_rgb(void)
+{
+    static const u32 expected[TERMINAL_COLOR_COUNT] = {
+        0x000000U, 0x800000U, 0x008000U, 0x808000U,
+        0x000080U, 0x800080U, 0x008080U, 0xC0C0C0U,
+        0x808080U, 0xFF0000U, 0x00FF00U, 0xFFFF00U,
+        0x0000FFU, 0xFF00FFU, 0x00FFFFU, 0xFFFFFFU,
+    };
+
+    assert(memcmp(terminal_palette_rgb, expected, sizeof(expected)) == 0);
+}
+
 static void test_csi_style_rejection_and_split_state(void)
 {
     terminal_output_state_t other_state;
@@ -3421,6 +3433,8 @@ int main(int argument_count, char **arguments)
 {
     bool run_all = argument_count == 1;
 
+    if (run_all || !strcmp(arguments[1], "palette"))
+        test_classic_palette_rgb();
     if (run_all || !strcmp(arguments[1], "geometry"))
         test_dimensions_fit_owned_ring();
     if (run_all || !strcmp(arguments[1], "startup-cursor"))

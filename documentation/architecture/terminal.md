@@ -269,6 +269,13 @@ argument to the ESC byte.
 
 The CSI styling and cursor commands currently recognized are:
 
+The shared logical color indices use the classic 16-color RGB palette in this
+order: `0 #000000`, `1 #800000`, `2 #008000`, `3 #808000`, `4 #000080`,
+`5 #800080`, `6 #008080`, `7 #C0C0C0`, `8 #808080`, `9 #FF0000`,
+`10 #00FF00`, `11 #FFFF00`, `12 #0000FF`, `13 #FF00FF`, `14 #00FFFF`,
+`15 #FFFFFF`. The kernel owns this one RGB mapping; kernel and userspace
+share the logical index definitions.
+
 | Sequence | Effect |
 | --- | --- |
 | `ESC[FG;BGc`, `ESC[FGc`, `ESC[;BGc` | Set numeric foreground and/or background palette indices from 0 through 15. An empty field leaves that color unchanged; `-` restores its default. `ESC[-c`, `ESC[;-c`, and `ESC[-;-c` reset foreground, background, or both while retaining attributes. `ESC[c` resets all styling. |
@@ -293,7 +300,7 @@ migrated:
 
 | Sequence | Effect |
 | --- | --- |
-| `ESC{fg:COLOR}`, `ESC{bg:COLOR}` | Set foreground or background using the same 16 palette names: standard `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `l_gray`; bright `d_gray`, `b_red`, `b_green`, `b_yellow`, `b_blue`, `b_magenta`, `b_cyan`, `white`. These names map in order to the existing palette entries; RGB values are unchanged. |
+| `ESC{fg:COLOR}`, `ESC{bg:COLOR}` | Set foreground or background using the same 16 palette names: standard `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `l_gray`; bright `d_gray`, `b_red`, `b_green`, `b_yellow`, `b_blue`, `b_magenta`, `b_cyan`, `white`. These names map in order to the shared logical indices above. |
 | `ESC{warn}`, `ESC{err}`, `ESC{ok}`, `ESC{head}` | Apply the existing warning, error, success, and heading semantic styles. |
 | `ESC{reset}` | Restore default foreground and background. |
 | `ESC{at:ROW,COL}` | Move to one-based visible-screen coordinates. Zero, overflow, and out-of-range coordinates are rejected as a command and displayed literally. |
