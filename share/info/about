@@ -8,7 +8,9 @@ SYNOPSIS
 
 DESCRIPTION
 
-Show Mangrove system information.
+Show Mangrove system information. Interactive output ends with two rows of
+eight swatches in terminal palette order. Redirected output omits decorative
+swatches.
 
 OPTIONS
 
@@ -16,4 +18,4 @@ OPTIONS
 
 SEE ALSO
 
-    documentation/userspace/commands.md
+    info terminal

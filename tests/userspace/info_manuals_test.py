@@ -71,13 +71,14 @@ def main():
     help_records = records()
     manual_names = {path.name for path in INFO_DIR.iterdir()
                     if path.is_file() and not path.name.startswith(".")}
-    assert manual_names == set(help_records), (
-        f"manual coverage mismatch: missing={sorted(set(help_records) - manual_names)}, "
-        f"extra={sorted(manual_names - set(help_records))}")
-    assert set(populate_mgfs.INFO_FILES) == set(help_records), \
+    expected_manuals = set(help_records) | {"terminal"}
+    assert manual_names == expected_manuals, (
+        f"manual coverage mismatch: missing={sorted(expected_manuals - manual_names)}, "
+        f"extra={sorted(manual_names - expected_manuals)}")
+    assert set(populate_mgfs.INFO_FILES) == expected_manuals, \
         "image manifest must install a manual for every native help record"
-    assert len(populate_mgfs.INFO_RECORD_IDS) == len(help_records)
-    assert len(set(populate_mgfs.INFO_RECORD_IDS)) == len(help_records)
+    assert len(populate_mgfs.INFO_RECORD_IDS) == len(expected_manuals)
+    assert len(set(populate_mgfs.INFO_RECORD_IDS)) == len(expected_manuals)
     ca_ids = set(range(populate_mgfs.CA_STORE_RECORD_ID,
                        populate_mgfs.CA_STORE_FIRST_FILE_RECORD_ID +
                        len(populate_mgfs.CA_STORE_FILES)))
@@ -119,9 +120,34 @@ def main():
         lowered = text.lower()
         assert "the invocation forms," not in lowered, \
             f"{path}: generic placeholder text is not manual content"
-        assert not any(term in lowered for term in
-                       ("\x1b", "mgtc", "ansi", "vt100", "csi", "osc")), \
-            f"{path}: contains a retired terminal protocol"
+
+    for path in sorted(INFO_DIR.iterdir()):
+        if not path.is_file() or path.name.startswith("."):
+            continue
+        text = path.read_text(encoding="utf-8")
+        lowered = text.lower()
+        assert "documentation/" not in lowered and ".md" not in lowered, \
+            f"{path}: installed manual refers to repository documentation"
+        retired_control = (re.search(r"esc\s*\{", lowered) or
+                           re.search(r"\\e\s*\{", lowered) or
+                           re.search(r"\\x1b\s*\{", lowered))
+        assert retired_control is None, \
+            f"{path}: contains the retired terminal-control grammar"
+        section = sections(text, path)
+        if "SEE ALSO" in section:
+            for entry in section["SEE ALSO"].splitlines():
+                words = entry.split()
+                if not words:
+                    continue
+                if words[0] == "info":
+                    assert len(words) == 2 and words[1] in manual_names, \
+                        f"{path}: broken installed manual reference {entry!r}"
+                elif words[0] == "help":
+                    assert len(words) == 2 and words[1] in help_records, \
+                        f"{path}: broken installed help reference {entry!r}"
+                else:
+                    assert len(words) == 1 and words[0] in help_records, \
+                        f"{path}: unresolved command reference {entry!r}"
 
     reed = (INFO_DIR / "reed").read_text(encoding="utf-8")
     reed_sections = sections(reed, INFO_DIR / "reed")
@@ -150,23 +176,30 @@ def main():
 
     say = sections((INFO_DIR / "say").read_text(encoding="utf-8"),
                    INFO_DIR / "say")
-    for command in ("fg:COLOR", "bg:COLOR", "warn", "err", "ok", "head",
-                    "reset", "cls", "cll", "cleol", "at:ROW,COL", "up:N",
-                    "down:N", "left:N", "right:N", "hide", "show", "alt",
-                    "main"):
-        assert command in say["ESCAPES"], \
-            f"info say: missing canonical terminal command {command}"
-    for color in ("black", "red", "green", "yellow", "blue", "magenta",
-                  "cyan", "l_gray", "d_gray", "b_red", "b_green",
-                  "b_yellow", "b_blue", "b_magenta", "b_cyan", "white"):
-        assert color in say["ESCAPES"], \
-            f"info say: missing canonical palette name {color}"
+    for sequence in (r"\e[2c", r"\e[c", "info terminal"):
+        assert sequence in say["ESCAPES"], \
+            f"info say: missing native terminal example {sequence}"
+    assert r"\e[se" in say.get("EXAMPLES", "")
     for escape in (r"\\", r"\n", r"\r", r"\t", r"\e"):
         assert escape in say["ESCAPES"], \
             f"info say: missing backslash escape {escape}"
     assert "Unknown escapes" in say["ESCAPES"]
     assert "remain literal" in say["ESCAPES"]
-    assert "ESC byte itself is displayed as U+FFFD" in say["ESCAPES"]
+
+    about = sections((INFO_DIR / "about").read_text(encoding="utf-8"),
+                     INFO_DIR / "about")
+    assert "two rows of" in about["DESCRIPTION"]
+    assert "Redirected output omits decorative" in about["DESCRIPTION"]
+
+    terminal = sections((INFO_DIR / "terminal").read_text(encoding="utf-8"),
+                        INFO_DIR / "terminal")
+    assert "ESCAPES" in terminal
+    for sequence in ("ESC[2c", "ESC[;4c", "ESC[2;4;b;uc", "ESC[3U",
+                     "ESC[30;12p", "ESC[hk", "ESC[5e", "ESC[5ti",
+                     "ESC[3li", "ESC[3us", "ESC[5;20s", "ESC[;s",
+                     "ESC[av", "ESC[-wv"):
+        assert sequence in terminal["ESCAPES"], \
+            f"info terminal: missing protocol sequence {sequence}"
 
 
 if __name__ == "__main__":

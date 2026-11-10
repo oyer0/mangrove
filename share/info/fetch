@@ -30,4 +30,4 @@ In-place progress is used only when standard output is the interactive console a
 
 SEE ALSO
 
-    documentation/userspace/commands.md
+    help fetch

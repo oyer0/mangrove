@@ -23,4 +23,4 @@ Use -- before a hostname beginning with a hyphen. Fractional intervals round up 
 
 SEE ALSO
 
-    documentation/userspace/commands.md
+    help ping

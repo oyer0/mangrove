@@ -1,0 +1,148 @@
+NAME
+
+terminal - Mangrove native console control protocol
+
+SYNOPSIS
+
+    Emit controls as ESC, `[`, zero or more parameters, and a final command
+    character. There is no closing delimiter.
+
+DESCRIPTION
+
+The native protocol is parsed by the Mangrove console. It borrows structural
+principles from ANSI/ECMA-48 but does not claim ANSI, VT, or xterm
+compatibility. Numeric parsing is bounded and complete commands are validated
+before terminal state changes. Per-process parser, character-style, and saved
+cursor-position state survives split writes; one process cannot complete
+another's partial sequence.
+Unknown, malformed, oversized, and process-final incomplete sequences are
+shown literally, with ESC rendered as the replacement glyph. The maximum
+sequence size is 128 bytes including ESC and its final character.
+
+ESCAPES
+
+Colors
+
+The 16 logical palette indices map to these RGB values. The kernel owns the
+mapping; userspace uses the same indices. The default foreground is light gray
+(index 7) and the default background is black (index 0).
+
+    0 black         #000000       8 dark gray       #808080
+    1 red           #800000       9 bright red      #FF0000
+    2 green         #008000      10 bright green    #00FF00
+    3 yellow        #808000      11 bright yellow   #FFFF00
+    4 blue          #000080      12 bright blue     #0000FF
+    5 magenta       #800080      13 bright magenta  #FF00FF
+    6 cyan          #008080      14 bright cyan     #00FFFF
+    7 light gray    #C0C0C0      15 white           #FFFFFF
+
+Character styling (`c`)
+
+    ESC[2c — Set green foreground; indices 0 through 15 select a color.
+    ESC[10c — Set bright green foreground.
+    ESC[;4c — Set blue background, leaving foreground unchanged.
+    ESC[2;4c — Set green foreground on blue background.
+    ESC[-c — Restore foreground default; ESC[;-c restores background.
+    ESC[-;-c — Restore both color defaults while retaining attributes.
+    ESC[c — Reset colors and attributes to defaults.
+    ESC[bc / ESC[dc / ESC[uc / ESC[ic / ESC[rc — Enable bold, dim,
+        underline, italic, or reverse-video state.
+    ESC[-bc / ESC[-dc / ESC[-uc / ESC[-ic / ESC[-rc — Disable those
+        attributes. Attribute operations set or clear state; they do not toggle.
+    ESC[2;4;b;uc — Combine color fields followed by attributes.
+
+Empty color fields leave that color unchanged. A single color field selects
+foreground; a leading empty field reserves foreground so the next field sets
+background. Colors precede attributes. Repeating the same attribute operation
+is idempotent. The framebuffer currently renders foreground and background
+colors; it stores the other attributes per process without rendering them.
+
+Cursor movement and position
+
+    ESC[3U / ESC[3D — Move up or down three rows.
+    ESC[3L / ESC[3R — Move left or right three columns.
+    ESC[U / ESC[D / ESC[L / ESC[R — Move one cell in that direction.
+    ESC[30;12p — Move to one-based X=30, Y=12; X precedes Y.
+    ESC[30x — Set one-based column 30. ESC[12y sets one-based row 12.
+    ESC[p — Home at X=1, Y=1.
+
+Relative motion clamps at the active screen boundary. Valid coordinates beyond
+the terminal dimensions clamp to the nearest cell. Zero, malformed values,
+and numeric overflow reject the complete command. Uppercase movement finals
+keep them distinct from lowercase styling attributes.
+
+Cursor controls (`k`)
+
+    ESC[hk / ESC[sk — Hide or show the active screen's visible cursor.
+    ESC[bk / ESC[uk / ESC[vk — Store block, underline, or vertical-bar shape.
+    ESC[+k / ESC[-k — Save or restore the calling process's cursor position.
+
+Cursor visibility and shape belong to the active screen. The framebuffer
+renders the three stored shapes as the same inverted cell. Saved positions
+belong to process output state and clamp to current dimensions when restored.
+
+Erasing (`e`)
+
+    ESC[se — Erase visible cells on the active screen.
+    ESC[we — Erase the complete current line.
+    ESC[ue / ESC[de — Erase above or below the cursor, including its cell.
+    ESC[le / ESC[re — Erase left or right on the current line, including it.
+    ESC[5e — Erase five cells from the cursor; omitted count means one.
+
+Erasing writes blank cells using the current background, preserves the cursor,
+and does not shift content. Excessive counts clamp at the visible boundary.
+Visible-screen erasure does not add to or erase scrollback. While viewing
+history it blanks that presentation without changing retained ring contents.
+
+Insertion and deletion (`i` and `d`)
+
+    ESC[5ti / ESC[5td — Insert or delete five character cells.
+    ESC[3li / ESC[3ld — Insert or delete three lines.
+    ESC[ti / ESC[td — Insert or delete one character cell.
+    ESC[li / ESC[ld — Insert or delete one line.
+
+Counts default to one and clamp to the applicable editing boundary. Insertions
+shift existing content to make room; deletions close the gap. Content shifted
+past that boundary is discarded. The cursor remains at its original position.
+
+Scrolling (`s`)
+
+    ESC[3us / ESC[3ds — Scroll up or down three rows; default count is one.
+    ESC[5;20s — Set inclusive scrolling rows 5 through 20.
+    ESC[;s — Reset the region to the full screen.
+
+Rows are one-based. Scroll counts clamp to region height. Scrolling acts on the
+active buffer, respects the configured region, preserves the cursor, and does
+not append rows to scrollback. Invalid, reversed, zero, out-of-range, or
+overflowing region bounds reject the command.
+
+Screen management (`v`)
+
+    ESC[av / ESC[mv — Enter the owned alternate screen or return to main.
+    ESC[wv / ESC[-wv — Enable or disable automatic wrapping.
+
+The alternate screen retains its own cells. Entering it saves the main screen
+contents and terminal state; returning restores them. Alternate-screen access
+is restricted to its owner. Wrapping and scroll-region settings are restored
+with the main screen.
+
+Attention
+
+    BEL (byte 0x07, written `\a`) requests attention. Mangrove has no current
+    audio or notification backend, so Pith consumes the request without a
+    visible framebuffer effect. No CSI command duplicates BEL.
+
+NOTES
+
+The byte protocol controls output only; keyboard input uses the native
+terminal-event interface. Screen controls obey terminal ownership. Applications
+must use literal-output APIs for untrusted text. `say` writes text literally
+unless its `-e` option translates the documented backslash escapes; redirection
+receives bytes without interpreting them. The current framebuffer does not
+visually implement bold, dim, underline, italic, reverse video, or distinct
+cursor shapes.
+
+SEE ALSO
+
+    info say
+    info about

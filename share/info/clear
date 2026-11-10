@@ -20,4 +20,4 @@ Clears only interactive terminal output; redirected output is left unchanged.
 
 SEE ALSO
 
-    documentation/userspace/commands.md
+    info terminal

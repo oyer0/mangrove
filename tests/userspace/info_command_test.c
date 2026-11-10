@@ -113,6 +113,7 @@ static void test_usage_and_help(void)
 static void test_manual_lookup_and_failure_paths(void)
 {
     char *args[] = {"info", "reed", NULL};
+    char *terminal_args[] = {"info", "terminal", NULL};
 
     reset();
     assert(info_program_main(2, args) == 0);
@@ -120,6 +121,11 @@ static void test_manual_lookup_and_failure_paths(void)
     assert(strcmp(captured_path, "/share/info/reed") == 0);
     assert(captured_length == strlen("manual\n"));
     assert(memcmp(captured_text, "manual\n", captured_length) == 0);
+
+    reset();
+    assert(info_program_main(2, terminal_args) == 0);
+    assert(pager_called && strcmp(captured_title, "terminal") == 0);
+    assert(strcmp(captured_path, "/share/info/terminal") == 0);
 
     reset();
     file_result = MG_ERR_NOT_FOUND;

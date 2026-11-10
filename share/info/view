@@ -54,4 +54,4 @@ be read is reported before the pager takes over the console.
 SEE ALSO
 
     info reed
-    documentation/userspace/text-pager.md
+    info terminal

@@ -20,4 +20,4 @@ Use -- before a directory name beginning with a hyphen.
 
 SEE ALSO
 
-    documentation/userspace/commands.md
+    help mkdir

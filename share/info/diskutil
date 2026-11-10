@@ -35,4 +35,4 @@ Mounted, read-only, system-managed, or changed targets are rejected; whole-disk 
 
 SEE ALSO
 
-    documentation/userspace/commands.md
+    help diskutil

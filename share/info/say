@@ -37,61 +37,32 @@ With `-e`, these backslash escapes are translated:
 
 Unknown escapes and a final backslash remain literal, including both bytes of
 an unknown pair. Without `-e`, all backslashes and the following characters
-remain unchanged.
+remain unchanged. Escape translation only produces bytes; it does not parse a
+second command language.
 
-The ESC byte can introduce Mangrove terminal controls in the canonical
-`ESC{command}` form. `\e` is only the spelling recognized by `say -e`; it is
-not itself a terminal instruction. The supported commands are:
-
-    fg:COLOR — Set foreground color.
-    bg:COLOR — Set background color.
-    warn — Apply warning style.
-    err — Apply error style.
-    ok — Apply success style.
-    head — Apply heading style.
-    reset — Restore default foreground and background.
-    cls — Clear the screen.
-    cll — Clear the current line.
-    cleol — Clear from the cursor to the line end.
-    at:ROW,COL — Move to one-based screen coordinates.
-    up:N — Move up by N rows.
-    down:N — Move down by N rows.
-    left:N — Move left by N columns.
-    right:N — Move right by N columns.
-    hide — Hide the cursor.
-    show — Show the cursor.
-    alt — Enter the alternate screen.
-    main — Return to the main screen.
-
-`COLOR` is one of the existing palette names:
-`black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `l_gray`,
-`d_gray`, `b_red`, `b_green`, `b_yellow`, `b_blue`, `b_magenta`, `b_cyan`,
-or `white`. Both foreground and background accept all 16 names. The color
-values are Mangrove's existing palette; names do not select RGB values.
-
-Unknown, malformed, oversized, or incomplete terminal commands have no effect
-and remain visible as text; the ESC byte itself is displayed as U+FFFD. The
-terminal validates a complete command before applying it. Only an actual ESC
-byte followed by a recognized command is interpreted; printable `{fg:red}`
-text has no special meaning.
+The ESC byte can introduce Mangrove's native terminal protocol. For example,
+`\e[2c` sets green foreground and `\e[c` resets character styling. `\e` is
+only a spelling translated by `say -e`; terminal commands themselves are
+parsed by the console. See `info terminal` for the complete sequence grammar,
+color palette, and control semantics.
 
 EXAMPLES
 
     say Hello, Mangrove!
     say -n Loading...
-    say -e '\e{fg:b_green}Success!\e{reset}'
-    say -ne '\e{cls}\e{at:1,1}'
+    say -e '\e[10cSuccess!\e[c'
+    say -ne '\e[se\e[p'
 
 NOTES
 
-Output redirection receives exactly the bytes `say` emits, including any ESC
-bytes produced by `-e`; a redirected file is not interpreted by the terminal.
-When writing to the interactive console, a valid terminal command can move the
-cursor, clear output, or switch screens. Do not pass untrusted text through
-`-e` if it may contain terminal-control bytes. The no-newline option lets the
-next prompt or output continue at the current cursor position.
+Output redirection receives exactly the bytes `say` emits, including ESC bytes
+produced by `-e`; a redirected file is not interpreted by the terminal. A
+terminal-control sequence can move the cursor, erase output, or change screens.
+Do not pass untrusted text through `-e` if it may contain terminal controls.
+The no-newline option lets the next prompt or output continue at the current
+cursor position.
 
 SEE ALSO
 
     info shoot
-    documentation/architecture/terminal.md
+    info terminal

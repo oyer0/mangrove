@@ -145,4 +145,5 @@ are limited by available process memory.
 SEE ALSO
 
     info shoot
-    documentation/editor/README.md
+    info terminal
+    help reed

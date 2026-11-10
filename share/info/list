@@ -24,4 +24,4 @@ Use -- before a path beginning with a hyphen. The previous -t DEPTH spelling rem
 
 SEE ALSO
 
-    documentation/userspace/commands.md
+    help list

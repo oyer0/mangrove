@@ -122,7 +122,7 @@ HELP_FILES = (
     "time", "tmon", "logv", "mount", "unmount", "eject", "diskutil", "date",
     "about", "history", "reed", "shoot", "view", "info",
 )
-INFO_FILES = ("shoot", "reed") + tuple(
+INFO_FILES = ("shoot", "reed", "terminal") + tuple(
     name for name in HELP_FILES if name not in ("shoot", "reed"))
 HELP_INDEX_NAME = ".index"
 
