@@ -132,6 +132,38 @@ static bool write_field(const about_field_t *field)
            write_default(": ") && write_default(field->value);
 }
 
+static bool write_color_swatches(void)
+{
+    static const char color_cells[] = "  ";
+    mg_terminal_capabilities_t capabilities = {0};
+
+    /* Decorative swatches are useful only when stdout is rendered by the
+     * interactive terminal. Never leak their spacing or controls into files. */
+    if (terminal_get_capabilities(&capabilities) != MG_OK ||
+        !(capabilities.capabilities & MG_TERMINAL_CAP_INTERACTIVE_OUTPUT))
+        return true;
+
+    for (u32 index = 0U; index < MG_TERMINAL_COLOR_COUNT; index++) {
+        const char *cells = color_cells;
+        usize length = sizeof(color_cells) - 1U;
+        mg_terminal_color_t foreground = (mg_terminal_color_t)index;
+        mg_terminal_color_t background = (mg_terminal_color_t)index;
+
+        if (index == MG_TERMINAL_COLOR_BLACK) {
+            /* The first palette entry matches the console background. Give
+             * it a light outline so the swatch remains visible. */
+            cells = "[]";
+            foreground = MG_TERMINAL_COLOR_WHITE;
+        }
+        if (terminal_write_styled(cells, length, foreground, background) !=
+            (mg_result_t)length)
+            return false;
+        if (index % 8U != 7U && !write_default(" ")) return false;
+        if (index % 8U == 7U && !write_default("\n")) return false;
+    }
+    return true;
+}
+
 static bool write_screen(const about_field_t *fields, u32 field_count)
 {
     if (!fields || field_count > ABOUT_LOGO_LINES) return false;
@@ -152,6 +184,10 @@ static bool write_screen(const about_field_t *fields, u32 field_count)
             (void)terminal_update_end();
             return false;
         }
+    }
+    if (!write_color_swatches()) {
+        (void)terminal_update_end();
+        return false;
     }
     return terminal_update_end() == MG_OK;
 }

@@ -11,6 +11,18 @@
 
 static char captured[4096];
 static usize captured_length;
+static mg_terminal_capabilities_t capabilities = {
+    .version = MG_TERMINAL_API_VERSION,
+    .capabilities = MG_TERMINAL_CAP_INTERACTIVE_OUTPUT,
+};
+static struct {
+    const char *text;
+    usize length;
+    usize end_offset;
+    mg_terminal_color_t foreground;
+    mg_terminal_color_t background;
+} swatches[MG_TERMINAL_COLOR_COUNT];
+static usize swatch_count;
 
 bool command_help_requested(int argc, char **argv)
 {
@@ -43,6 +55,32 @@ mg_result_t terminal_write_semantic(const void *buffer, usize length,
     captured_length += length;
     captured[captured_length] = '\0';
     return (mg_result_t)length;
+}
+
+mg_result_t terminal_write_styled(const void *buffer, usize length,
+                                  mg_terminal_color_t foreground,
+                                  mg_terminal_color_t background)
+{
+    assert(swatch_count < MG_TERMINAL_COLOR_COUNT);
+    swatches[swatch_count].text = (const char *)buffer;
+    swatches[swatch_count].length = length;
+    swatches[swatch_count].foreground = foreground;
+    swatches[swatch_count].background = background;
+    swatches[swatch_count].end_offset = captured_length + length;
+    swatch_count++;
+    assert(length < sizeof(captured) - captured_length);
+    memcpy(captured + captured_length, buffer, length);
+    captured_length += length;
+    captured[captured_length] = '\0';
+    return (mg_result_t)length;
+}
+
+mg_result_t terminal_get_capabilities(
+    mg_terminal_capabilities_t *out_capabilities)
+{
+    if (!out_capabilities) return MG_ERR_BAD_ARGUMENT;
+    *out_capabilities = capabilities;
+    return MG_OK;
 }
 
 mg_result_t terminal_update_begin(void)
@@ -99,5 +137,28 @@ int main(void)
     assert(strstr(captured, "Shell   : Shoot\n") != NULL);
     assert(strstr(captured, "Uptime  : 00:00:12\n") != NULL);
     assert(strcmp(about_logo[0], "                      yyg@$,") == 0);
+    assert(swatch_count == MG_TERMINAL_COLOR_COUNT);
+    assert(captured[swatches[7].end_offset] == '\n');
+    assert(captured[swatches[15].end_offset] == '\n');
+    assert(strcmp(swatches[0].text, "[]") == 0);
+    assert(swatches[0].foreground == MG_TERMINAL_COLOR_WHITE);
+    assert(swatches[0].background == MG_TERMINAL_COLOR_BLACK);
+    for (usize index = 1U; index < MG_TERMINAL_COLOR_COUNT; index++) {
+        assert(swatches[index].text != NULL);
+        assert(strcmp(swatches[index].text, "  ") == 0);
+        assert(swatches[index].foreground == (mg_terminal_color_t)index);
+        assert(swatches[index].background == (mg_terminal_color_t)index);
+    }
+
+    /* Redirected output retains the system information without decorative
+     * color blocks or terminal-control requests. */
+    memset(captured, 0, sizeof(captured));
+    captured_length = 0U;
+    swatch_count = 0U;
+    capabilities.capabilities = 0U;
+    assert(about_program_main(1, arguments) == 0);
+    assert(swatch_count == 0U);
+    assert(strstr(captured, "OS      : ") != NULL);
+    assert(strstr(captured, "[]") == NULL);
     return 0;
 }

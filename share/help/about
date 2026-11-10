@@ -1,5 +1,5 @@
 name=about
 category=system
-description=show Mangrove system information
+description=show Mangrove system information and interactive palette swatches
 usage=about
 option=-h, --help    show this help
