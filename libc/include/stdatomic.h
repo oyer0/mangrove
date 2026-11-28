@@ -38,7 +38,7 @@ typedef _Atomic(long long) atomic_llong;
 typedef _Atomic(unsigned long long) atomic_ullong;
 typedef _Atomic(__CHAR16_TYPE__) atomic_char16_t;
 typedef _Atomic(__CHAR32_TYPE__) atomic_char32_t;
-typedef _Atomic(__WCHAR_TYPE__) atomic_wchar_t;
+typedef _Atomic(wchar_t) atomic_wchar_t;
 
 typedef _Atomic(int_least8_t) atomic_int_least8_t;
 typedef _Atomic(int_least16_t) atomic_int_least16_t;

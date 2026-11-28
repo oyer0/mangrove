@@ -20,7 +20,15 @@
 #define SEEK_END 2
 
 typedef struct __mg_FILE FILE;
-typedef long fpos_t;
+/* The target defines fpos_t and long as signed 64-bit types. */
+typedef __INT64_TYPE__ fpos_t;
+#ifdef MANGROVE_HOST_LP64_TEST
+typedef __INT64_TYPE__ __mg_stdio_long_t;
+#define __MG_STDIO_LONG_MAX __INT64_MAX__
+#else
+typedef long __mg_stdio_long_t;
+#define __MG_STDIO_LONG_MAX __LONG_MAX__
+#endif
 
 extern FILE *stdin;
 extern FILE *stdout;
@@ -51,8 +59,8 @@ void clearerr(FILE *stream);
 int setvbuf(FILE *restrict stream, char *restrict buffer, int mode,
             size_t size);
 void setbuf(FILE *restrict stream, char *restrict buffer);
-int fseek(FILE *stream, long offset, int origin);
-long ftell(FILE *stream);
+int fseek(FILE *stream, __mg_stdio_long_t offset, int origin);
+__mg_stdio_long_t ftell(FILE *stream);
 void rewind(FILE *stream);
 int fgetpos(FILE *restrict stream, fpos_t *restrict position);
 int fsetpos(FILE *stream, const fpos_t *position);

@@ -42,6 +42,7 @@ static int write_mode = 1;
 static bool fault_sent;
 static int read_error;
 static usize read_limit;
+static i64 seek_limit = TEST_CAPACITY;
 static long allocation_countdown = -1;
 
 size_t test_open_handle_count(void)
@@ -50,6 +51,11 @@ size_t test_open_handle_count(void)
     for (usize i = 0; i < TEST_HANDLES; i++)
         if (handles[i].used) count++;
     return count;
+}
+
+void test_allow_wide_seek(bool enabled)
+{
+    seek_limit = enabled ? INT64_MAX : TEST_CAPACITY;
 }
 
 void test_fail_allocation_after(size_t successful_allocations)
@@ -161,7 +167,7 @@ mg_result_t file_seek(mg_handle_t handle, i64 offset, mg_seek_whence_t whence)
     if (!item) return MG_ERR_INVALID_HANDLE;
     i64 base = whence == MG_SEEK_SET ? 0 : whence == MG_SEEK_CUR ?
                (i64)item->position : (i64)item->file->length;
-    if (offset < -base || offset > (i64)TEST_CAPACITY - base)
+    if (offset < -base || offset > seek_limit - base)
         return MG_ERR_BAD_ARGUMENT;
     item->position = (usize)(base + offset);
     return MG_OK;
@@ -234,7 +240,8 @@ mg_result_t object_write(mg_handle_t handle, const void *buffer, usize length)
     usize count = length;
     if (write_mode == 2 && count > 2U) { count = 2U; fault_sent = true; }
     if (item->flags & MG_OPEN_APPEND) item->position = item->file->length;
-    if (count > TEST_CAPACITY - item->position) return MG_ERR_NO_SPACE;
+    if (item->position > TEST_CAPACITY || count > TEST_CAPACITY - item->position)
+        return MG_ERR_NO_SPACE;
     memcpy(item->file->bytes + item->position, buffer, count);
     item->position += count;
     if (item->position > item->file->length) item->file->length = item->position;

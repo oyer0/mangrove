@@ -6,7 +6,13 @@
 #include <stdint.h>
 #include <mg/utf8.h>
 
-typedef __WINT_TYPE__ wint_t;
+#ifndef MANGROVE_WINT_TYPE
+#define MANGROVE_WINT_TYPE __WINT_TYPE__
+#define MANGROVE_WINT_TYPE_NATIVE 1
+#else
+#define MANGROVE_WINT_TYPE_OVERRIDE 1
+#endif
+typedef MANGROVE_WINT_TYPE wint_t;
 typedef mg_utf8_state_t mbstate_t;
 
 #ifndef WEOF

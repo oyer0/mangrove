@@ -1,15 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <mangrove.h>
-
-extern long mg_syscall(unsigned long number, unsigned long arg0,
-                       unsigned long arg1, unsigned long arg2);
+#include "syscall.h"
 
 #define MG_SYSCALL_NETWORK 23U
 
 static mg_result_t net_call(mg_net_request_t *request)
 {
     return (mg_result_t)mg_syscall(MG_SYSCALL_NETWORK,
-                                   (unsigned long)request, 0, 0);
+                                   (uintptr_t)request, 0, 0);
 }
 
 bool mg_ipv4_parse(const char *text, mg_ipv4_addr_t *address)

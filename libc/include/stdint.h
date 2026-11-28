@@ -75,10 +75,23 @@ typedef __UINTMAX_TYPE__ uintmax_t;
 #define PTRDIFF_MIN (-PTRDIFF_MAX - 1)
 #define PTRDIFF_MAX __PTRDIFF_MAX__
 #define SIZE_MAX __SIZE_MAX__
+#if defined(MANGROVE_WCHAR_TYPE_OVERRIDE) || \
+    (defined(MANGROVE_WCHAR_TYPE) && \
+     !defined(MANGROVE_WCHAR_TYPE_NATIVE))
+#define WCHAR_MIN (-2147483647 - 1)
+#define WCHAR_MAX 2147483647
+#else
 #define WCHAR_MIN __WCHAR_MIN__
 #define WCHAR_MAX __WCHAR_MAX__
+#endif
+#if defined(MANGROVE_WINT_TYPE_OVERRIDE) || \
+    (defined(MANGROVE_WINT_TYPE) && !defined(MANGROVE_WINT_TYPE_NATIVE))
+#define WINT_MIN 0U
+#define WINT_MAX __UINT32_MAX__
+#else
 #define WINT_MIN __WINT_MIN__
 #define WINT_MAX __WINT_MAX__
+#endif
 #define SIG_ATOMIC_MIN __SIG_ATOMIC_MIN__
 #define SIG_ATOMIC_MAX __SIG_ATOMIC_MAX__
 

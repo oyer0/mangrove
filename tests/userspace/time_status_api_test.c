@@ -3,10 +3,10 @@
 #include <mg/time.h>
 
 static mg_realtime_state_t next_state = MG_REALTIME_UNTRUSTED;
-static unsigned long last_syscall;
+static uintptr_t last_syscall;
 
-long mg_syscall(unsigned long number, unsigned long arg0,
-                unsigned long arg1, unsigned long arg2)
+intptr_t mg_syscall(uintptr_t number, uintptr_t arg0,
+                    uintptr_t arg1, uintptr_t arg2)
 {
     assert(arg1 == 0 && arg2 == 0);
     last_syscall = number;

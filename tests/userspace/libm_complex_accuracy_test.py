@@ -33,6 +33,10 @@ class Oracle:
     def __init__(self):
         mpfr_name = ctypes.util.find_library("mpfr")
         mpc_name = ctypes.util.find_library("mpc")
+        if os.name == "nt":
+            # ctypes.util.find_library does not search Windows PATH entries.
+            mpfr_name = mpfr_name or "libmpfr-6.dll"
+            mpc_name = mpc_name or "libmpc-3.dll"
         if not mpfr_name or not mpc_name:
             raise RuntimeError("host MPFR and MPC runtimes are required")
         self.mpfr = ctypes.CDLL(mpfr_name)

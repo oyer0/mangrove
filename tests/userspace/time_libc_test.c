@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #define _DEFAULT_SOURCE 1
 #include <assert.h>
-#include <errno.h>
+#include "../../libc/include/errno.h"
 #include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "windows_time_oracle.h"
 
 #include "../../libc/include/mangrove_errors.h"
 
@@ -84,15 +85,44 @@ static int same_tm(const struct tm *a, const struct tm *b)
            a->tm_isdst == b->tm_isdst;
 }
 
+#ifdef _WIN32
+static bool dump_calendar_oracle;
+#endif
+
 static void compare_breakdown(time_t value)
 {
+#ifdef _WIN32
+    struct tm utc, local;
+    /* UCRT rejects some negative Unix timestamps in its secure APIs. The
+     * Windows test driver checks these records against Python datetime's
+     * independent proleptic-Gregorian UTC implementation. */
+    assert(mg_time_gmtime_r(&value, &utc));
+    assert(mg_time_localtime_r(&value, &local));
+    assert(same_tm(&utc, &local));
+    if (dump_calendar_oracle)
+        printf("calendar|%lld|%d|%d|%d|%d|%d|%d|%d|%d|%d|"
+               "%d|%d|%d|%d|%d|%d|%d|%d|%d\n",
+               (long long)value,
+               utc.tm_sec, utc.tm_min, utc.tm_hour, utc.tm_mday,
+               utc.tm_mon, utc.tm_year, utc.tm_wday, utc.tm_yday,
+               utc.tm_isdst, local.tm_sec, local.tm_min, local.tm_hour,
+               local.tm_mday, local.tm_mon, local.tm_year, local.tm_wday,
+               local.tm_yday, local.tm_isdst);
+#else
     struct tm expected, actual;
     assert(gmtime_r(&value, &expected));
     assert(mg_time_gmtime_r(&value, &actual));
+    if (!same_tm(&expected, &actual))
+        fprintf(stderr, "UTC breakdown mismatch for timestamp=%lld\n",
+                (long long)value);
     assert(same_tm(&expected, &actual));
     assert(localtime_r(&value, &expected));
     assert(mg_time_localtime_r(&value, &actual));
+    if (!same_tm(&expected, &actual))
+        fprintf(stderr, "local breakdown mismatch for timestamp=%lld\n",
+                (long long)value);
     assert(same_tm(&expected, &actual));
+#endif
 }
 
 static void calendar_cases(void)
@@ -149,52 +179,52 @@ static void calendar_cases(void)
     (void)mg_time_mktime(&invalid_sentinel);
 }
 
+static void week_format_dump(void)
+{
+    for (time_t day = (time_t)0; day < (time_t)4133980800LL;
+         day += (time_t)86400) {
+        struct tm sample;
+        char output[64];
+        assert(mg_time_gmtime_r(&day, &sample));
+        assert(mg_time_strftime(output, sizeof(output),
+                                "%G|%g|%V|%U|%W", &sample) != 0);
+        puts(output);
+    }
+}
+
 static void formatting_cases(void)
 {
     static const char format[] =
         "%a|%A|%b|%B|%c|%C|%d|%D|%e|%F|%g|%G|%h|%H|%I|%j|%m|%M|%p|"
         "%r|%R|%S|%T|%u|%U|%V|%w|%W|%x|%X|%y|%Y|%z|%%";
     time_t timestamp = (time_t)1709164800; /* 2024-02-29 00:00:00 UTC */
-    struct tm value;
-    char host[512], actual[512];
-    assert(gmtime_r(&timestamp, &value));
-    size_t host_count = strftime(host, sizeof(host), format, &value);
+    struct tm value = { .tm_sec=0,.tm_min=0,.tm_hour=0,.tm_mday=29,
+        .tm_mon=1,.tm_year=124,.tm_wday=4,.tm_yday=59,.tm_isdst=0 };
+    char actual[512];
     size_t actual_count = mg_time_strftime(actual, sizeof(actual), format,
                                            &value);
-    if (host_count != actual_count || strcmp(host, actual))
-        fprintf(stderr, "host (%zu): %s\nactual (%zu): %s\n",
-                host_count, host, actual_count, actual);
-    assert(host_count == actual_count && !strcmp(host, actual));
+    static const char expected[] =
+        "Thu|Thursday|Feb|February|Thu Feb 29 00:00:00 2024|20|29|"
+        "02/29/24|29|2024-02-29|24|2024|Feb|00|12|060|02|00|AM|"
+        "12:00:00 AM|00:00|00|00:00:00|4|08|09|4|09|02/29/24|"
+        "00:00:00|24|2024|+0000|%";
+    assert(actual_count == sizeof(expected)-1 && !strcmp(expected,actual));
     assert(mg_time_strftime(actual, sizeof(actual), "%Z", &value) == 3 &&
            !strcmp(actual, "UTC"));
+    static const char alternate_expected[] =
+        "Thu Feb 29 00:00:00 2024|20|02/29/24|2024|29|00|08|09|24";
     assert(mg_time_strftime(actual, sizeof(actual),
            "%Ec|%EC|%Ex|%EY|%Od|%OH|%OU|%OV|%Oy", &value) ==
-           strftime(host, sizeof(host),
-           "%Ec|%EC|%Ex|%EY|%Od|%OH|%OU|%OV|%Oy", &value));
-    assert(!strcmp(actual, host));
+           sizeof(alternate_expected)-1);
+    assert(!strcmp(actual, alternate_expected));
 
-    /* Check week-year transitions and week numbers throughout complete
-     * Gregorian years, independently against the host C locale. */
-    for (time_t day = (time_t)0; day < (time_t)4133980800LL;
-         day += (time_t)86400) {
-        struct tm sample;
-        assert(gmtime_r(&day, &sample));
-        size_t reference = strftime(host, sizeof(host),
-                                    "%G|%g|%V|%U|%W", &sample);
-        size_t produced = mg_time_strftime(actual, sizeof(actual),
-                                           "%G|%g|%V|%U|%W", &sample);
-        assert(reference == produced && !strcmp(host, actual));
-    }
-
-    char asc_host[64], asc_actual[64], ctime_host[64], ctime_actual[64];
-    assert(asctime_r(&value, asc_host));
+    char asc_actual[64], ctime_actual[64];
     assert(mg_time_asctime_r(&value, asc_actual));
-    assert(!strcmp(asc_host, asc_actual));
-    assert(!strcmp(mg_time_asctime(&value), asc_host));
-    assert(ctime_r(&timestamp, ctime_host));
+    assert(!strcmp(asc_actual, "Thu Feb 29 00:00:00 2024\n"));
+    assert(!strcmp(mg_time_asctime(&value), asc_actual));
     assert(mg_time_ctime_r(&timestamp, ctime_actual));
-    assert(!strcmp(ctime_host, ctime_actual));
-    assert(!strcmp(mg_time_ctime(&timestamp), ctime_host));
+    assert(!strcmp(ctime_actual, "Thu Feb 29 00:00:00 2024\n"));
+    assert(!strcmp(mg_time_ctime(&timestamp), ctime_actual));
 
     memset(actual, 0x7f, sizeof(actual));
     runtime_errno = 0;
@@ -243,12 +273,33 @@ static void clock_cases(void)
     assert(mg_time_difftime((time_t)-1, (time_t)1) == -2.0);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     (void)setenv("TZ", "UTC", 1);
     tzset();
+    if (argc == 2 && !strcmp(argv[1], "--week-format-dump")) {
+        week_format_dump();
+        return 0;
+    }
+#ifdef _WIN32
+    if (argc == 2 && !strcmp(argv[1], "--calendar-dump")) {
+        dump_calendar_oracle = true;
+        calendar_cases();
+        return 0;
+    }
+#endif
+    assert(argc == 1);
+#ifdef _WIN32
+    fprintf(stderr, "time libc test: calendar cases\n");
+#endif
     calendar_cases();
+#ifdef _WIN32
+    fprintf(stderr, "time libc test: formatting cases\n");
+#endif
     formatting_cases();
+#ifdef _WIN32
+    fprintf(stderr, "time libc test: clock cases\n");
+#endif
     clock_cases();
     puts("C time interfaces, calendar, UTC formatting and clock failures passed");
     return 0;

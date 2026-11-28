@@ -3,13 +3,11 @@
 #include <mg/volume_service.h>
 #include <mg/storage.h>
 #include <mg/thread.h>
+#include "syscall.h"
 
 #ifndef NULL
 #define NULL ((void *)0)
 #endif
-
-extern long mg_syscall(unsigned long number, unsigned long arg0,
-                       unsigned long arg1, unsigned long arg2);
 
 mg_result_t file_append_lines(mg_handle_t handle, const char *data, usize length,
                               u32 max_lines, u32 flags)
@@ -22,12 +20,12 @@ mg_result_t file_append_lines_state(mg_handle_t handle, const char *data,
                                     mg_file_lines_state_t *state)
 {
     mg_file_append_lines_request_t request = {data, length, max_lines, flags, state};
-    return (mg_result_t)mg_syscall(87, handle, (unsigned long)&request, 0);
+    return (mg_result_t)mg_syscall(87, handle, (uintptr_t)&request, 0);
 }
 
 mg_result_t file_open(const char *path, u32 flags)
 {
-    return (mg_result_t)mg_syscall(3, (unsigned long)path, flags, 0);
+    return (mg_result_t)mg_syscall(3, (uintptr_t)path, flags, 0);
 }
 
 static mg_result_t filesystem_admin_request(
@@ -38,7 +36,7 @@ static mg_result_t filesystem_admin_request(
         operation, flags, source, destination
     };
 
-    return (mg_result_t)mg_syscall(85, (unsigned long)&request, 0, 0);
+    return (mg_result_t)mg_syscall(85, (uintptr_t)&request, 0, 0);
 }
 
 mg_result_t file_open_administrative(const char *path, u32 flags)
@@ -64,45 +62,45 @@ mg_result_t system_reboot(void)
 
 mg_result_t system_shutdown_pending(bool *out_pending)
 {
-    return (mg_result_t)mg_syscall(97, (unsigned long)out_pending, 0, 0);
+    return (mg_result_t)mg_syscall(97, (uintptr_t)out_pending, 0, 0);
 }
 
 mg_result_t power_status(mg_power_status_t *status)
 {
-    return (mg_result_t)mg_syscall(26, (unsigned long)status, 0, 0);
+    return (mg_result_t)mg_syscall(26, (uintptr_t)status, 0, 0);
 }
 
 mg_result_t process_get_identity(mg_identity_t *identity)
 {
-    return (mg_result_t)mg_syscall(27, (unsigned long)identity, 0, 0);
+    return (mg_result_t)mg_syscall(27, (uintptr_t)identity, 0, 0);
 }
 
 mg_result_t pass_authenticate_account(const char *username,
                                        const char *password,
                                        mg_identity_t *identity)
 {
-    return (mg_result_t)mg_syscall(55, (unsigned long)username,
-                                   (unsigned long)password,
-                                   (unsigned long)identity);
+    return (mg_result_t)mg_syscall(55, (uintptr_t)username,
+                                   (uintptr_t)password,
+                                   (uintptr_t)identity);
 }
 
 mg_result_t session_autologin_identity(mg_identity_t *identity)
 {
-    return (mg_result_t)mg_syscall(56, (unsigned long)identity, 0, 0);
+    return (mg_result_t)mg_syscall(56, (uintptr_t)identity, 0, 0);
 }
 
 mg_result_t session_launch_shell(mg_session_id_t session_id,
                                   mg_handle_t *out_shell)
 {
-    return (mg_result_t)mg_syscall(58, (unsigned long)session_id,
-                                   (unsigned long)out_shell, 0);
+    return (mg_result_t)mg_syscall(58, (uintptr_t)session_id,
+                                   (uintptr_t)out_shell, 0);
 }
 
 mg_result_t session_query(mg_session_id_t session_id,
                           mg_session_status_t *status)
 {
-    return (mg_result_t)mg_syscall(59, (unsigned long)session_id,
-                                   (unsigned long)status, 0);
+    return (mg_result_t)mg_syscall(59, (uintptr_t)session_id,
+                                   (uintptr_t)status, 0);
 }
 
 mg_result_t session_list(u32 offset, mg_session_status_t *status, u32 capacity,
@@ -111,27 +109,27 @@ mg_result_t session_list(u32 offset, mg_session_status_t *status, u32 capacity,
     mg_session_list_request_t request = {
         offset, capacity, status, out_count, out_total
     };
-    return (mg_result_t)mg_syscall(60, (unsigned long)&request, 0, 0);
+    return (mg_result_t)mg_syscall(60, (uintptr_t)&request, 0, 0);
 }
 
 mg_result_t session_create_from_request(mg_handle_t request,
                                          const char *username,
                                          mg_session_info_t *session)
 {
-    return (mg_result_t)mg_syscall(57, request, (unsigned long)username,
-                                   (unsigned long)session);
+    return (mg_result_t)mg_syscall(57, request, (uintptr_t)username,
+                                   (uintptr_t)session);
 }
 
 mg_result_t session_end(mg_session_id_t session_id)
 {
-    return (mg_result_t)mg_syscall(33, (unsigned long)session_id, 0, 0);
+    return (mg_result_t)mg_syscall(33, (uintptr_t)session_id, 0, 0);
 }
 
 mg_result_t service_start(mg_service_id_t service_id,
                           mg_handle_t *out_handle)
 {
-    return (mg_result_t)mg_syscall(34, (unsigned long)service_id,
-                                   (unsigned long)out_handle, 0);
+    return (mg_result_t)mg_syscall(34, (uintptr_t)service_id,
+                                   (uintptr_t)out_handle, 0);
 }
 
 mg_result_t pass_authorize_service_request(mg_handle_t request, u32 operation,
@@ -147,33 +145,33 @@ mg_result_t pass_authorize_network_request(mg_handle_t request, u32 operation)
 
 mg_result_t device_snapshot(mg_device_snapshot_request_t *request)
 {
-    return (mg_result_t)mg_syscall(46, (unsigned long)request, 0, 0);
+    return (mg_result_t)mg_syscall(46, (uintptr_t)request, 0, 0);
 }
 
 mg_result_t service_register(const char *name, mg_handle_t *out_endpoint)
 {
-    return (mg_result_t)mg_syscall(35, (unsigned long)name,
-                                   (unsigned long)out_endpoint, 0);
+    return (mg_result_t)mg_syscall(35, (uintptr_t)name,
+                                   (uintptr_t)out_endpoint, 0);
 }
 
 mg_result_t service_lookup(const char *name, mg_handle_t *out_endpoint)
 {
-    return (mg_result_t)mg_syscall(36, (unsigned long)name,
-                                   (unsigned long)out_endpoint, 0);
+    return (mg_result_t)mg_syscall(36, (uintptr_t)name,
+                                   (uintptr_t)out_endpoint, 0);
 }
 
 mg_result_t ipc_request(mg_handle_t endpoint,
                         const mg_ipc_message_t *request,
                         mg_ipc_message_t *reply)
 {
-    return (mg_result_t)mg_syscall(37, endpoint, (unsigned long)request,
-                                   (unsigned long)reply);
+    return (mg_result_t)mg_syscall(37, endpoint, (uintptr_t)request,
+                                   (uintptr_t)reply);
 }
 
 mg_result_t ipc_receive(mg_handle_t endpoint, mg_ipc_received_t *received)
 {
     return (mg_result_t)mg_syscall(38, endpoint,
-                                   (unsigned long)received, 0);
+                                   (uintptr_t)received, 0);
 }
 
 mg_result_t ipc_receive_timed(mg_handle_t endpoint,
@@ -181,23 +179,23 @@ mg_result_t ipc_receive_timed(mg_handle_t endpoint,
                               u32 timeout_ms)
 {
     return (mg_result_t)mg_syscall(66, endpoint,
-                                   (unsigned long)received, timeout_ms);
+                                   (uintptr_t)received, timeout_ms);
 }
 
 mg_result_t volume_mount(const mg_volume_mount_request_t *request)
 {
-    return (mg_result_t)mg_syscall(67, (unsigned long)request, 0, 0);
+    return (mg_result_t)mg_syscall(67, (uintptr_t)request, 0, 0);
 }
 
 mg_result_t volume_unmount(const mg_volume_unmount_request_t *request)
 {
-    return (mg_result_t)mg_syscall(68, (unsigned long)request, 0, 0);
+    return (mg_result_t)mg_syscall(68, (uintptr_t)request, 0, 0);
 }
 
 mg_result_t volume_set_suppressed(
     const mg_volume_suppression_request_t *request)
 {
-    return (mg_result_t)mg_syscall(69, (unsigned long)request, 0, 0);
+    return (mg_result_t)mg_syscall(69, (uintptr_t)request, 0, 0);
 }
 
 mg_result_t pass_authorize_volume_request(mg_handle_t request, u32 operation)
@@ -222,26 +220,26 @@ mg_result_t storage_authorize_cancel(void)
 
 mg_result_t storage_format(const mg_storage_format_request_t *request)
 {
-    return (mg_result_t)mg_syscall(73, (unsigned long)request, 0, 0);
+    return (mg_result_t)mg_syscall(73, (uintptr_t)request, 0, 0);
 }
 
 mg_result_t storage_set_label(const mg_storage_label_request_t *request)
 {
-    return (mg_result_t)mg_syscall(74, (unsigned long)request, 0, 0);
+    return (mg_result_t)mg_syscall(74, (uintptr_t)request, 0, 0);
 }
 
 mg_result_t storage_gpt_info(u64 instance_id, mg_storage_gpt_info_t *info)
 {
     mg_storage_gpt_info_request_t request = {instance_id, 0, 0};
-    return (mg_result_t)mg_syscall(75, (unsigned long)&request,
-                                   (unsigned long)info, 0);
+    return (mg_result_t)mg_syscall(75, (uintptr_t)&request,
+                                   (uintptr_t)info, 0);
 }
 
 mg_result_t storage_gpt_plan(const mg_storage_gpt_plan_request_t *request,
                              mg_storage_gpt_plan_t *plan)
 {
-    return (mg_result_t)mg_syscall(76, (unsigned long)request,
-                                   (unsigned long)plan, 0);
+    return (mg_result_t)mg_syscall(76, (uintptr_t)request,
+                                   (uintptr_t)plan, 0);
 }
 
 mg_result_t storage_gpt_initialize(u64 instance_id)
@@ -251,23 +249,23 @@ mg_result_t storage_gpt_initialize(u64 instance_id)
 
 mg_result_t storage_gpt_create(const mg_storage_gpt_create_request_t *request)
 {
-    return (mg_result_t)mg_syscall(78, (unsigned long)request, 0, 0);
+    return (mg_result_t)mg_syscall(78, (uintptr_t)request, 0, 0);
 }
 
 mg_result_t storage_gpt_delete(const mg_storage_gpt_delete_request_t *request)
 {
-    return (mg_result_t)mg_syscall(79, (unsigned long)request, 0, 0);
+    return (mg_result_t)mg_syscall(79, (uintptr_t)request, 0, 0);
 }
 
 mg_result_t ipc_try_receive(mg_handle_t endpoint, mg_ipc_received_t *received)
 {
     return (mg_result_t)mg_syscall(40, endpoint,
-                                   (unsigned long)received, 0);
+                                   (uintptr_t)received, 0);
 }
 
 mg_result_t ipc_reply(mg_handle_t request, const mg_ipc_message_t *reply)
 {
-    return (mg_result_t)mg_syscall(39, request, (unsigned long)reply, 0);
+    return (mg_result_t)mg_syscall(39, request, (uintptr_t)reply, 0);
 }
 
 mg_result_t ipc_event_subscribe(mg_handle_t endpoint, u32 event_classes)
@@ -288,7 +286,7 @@ mg_result_t account_list(mg_account_info_t *accounts, usize capacity,
     request.result = accounts;
     request.result_capacity = capacity;
     request.out_count = out_count;
-    return (mg_result_t)mg_syscall(28, (unsigned long)&request, 0, 0);
+    return (mg_result_t)mg_syscall(28, (uintptr_t)&request, 0, 0);
 }
 
 mg_result_t account_show(const char *username, mg_account_info_t *account)
@@ -298,7 +296,7 @@ mg_result_t account_show(const char *username, mg_account_info_t *account)
     request.username = username;
     request.result = account;
     request.result_capacity = 1;
-    return (mg_result_t)mg_syscall(28, (unsigned long)&request, 0, 0);
+    return (mg_result_t)mg_syscall(28, (uintptr_t)&request, 0, 0);
 }
 
 mg_result_t account_create(const char *username, const char *password)
@@ -307,7 +305,7 @@ mg_result_t account_create(const char *username, const char *password)
     request.operation = MG_ACCOUNT_OP_CREATE;
     request.username = username;
     request.password = password;
-    return (mg_result_t)mg_syscall(28, (unsigned long)&request, 0, 0);
+    return (mg_result_t)mg_syscall(28, (uintptr_t)&request, 0, 0);
 }
 
 mg_result_t account_remove(const char *username, bool purge)
@@ -316,7 +314,7 @@ mg_result_t account_remove(const char *username, bool purge)
     request.operation = MG_ACCOUNT_OP_REMOVE;
     request.flags = purge ? MG_ACCOUNT_REMOVE_PURGE : 0;
     request.username = username;
-    return (mg_result_t)mg_syscall(28, (unsigned long)&request, 0, 0);
+    return (mg_result_t)mg_syscall(28, (uintptr_t)&request, 0, 0);
 }
 
 mg_result_t account_set_role(const char *username, mg_identity_role_t role)
@@ -325,7 +323,7 @@ mg_result_t account_set_role(const char *username, mg_identity_role_t role)
     request.operation = MG_ACCOUNT_OP_SET_ROLE;
     request.role = role;
     request.username = username;
-    return (mg_result_t)mg_syscall(28, (unsigned long)&request, 0, 0);
+    return (mg_result_t)mg_syscall(28, (uintptr_t)&request, 0, 0);
 }
 
 mg_result_t account_set_password(const char *username, const char *password)
@@ -334,25 +332,25 @@ mg_result_t account_set_password(const char *username, const char *password)
     request.operation = MG_ACCOUNT_OP_SET_PASSWORD;
     request.username = username;
     request.password = password;
-    return (mg_result_t)mg_syscall(28, (unsigned long)&request, 0, 0);
+    return (mg_result_t)mg_syscall(28, (uintptr_t)&request, 0, 0);
 }
 
 mg_result_t object_read(mg_handle_t handle, void *buffer, usize length)
 {
-    return (mg_result_t)mg_syscall(4, handle, (unsigned long)buffer,
+    return (mg_result_t)mg_syscall(4, handle, (uintptr_t)buffer,
                                    length);
 }
 
 mg_result_t object_write(mg_handle_t handle, const void *buffer, usize length)
 {
-    return (mg_result_t)mg_syscall(5, handle, (unsigned long)buffer,
+    return (mg_result_t)mg_syscall(5, handle, (uintptr_t)buffer,
                                    length);
 }
 
 mg_result_t object_write_literal(mg_handle_t handle, const void *buffer,
                                  usize length)
 {
-    return (mg_result_t)mg_syscall(103, handle, (unsigned long)buffer,
+    return (mg_result_t)mg_syscall(103, handle, (uintptr_t)buffer,
                                    length);
 }
 
@@ -363,14 +361,14 @@ mg_result_t handle_close(mg_handle_t handle)
 
 mg_result_t process_spawn(const char *command_line)
 {
-    return (mg_result_t)mg_syscall(7, (unsigned long)command_line, 0, 0);
+    return (mg_result_t)mg_syscall(7, (uintptr_t)command_line, 0, 0);
 }
 
 mg_result_t process_spawn_argv(const char *const *argv, usize argc)
 {
     if (!argv || argc == 0 || argc > MG_PROCESS_MAX_ARGUMENTS)
         return MG_ERR_BAD_ARGUMENT;
-    return (mg_result_t)mg_syscall(64, (unsigned long)argv, argc, 0);
+    return (mg_result_t)mg_syscall(64, (uintptr_t)argv, argc, 0);
 }
 
 mg_result_t process_spawn_argv_with_output(const char *const *argv,
@@ -380,14 +378,14 @@ mg_result_t process_spawn_argv_with_output(const char *const *argv,
     if (!argv || argc == 0 || argc > MG_PROCESS_MAX_ARGUMENTS ||
         output_handle == 0)
         return MG_ERR_BAD_ARGUMENT;
-    return (mg_result_t)mg_syscall(96, (unsigned long)argv, argc,
+    return (mg_result_t)mg_syscall(96, (uintptr_t)argv, argc,
                                    output_handle);
 }
 
 mg_result_t process_spawn_with_output(const char *command_line,
                                       mg_handle_t output_handle)
 {
-    return (mg_result_t)mg_syscall(51, (unsigned long)command_line,
+    return (mg_result_t)mg_syscall(51, (uintptr_t)command_line,
                                    output_handle, 0);
 }
 
@@ -395,7 +393,7 @@ mg_result_t process_redirect_output(mg_handle_t output_handle,
                                     mg_handle_t *saved_handle)
 {
     return (mg_result_t)mg_syscall(53, output_handle,
-                                   (unsigned long)saved_handle, 0);
+                                   (uintptr_t)saved_handle, 0);
 }
 
 mg_result_t process_restore_output(mg_handle_t saved_handle)
@@ -405,17 +403,17 @@ mg_result_t process_restore_output(mg_handle_t saved_handle)
 
 mg_result_t process_wait(mg_handle_t handle, i32 *status)
 {
-    return (mg_result_t)mg_syscall(8, handle, (unsigned long)status, 0);
+    return (mg_result_t)mg_syscall(8, handle, (uintptr_t)status, 0);
 }
 
 mg_result_t process_poll(mg_handle_t handle, i32 *status)
 {
-    return (mg_result_t)mg_syscall(41, handle, (unsigned long)status, 0);
+    return (mg_result_t)mg_syscall(41, handle, (uintptr_t)status, 0);
 }
 
 mg_result_t process_terminate(mg_handle_t handle, i32 status)
 {
-    return (mg_result_t)mg_syscall(42, handle, (unsigned long)(long)status,
+    return (mg_result_t)mg_syscall(42, handle, (uintptr_t)(intptr_t)status,
                                    0);
 }
 
@@ -426,7 +424,7 @@ u64 process_handle_pid(mg_handle_t handle)
 
 mg_result_t process_get_session_id(mg_session_id_t *session_id)
 {
-    return (mg_result_t)mg_syscall(82, (unsigned long)session_id, 0, 0);
+    return (mg_result_t)mg_syscall(82, (uintptr_t)session_id, 0, 0);
 }
 
 u64 process_current_pid(void)
@@ -436,7 +434,7 @@ u64 process_current_pid(void)
 
 mg_result_t process_chdir(const char *path)
 {
-    return (mg_result_t)mg_syscall(9, (unsigned long)path, 0, 0);
+    return (mg_result_t)mg_syscall(9, (uintptr_t)path, 0, 0);
 }
 
 mg_result_t process_yield(void)
@@ -446,16 +444,16 @@ mg_result_t process_yield(void)
 
 mg_result_t process_sleep_ms(u64 milliseconds)
 {
-    return (mg_result_t)mg_syscall(86, (unsigned long)milliseconds, 0, 0);
+    return (mg_result_t)mg_syscall(86, (uintptr_t)milliseconds, 0, 0);
 }
 
 mg_result_t mg_thread_create(mg_thread_created_t *out_thread,
                              mg_thread_entry_t entry, void *argument)
 {
     if (!out_thread || !entry) return MG_ERR_BAD_ARGUMENT;
-    return (mg_result_t)mg_syscall(108, (unsigned long)entry,
-                                   (unsigned long)argument,
-                                   (unsigned long)out_thread);
+    return (mg_result_t)mg_syscall(108, (uintptr_t)entry,
+                                   (uintptr_t)argument,
+                                   (uintptr_t)out_thread);
 }
 
 mg_result_t mg_thread_join(mg_thread_t thread,
@@ -463,7 +461,7 @@ mg_result_t mg_thread_join(mg_thread_t thread,
 {
     if (!out_result) return MG_ERR_BAD_ARGUMENT;
     return (mg_result_t)mg_syscall(109, thread,
-                                   (unsigned long)out_result, 0);
+                                   (uintptr_t)out_result, 0);
 }
 
 mg_result_t mg_thread_detach(mg_thread_t thread)
@@ -473,75 +471,75 @@ mg_result_t mg_thread_detach(mg_thread_t thread)
 
 mg_result_t mg_thread_exit(mg_thread_result_t result)
 {
-    return (mg_result_t)mg_syscall(111, (unsigned long)result, 0, 0);
+    return (mg_result_t)mg_syscall(111, (uintptr_t)result, 0, 0);
 }
 
 mg_result_t mg_thread_self(mg_thread_id_t *out_id)
 {
     if (!out_id) return MG_ERR_BAD_ARGUMENT;
-    return (mg_result_t)mg_syscall(112, (unsigned long)out_id, 0, 0);
+    return (mg_result_t)mg_syscall(112, (uintptr_t)out_id, 0, 0);
 }
 
 mg_result_t process_snapshot(mg_process_snapshot_request_t *request)
 {
-    return (mg_result_t)mg_syscall(47, (unsigned long)request, 0, 0);
+    return (mg_result_t)mg_syscall(47, (uintptr_t)request, 0, 0);
 }
 
 mg_result_t memory_info(mg_system_memory_info_t *info)
 {
-    return (mg_result_t)mg_syscall(48, (unsigned long)info, 0, 0);
+    return (mg_result_t)mg_syscall(48, (uintptr_t)info, 0, 0);
 }
 
 mg_result_t cpu_snapshot(mg_cpu_snapshot_request_t *request)
 {
-    return (mg_result_t)mg_syscall(81, (unsigned long)request, 0, 0);
+    return (mg_result_t)mg_syscall(81, (uintptr_t)request, 0, 0);
 }
 
 mg_result_t system_info(mg_system_info_t *info)
 {
-    return (mg_result_t)mg_syscall(83, (unsigned long)info, 0, 0);
+    return (mg_result_t)mg_syscall(83, (uintptr_t)info, 0, 0);
 }
 
 mg_result_t memory_map(usize size, void **out_address)
 {
-    return (mg_result_t)mg_syscall(10, size, (unsigned long)out_address, 0);
+    return (mg_result_t)mg_syscall(10, size, (uintptr_t)out_address, 0);
 }
 
 mg_result_t memory_unmap(void *address)
 {
-    return (mg_result_t)mg_syscall(11, (unsigned long)address, 0, 0);
+    return (mg_result_t)mg_syscall(11, (uintptr_t)address, 0, 0);
 }
 
 mg_result_t process_getcwd(char *buffer, usize capacity, usize *out_size)
 {
-    return (mg_result_t)mg_syscall(12, (unsigned long)buffer, capacity,
-                                   (unsigned long)out_size);
+    return (mg_result_t)mg_syscall(12, (uintptr_t)buffer, capacity,
+                                   (uintptr_t)out_size);
 }
 
 mg_result_t path_info(const char *path, mg_path_info_t *out_info)
 {
-    return (mg_result_t)mg_syscall(13, (unsigned long)path,
-                                   (unsigned long)out_info, 0);
+    return (mg_result_t)mg_syscall(13, (uintptr_t)path,
+                                   (uintptr_t)out_info, 0);
 }
 
 mg_result_t directory_open(const char *path)
 {
-    return (mg_result_t)mg_syscall(14, (unsigned long)path, 0, 0);
+    return (mg_result_t)mg_syscall(14, (uintptr_t)path, 0, 0);
 }
 
 mg_result_t directory_read(mg_handle_t handle, mg_directory_entry_t *out_entry)
 {
-    return (mg_result_t)mg_syscall(15, handle, (unsigned long)out_entry, 0);
+    return (mg_result_t)mg_syscall(15, handle, (uintptr_t)out_entry, 0);
 }
 
 mg_result_t directory_read_batch(mg_handle_t handle,
                                  mg_directory_entry_t *out_entries,
                                  usize capacity, usize *out_count)
 {
-    long result;
+    intptr_t result;
 
     if (!out_count) return MG_ERR_BAD_ARGUMENT;
-    result = mg_syscall(31, handle, (unsigned long)out_entries, capacity);
+    result = mg_syscall(31, handle, (uintptr_t)out_entries, capacity);
     if (result < 0) return (mg_result_t)result;
     *out_count = (usize)result;
     return MG_OK;
@@ -550,17 +548,17 @@ mg_result_t directory_read_batch(mg_handle_t handle,
 mg_result_t directory_read_ex(mg_handle_t handle,
                               mg_directory_entry_ex_t *out_entry)
 {
-    return (mg_result_t)mg_syscall(98, handle, (unsigned long)out_entry, 0);
+    return (mg_result_t)mg_syscall(98, handle, (uintptr_t)out_entry, 0);
 }
 
 mg_result_t directory_read_batch_ex(mg_handle_t handle,
                                     mg_directory_entry_ex_t *out_entries,
                                     usize capacity, usize *out_count)
 {
-    long result;
+    intptr_t result;
 
     if (!out_count) return MG_ERR_BAD_ARGUMENT;
-    result = mg_syscall(99, handle, (unsigned long)out_entries, capacity);
+    result = mg_syscall(99, handle, (uintptr_t)out_entries, capacity);
     if (result < 0) return (mg_result_t)result;
     *out_count = (usize)result;
     return MG_OK;
@@ -568,23 +566,23 @@ mg_result_t directory_read_batch_ex(mg_handle_t handle,
 
 mg_result_t file_create(const char *path)
 {
-    return (mg_result_t)mg_syscall(16, (unsigned long)path, 0, 0);
+    return (mg_result_t)mg_syscall(16, (uintptr_t)path, 0, 0);
 }
 
 mg_result_t directory_create(const char *path)
 {
-    return (mg_result_t)mg_syscall(17, (unsigned long)path, 0, 0);
+    return (mg_result_t)mg_syscall(17, (uintptr_t)path, 0, 0);
 }
 
 mg_result_t path_move(const char *source, const char *destination)
 {
-    return (mg_result_t)mg_syscall(18, (unsigned long)source,
-                                   (unsigned long)destination, 0);
+    return (mg_result_t)mg_syscall(18, (uintptr_t)source,
+                                   (uintptr_t)destination, 0);
 }
 
 mg_result_t path_remove(const char *path)
 {
-    return (mg_result_t)mg_syscall(19, (unsigned long)path, 0, 0);
+    return (mg_result_t)mg_syscall(19, (uintptr_t)path, 0, 0);
 }
 
 mg_result_t file_create_administrative(const char *path)
@@ -620,13 +618,13 @@ mg_result_t file_truncate(mg_handle_t handle)
 mg_result_t file_seek(mg_handle_t handle, i64 offset,
                       mg_seek_whence_t whence)
 {
-    return (mg_result_t)mg_syscall(52, handle, (unsigned long)offset,
-                                   (unsigned long)whence);
+    return (mg_result_t)mg_syscall(52, handle, (uintptr_t)offset,
+                                   (uintptr_t)whence);
 }
 
 mg_result_t file_position(mg_handle_t handle, u64 *out_position)
 {
-    long result;
+    intptr_t result;
     if (!out_position) return MG_ERR_BAD_ARGUMENT;
     result = mg_syscall(93, handle, 0, 0);
     if (result < 0) return (mg_result_t)result;
@@ -685,7 +683,7 @@ const char *error_string(mg_result_t error)
 
 void process_exit(i32 status)
 {
-    (void)mg_syscall(2, (unsigned long)(long)status, 0, 0);
+    (void)mg_syscall(2, (uintptr_t)(intptr_t)status, 0, 0);
     for (;;) __asm__ volatile("pause");
 }
 
@@ -708,8 +706,8 @@ static mg_result_t terminal_control(u32 operation, const void *input,
                                      void *output)
 {
     return (mg_result_t)mg_syscall(65, operation,
-                                   (unsigned long)input,
-                                   (unsigned long)output);
+                                   (uintptr_t)input,
+                                   (uintptr_t)output);
 }
 
 static mg_result_t terminal_require_interactive_output(void)
@@ -894,8 +892,8 @@ mg_result_t terminal_read_key_event(u32 timeout_ms,
     if (!out_event) return MG_ERR_BAD_ARGUMENT;
     status = (mg_result_t)mg_syscall(65,
                                      MG_TERMINAL_OP_READ_KEY_EVENT,
-                                     (unsigned long)&request,
-                                     (unsigned long)&result);
+                                     (uintptr_t)&request,
+                                     (uintptr_t)&result);
     if (status == MG_OK) *out_event = result;
     return status;
 }
@@ -1015,12 +1013,12 @@ mg_result_t file_snapshot(mg_handle_t handle, char *data, usize capacity,
                            mg_file_lines_state_t *state)
 {
     mg_file_snapshot_request_t request = {data, capacity, state};
-    return (mg_result_t)mg_syscall(88, handle, (unsigned long)&request, 0);
+    return (mg_result_t)mg_syscall(88, handle, (uintptr_t)&request, 0);
 }
 
 mg_result_t file_replace(mg_handle_t handle, const void *data, usize length)
 {
-    return (mg_result_t)mg_syscall(89, handle, (unsigned long)data, length);
+    return (mg_result_t)mg_syscall(89, handle, (uintptr_t)data, length);
 }
 
 mg_result_t file_create_contents(const char *path, const void *data,
@@ -1029,7 +1027,7 @@ mg_result_t file_create_contents(const char *path, const void *data,
     mg_file_create_contents_request_t request = {
         path, data, length, out_handle
     };
-    return (mg_result_t)mg_syscall(90, (unsigned long)&request, 0, 0);
+    return (mg_result_t)mg_syscall(90, (uintptr_t)&request, 0, 0);
 }
 
 mg_result_t file_create_stream(const char *path, const void *data,
@@ -1039,7 +1037,7 @@ mg_result_t file_create_stream(const char *path, const void *data,
     mg_file_create_stream_request_t request = {
         path, data, length, out_handle, flags, 0
     };
-    return (mg_result_t)mg_syscall(92, (unsigned long)&request, 0, 0);
+    return (mg_result_t)mg_syscall(92, (uintptr_t)&request, 0, 0);
 }
 
 mg_result_t terminal_input_cursor(u32 offset, u32 extent)
@@ -1050,5 +1048,5 @@ mg_result_t terminal_input_cursor(u32 offset, u32 extent)
 
 mg_result_t recovery_owners_snapshot(mg_recovery_owner_snapshot_request_t *request)
 {
-    return (mg_result_t)mg_syscall(91, (unsigned long)request, 0, 0);
+    return (mg_result_t)mg_syscall(91, (uintptr_t)request, 0, 0);
 }
