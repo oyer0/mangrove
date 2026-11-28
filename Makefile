@@ -5,20 +5,105 @@ BOOT_CC     := x86_64-w64-mingw32-gcc
 BOOT_AS     := x86_64-w64-mingw32-gcc
 BOOT_LD     := x86_64-w64-mingw32-ld
 
-ifeq ($(UNAME),Darwin)
+ifneq ($(findstring _NT,$(UNAME)),)
+HOST_EXEEXT := .exe
+# Override ELF_TOOL_PREFIX to select another compatible GNU cross toolchain.
+ELF_TOOL_PREFIX ?= x86_64-elf
+ELF_CC      := $(ELF_TOOL_PREFIX)-gcc
+ELF_AS      := $(ELF_TOOL_PREFIX)-gcc
+ELF_LD      := $(ELF_TOOL_PREFIX)-ld
+ELF_AR      := $(ELF_TOOL_PREFIX)-ar
+ELF_OBJCOPY := $(ELF_TOOL_PREFIX)-objcopy
+ELF_NM      := $(ELF_TOOL_PREFIX)-nm
+ELF_OBJDUMP := $(ELF_TOOL_PREFIX)-objdump
+# Use one MinGW installation for the UEFI compiler and linker. Capture that
+# directory before adding another GCC's runtime DLLs to the test PATH.
+ifeq ($(origin MANGROVE_UEFI_BIN),undefined)
+MANGROVE_UEFI_BIN := $(shell path=$$(command -v "$(BOOT_CC)"); if [ -n "$$path" ]; then dirname "$$path"; fi)
+endif
+export MANGROVE_UEFI_BIN
+ifneq ($(strip $(MANGROVE_UEFI_BIN)),)
+UEFI_BIN := $(shell cygpath -u "$(MANGROVE_UEFI_BIN)")
+BOOT_CC  := $(UEFI_BIN)/x86_64-w64-mingw32-gcc
+BOOT_AS  := $(BOOT_CC)
+BOOT_LD  := $(UEFI_BIN)/ld
+endif
+# A direct host-test Make invocation selects native GCC by target and real
+# sanitizer capability. Build-only goals need the ordinary UCRT64 host GCC.
+ifneq ($(filter test% check-host-sanitizers,$(MAKECMDGOALS)),)
+ifeq ($(MANGROVE_SANITIZER_CC_VALIDATED),1)
+override HOST_CC := $(MANGROVE_SANITIZER_CC)
+else
+override HOST_CC := $(shell MANGROVE_SANITIZER_CC="$(MANGROVE_SANITIZER_CC)" python3 tests/toolchain/windows_sanitizer_cc.py)
+MANGROVE_SANITIZER_CC := $(HOST_CC)
+MANGROVE_SANITIZER_CC_VALIDATED := 1
+endif
+ifeq ($(strip $(HOST_CC)),)
+$(error No compatible Windows GCC was selected. Install a native x86_64 MinGW-w64 GCC with working ASan and UBSan, or set MANGROVE_SANITIZER_CC to a compatible gcc.exe. See documentation/development/windows.md.)
+endif
+export MANGROVE_SANITIZER_CC MANGROVE_SANITIZER_CC_VALIDATED
+# Native MinGW test executables may need the selected GCC distribution's
+# sanitizer/runtime DLLs. Keep its bin directory in this Make process tree
+# even when the compiler was configured by absolute path outside PATH.
+export PATH := $(shell dirname "$$(cygpath -u "$(MANGROVE_SANITIZER_CC)")"):$(PATH)
+# Windows test instrumentation is mandatory once a capable host GCC has
+# been selected. An empty caller environment must not make MFQS or checker
+# fixtures run without ASan/UBSan.
+override MANGROVE_SANITIZER_FLAGS := -fsanitize=address,undefined -fno-sanitize-recover=all
+override MANGROVE_SANITIZER_NAME := address,undefined
+export MANGROVE_SANITIZER_FLAGS MANGROVE_SANITIZER_NAME
+else
+HOST_CC     := gcc
+endif
+HOST_WCHAR_FLAGS := -DMANGROVE_WCHAR_TYPE=int -DMANGROVE_WINT_TYPE=__UINT32_TYPE__
+HOST_UNICODE_STRING_LIB :=
+HOST_LINE_EDITOR_STRING_LIB :=
+HOST_LINE_EDITOR_STUBS := tests/terminal/line_editor_test_stubs.c
+HOST_ASSERT_SOURCE := libc/src/assert.c
+HOST_LINE_EDITOR_ASSERT_LIB := $(HOST_ASSERT_SOURCE)
+HOST_REED_TEST_FLAGS := -Wl,--gc-sections -Wl,--wrap=malloc
+HOST_SHOOT_CONFIG_STRING_LIB :=
+HOST_THREAD_FLAGS :=
+HOST_KERNEL_INCLUDES := -idirafter kernel/include
+HOST_LIBC_INCLUDE_FLAGS := -Iinclude -idirafter libc/include
+FSSTRESS_HOST_ADAPTER := userspace/fsstress/windows.c
+RUN_TEST_PROCESS := python3 tests/shared/windows_test_process.py --
+HOST_WINDOWS_TEST_STARTUP_FLAGS := -include tests/shared/windows_test_startup.h
+MANGROVE_WINDOWS_TEST_SUPPORT := $(shell cygpath -m "$(CURDIR)/tests/shared")
+export PYTHONPATH := $(MANGROVE_WINDOWS_TEST_SUPPORT)$(if $(PYTHONPATH),;$(PYTHONPATH))
+# Python's subprocess passes a bare argv[0] through CreateProcess. The Windows
+# GCC driver then cannot locate its sibling cc1; give Python an absolute path.
+ELF_CC_FOR_PYTHON := $(shell cygpath -m "$$(command -v $(ELF_CC))")
+ELF_OBJDUMP_FOR_PYTHON := $(shell cygpath -m "$$(command -v $(ELF_OBJDUMP))")
+else ifeq ($(UNAME),Darwin)
 ELF_CC      := x86_64-elf-gcc
 ELF_AS      := x86_64-elf-gcc
 ELF_LD      := x86_64-elf-ld
 ELF_AR      := x86_64-elf-ar
 ELF_OBJCOPY := x86_64-elf-objcopy
 ELF_NM      := x86_64-elf-nm
+ELF_OBJDUMP := x86_64-elf-objdump
 
 # Homebrew keeps native GNU GCC versioned so it does not replace Apple's
 # compiler.  Host tools run on macOS and therefore use this native compiler;
 # kernel and userspace use the x86_64-elf cross compiler above.
 HOST_GCC_PREFIX := $(shell brew --prefix gcc 2>/dev/null)
 HOST_CC         := $(lastword $(sort $(wildcard $(HOST_GCC_PREFIX)/bin/gcc-[0-9]*)))
+HOST_WCHAR_FLAGS :=
+HOST_UNICODE_STRING_LIB := libc/src/string.c
+HOST_LINE_EDITOR_STRING_LIB := libc/src/string.c
+HOST_LINE_EDITOR_STUBS :=
+HOST_ASSERT_SOURCE :=
+HOST_LINE_EDITOR_ASSERT_LIB := $(HOST_ASSERT_SOURCE)
 HOST_REED_TEST_FLAGS := -Wl,-dead_strip -include tests/shared/host_malloc_wrap.h
+HOST_SHOOT_CONFIG_STRING_LIB := libc/src/string.c
+HOST_THREAD_FLAGS := -pthread
+HOST_KERNEL_INCLUDES := -Ikernel/include
+HOST_LIBC_INCLUDE_FLAGS := -Ilibc/include -Iinclude
+FSSTRESS_HOST_ADAPTER := userspace/fsstress/posix.c
+RUN_TEST_PROCESS :=
+ELF_CC_FOR_PYTHON := $(ELF_CC)
+ELF_OBJDUMP_FOR_PYTHON := $(ELF_OBJDUMP)
 else
 ELF_CC      := gcc
 ELF_AS      := gcc
@@ -26,13 +111,47 @@ ELF_LD      := ld.bfd
 ELF_AR      := ar
 ELF_OBJCOPY := objcopy
 ELF_NM      := nm
+ELF_OBJDUMP := objdump
 HOST_CC     := gcc
+HOST_WCHAR_FLAGS :=
+HOST_UNICODE_STRING_LIB := libc/src/string.c
+HOST_LINE_EDITOR_STRING_LIB := libc/src/string.c
+HOST_LINE_EDITOR_STUBS :=
+HOST_ASSERT_SOURCE :=
+HOST_LINE_EDITOR_ASSERT_LIB := $(HOST_ASSERT_SOURCE)
 HOST_REED_TEST_FLAGS := -Wl,--gc-sections -Wl,--wrap=malloc
+HOST_SHOOT_CONFIG_STRING_LIB := libc/src/string.c
+HOST_THREAD_FLAGS := -pthread
+HOST_KERNEL_INCLUDES := -Ikernel/include
+HOST_LIBC_INCLUDE_FLAGS := -Ilibc/include -Iinclude
+FSSTRESS_HOST_ADAPTER := userspace/fsstress/posix.c
+RUN_TEST_PROCESS :=
+ELF_CC_FOR_PYTHON := $(ELF_CC)
+ELF_OBJDUMP_FOR_PYTHON := $(ELF_OBJDUMP)
 endif
+
+export MANGROVE_HOST_CC := $(HOST_CC)
 
 # Production terminal fixtures include host pthread.h. Keep Mangrove's libc
 # headers after host headers so libc/include/time.h cannot shadow host time.h.
 HOST_TERMINAL_RENDER_INCLUDES := -Ikernel/include -Iinclude -idirafter libc/include
+HOST_MANGROVE_STRING_TEST_FLAGS :=
+ifneq ($(findstring _NT,$(UNAME)),)
+# Keep Mangrove's host-fixture string routines out of the UCRT's standard
+# symbol namespace so Windows ASan can initialize and intercept libc calls.
+HOST_MANGROVE_STRING_TEST_FLAGS := \
+	-Dstrlen=mg_test_strlen -Dstrcmp=mg_test_strcmp \
+	-Dstrncmp=mg_test_strncmp -Dstrchr=mg_test_strchr \
+	-Dstrrchr=mg_test_strrchr -Dstrstr=mg_test_strstr \
+	-Dstrpbrk=mg_test_strpbrk -Dstrspn=mg_test_strspn \
+	-Dstrcspn=mg_test_strcspn -Dstrcpy=mg_test_strcpy \
+	-Dstrcat=mg_test_strcat -Dstrncpy=mg_test_strncpy \
+	-Dstrncat=mg_test_strncat -Dstrcoll=mg_test_strcoll \
+	-Dstrxfrm=mg_test_strxfrm -Dmemchr=mg_test_memchr \
+	-Dmemset=mg_test_memset -Dmemcpy=mg_test_memcpy \
+	-Dmemmove=mg_test_memmove -Dmemcmp=mg_test_memcmp
+HOST_REED_TEST_FLAGS += $(HOST_MANGROVE_STRING_TEST_FLAGS)
+endif
 
 CC          := $(ELF_CC)
 LD_KERNEL   := $(ELF_LD)
@@ -54,17 +173,30 @@ QEMU_CPU ?= $(if $(filter tcg,$(QEMU_ACCEL)),max,host)
 BOOT_DIAG_ACCEL ?= $(NATIVE_GUEST_ACCEL)
 QEMU_ACCEL_PREFLIGHT = python3 tests/guest/qemu_accel.py --qemu "$(QEMU)" --accel
 
-BOOT_TOOLS := $(BOOT_CC) $(BOOT_LD)
-ELF_TOOLS  := $(ELF_CC) $(ELF_LD) $(ELF_AR) $(ELF_OBJCOPY)
-HOST_TOOLS := $(HOST_CC)
-MISSING_BOOT_TOOLS := $(foreach tool,$(BOOT_TOOLS),$(if $(shell command -v $(tool) 2>/dev/null),,$(tool)))
+ELF_TOOLS  := $(ELF_CC) $(ELF_LD) $(ELF_AR) $(ELF_OBJCOPY) $(ELF_OBJDUMP)
+MISSING_BOOT_TOOLS := $(if $(shell command -v "$(BOOT_CC)" 2>/dev/null),,$(BOOT_CC)) \
+	$(if $(shell command -v "$(BOOT_LD)" 2>/dev/null),,$(BOOT_LD))
 MISSING_ELF_TOOLS  := $(foreach tool,$(ELF_TOOLS),$(if $(shell command -v $(tool) 2>/dev/null),,$(tool)))
-MISSING_HOST_TOOLS := $(foreach tool,$(HOST_TOOLS),$(if $(shell command -v $(tool) 2>/dev/null),,$(tool)))
+# Keep the raw compiler path for Python test arguments. MSYS shell commands
+# use its POSIX spelling, quoted to support configured paths containing spaces.
+ifneq ($(findstring _NT,$(UNAME)),)
+HOST_CC_COMMAND := "$(shell cygpath -u "$(HOST_CC)")"
+HOST_CC_COMMAND += $(HOST_WINDOWS_TEST_STARTUP_FLAGS)
+else
+HOST_CC_COMMAND := "$(HOST_CC)"
+endif
+MISSING_HOST_TOOLS := $(if $(shell command -v $(HOST_CC_COMMAND) 2>/dev/null),,$(HOST_CC))
 ifneq ($(strip $(MISSING_BOOT_TOOLS)),)
+ifneq ($(findstring _NT,$(UNAME)),)
+$(error Missing MinGW-w64 UEFI compiler or linker: $(MISSING_BOOT_TOOLS). Install mingw-w64-ucrt-x86_64-gcc and mingw-w64-ucrt-x86_64-binutils in MSYS2 UCRT64.)
+else
 $(error Missing required MinGW-w64 UEFI toolchain command(s): $(MISSING_BOOT_TOOLS). Install gcc-mingw-w64-x86-64 and binutils-mingw-w64-x86-64 on Linux, or mingw-w64 with Homebrew on macOS.)
 endif
+endif
 ifneq ($(strip $(MISSING_ELF_TOOLS)),)
-ifeq ($(UNAME),Darwin)
+ifneq ($(findstring _NT,$(UNAME)),)
+$(error Missing x86-64 GNU ELF toolchain command(s): $(MISSING_ELF_TOOLS). Install a compatible GCC and GNU Binutils toolchain, set ELF_TOOL_PREFIX, and add its bin directory to PATH.)
+else ifeq ($(UNAME),Darwin)
 $(error Missing required macOS x86_64-elf GNU toolchain command(s): $(MISSING_ELF_TOOLS). Install with: brew install x86_64-elf-gcc x86_64-elf-binutils)
 else
 $(error Missing required GNU ELF toolchain command(s): $(MISSING_ELF_TOOLS).)
@@ -94,7 +226,16 @@ endif
 QEMU_PLATFORM_ARGS = -accel $(QEMU_ACCEL) -cpu $(QEMU_CPU)
 
 BUILD_DIR    := build
+ifneq ($(findstring _NT,$(UNAME)),)
+EXFAT_TOOLS_BIN ?= $(if $(MANGROVE_EXFAT_TOOLS_BIN),$(MANGROVE_EXFAT_TOOLS_BIN),build/windows-exfat/bin)
+export PATH := $(shell cygpath -au "$(EXFAT_TOOLS_BIN)"):$(PATH)
+endif
+ifeq ($(findstring _NT,$(UNAME)),)
 HOST_TEST_DIR ?= $(abspath $(BUILD_DIR))/host-tests
+else
+# Relative build paths work in both MSYS recipes and native Windows runners.
+HOST_TEST_DIR ?= $(BUILD_DIR)/host-tests
+endif
 # Keep compiler and Python scratch files off a full tmpfs by default. An
 # explicitly configured TMPDIR remains authoritative for local workflows.
 TMPDIR ?= $(abspath $(BUILD_DIR))/test-tmp
@@ -196,7 +337,8 @@ PITH         := $(MANGROVE_DIR)/pith.elf
 KERNEL_MAP   := $(MANGROVE_DIR)/kernel.map
 OVMF_CODE    := $(OVMF_CODE_SOURCE)
 OVMF_VARS    ?= $(BUILD_DIR)/OVMF_VARS.fd
-MKMGFS       := $(BUILD_DIR)/mkmgfs
+MKMGFS       := $(BUILD_DIR)/mkmgfs$(HOST_EXEEXT)
+MGFSCK       := $(BUILD_DIR)/mgfsck$(HOST_EXEEXT)
 SPROUT       := $(SPROUT_DIR)/sprout.elf
 SPROUT_CMD   := $(SPROUT_CMD_DIR)/sprout.elf
 SESSIOND     := $(SESSIOND_DIR)/sessiond.elf
@@ -639,13 +781,23 @@ LIBM_OBJS := $(patsubst libc/src/math/%.c,$(BUILD_DIR)/libm/%.o,$(LIBM_C_SRCS))
 HOST_LIBM_TEST_DIR := $(BUILD_DIR)/tests/libm-host-sanitized
 HOST_LIBM_OBJS := $(patsubst libc/src/math/%.c,$(HOST_LIBM_TEST_DIR)/%.o,$(LIBM_C_SRCS))
 HOST_LIBM_TEST := $(HOST_LIBM_TEST_DIR)/libm.a
-ifneq ($(filter x86_64 amd64,$(shell uname -m)),)
+HOST_LIBM_BASE_CFLAGS := -std=gnu17 -O1 -g -fno-builtin -fno-strict-aliasing \
+                         -frounding-math -ftrapping-math \
+                         -Ilibc/include -Iinclude
+HOST_LIBM_CFLAGS := $(HOST_LIBM_BASE_CFLAGS) \
+                    -fsanitize=address,undefined -fno-sanitize-recover=all
+ifneq ($(findstring _NT,$(UNAME)),)
+# Windows host long is 32-bit. The host test build uses fixed-width adapters
+# for Mangrove's LP64 long APIs while normal target builds retain LP64 checks.
+HOST_LIBM_CFLAGS += -DMANGROVE_HOST_LP64_TEST
+HOST_LIBM_PORTABLE_DIR := $(BUILD_DIR)/tests/libm-host
+HOST_LIBM_PORTABLE_OBJS := $(patsubst libc/src/math/%.c,$(HOST_LIBM_PORTABLE_DIR)/%.o,$(LIBM_C_SRCS))
+HOST_LIBM_PORTABLE := $(HOST_LIBM_PORTABLE_DIR)/libm.a
+HOST_LIBM_PORTABLE_CFLAGS := $(HOST_LIBM_BASE_CFLAGS) -DMANGROVE_HOST_LP64_TEST
+HOST_LIBM_TEST_PREREQ := $(HOST_LIBM_PORTABLE) $(HOST_LIBM_TEST)
+else ifneq ($(filter x86_64 amd64,$(shell uname -m)),)
 HOST_LIBM_TEST_PREREQ := $(HOST_LIBM_TEST)
 endif
-HOST_LIBM_CFLAGS := -std=gnu17 -O1 -g -fno-builtin -fno-strict-aliasing \
-                    -frounding-math -ftrapping-math \
-                    -fsanitize=address,undefined -fno-sanitize-recover=all \
-                    -Ilibc/include -Iinclude
 HOST_AR ?= ar
 HOST_MGTLS_TEST := $(BUILD_DIR)/tests/mgtls/mgtls-host-sanitized
 HOST_MGTLS_SESSION_TEST := $(BUILD_DIR)/tests/mgtls/mgtls-session-host-sanitized
@@ -680,6 +832,14 @@ DEPS := $(BOOT_OBJS:.o=.d) $(ALL_KERNEL_OBJS:.o=.d)
 
 # Everyday targets
 all: image
+
+.PHONY: check-host-sanitizers
+check-host-sanitizers:
+ifneq ($(findstring _NT,$(UNAME)),)
+	python3 tests/toolchain/windows_sanitizer_probe_test.py "$(HOST_CC)"
+else
+	@:
+endif
 
 exfat-upcase:
 	python3 tools/generate_exfat_upcase.py
@@ -733,11 +893,11 @@ test-mts:
 .PHONY: test-mgtls
 test-mgtls: $(USER_MGTLS) $(HOST_MGTLS_WC_PORT_OBJ)
 	@mkdir -p $(dir $(HOST_MGTLS_TEST))
-	$(HOST_CC) $(HOST_MGTLS_CFLAGS) tests/security/mgtls_crypto_test.c \
+	$(HOST_CC_COMMAND) $(HOST_MGTLS_CFLAGS) tests/security/mgtls_crypto_test.c \
 		libmgtls/src/mgtls.c $(HOST_MGTLS_CRYPTO_SOURCES) \
 		-Wl,--gc-sections -o $(HOST_MGTLS_TEST)
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_MGTLS_TEST)
-	$(HOST_CC) $(HOST_MGTLS_CFLAGS) \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_MGTLS_TEST)
+	$(HOST_CC_COMMAND) $(HOST_MGTLS_CFLAGS) \
 		tests/security/mgtls_session_host_test.c $(HOST_MGTLS_SESSION_SOURCES) \
 		$(HOST_MGTLS_WC_PORT_OBJ) -Wl,--gc-sections -o $(HOST_MGTLS_SESSION_TEST)
 	python3 tests/security/mgtls_tls_fixture_test.py \
@@ -749,7 +909,7 @@ test-mgtls: $(USER_MGTLS) $(HOST_MGTLS_WC_PORT_OBJ)
 
 $(HOST_MGTLS_WC_PORT_OBJ): $(MGTLS_UPSTREAM)/wolfcrypt/src/wc_port.c $(MGTLS_HEADERS)
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_MGTLS_CFLAGS) -U__unix__ -U__unix -c $< -o $@
+	$(HOST_CC_COMMAND) $(HOST_MGTLS_CFLAGS) -U__unix__ -U__unix -c $< -o $@
 
 binaries: $(EFI) $(PITH) $(USER_LIBM) $(USER_MGTLS) $(SPROUT) $(SPROUT_CMD) $(SESSIOND) $(LOGIND) $(LOGD) $(NETWORKD) $(DEVICED) $(VOLUMED) $(CLIPD) $(MOUNT) $(UNMOUNT) $(EJECT) $(LSPCI) $(LSUSB) $(LSDISK) $(DISKUTIL) $(CREW) $(ABOUT) $(VIEW) $(INFO) $(MEM) $(TIME) $(TMON) $(LOGV) $(SHOOT) $(CLEAR) $(COPY) $(LIST) $(LOCATE) $(MOVE) $(MKDIR) $(PLANT) $(TYPE) $(WAIT) $(REED) $(DEL) $(SAY) $(SHUTDOWN) $(REBOOT) $(UPTIME) $(DATE) $(VERSION) $(WHERE) $(PING) $(RESOLVE) $(FETCH) $(NETINFO) $(NETCFG) $(POWER) $(IDENTITY) $(USER_CMD)
 
@@ -909,7 +1069,7 @@ user: $(USER_CMD)
 
 mkmgfs: $(MKMGFS)
 
-mgfsck: $(BUILD_DIR)/mgfsck
+mgfsck: $(MGFSCK)
 
 test-ovmf-discovery:
 	python3 tests/guest/ovmf_firmware_test.py
@@ -922,10 +1082,10 @@ test-startup-presentation:
 test-boot-log-capture:
 	python3 tests/kernel/boot_log_diagnostic_capture_test.py "$(HOST_CC)"
 	@mkdir -p $(HOST_TEST_DIR)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Ikernel/include -Ikernel/include/usb -Iinclude \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -Ikernel/include -Ikernel/include/usb -Iinclude \
 		tests/kernel/boot_log_diagnostic_footer_test.c \
 		-o $(HOST_TEST_DIR)/mangrove-boot-log-diagnostic-footer-test
-	$(HOST_TEST_DIR)/mangrove-boot-log-diagnostic-footer-test
+	$(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-boot-log-diagnostic-footer-test
 	python3 tests/development/extract_boot_diagnostics_test.py
 
 test-guest-boot-diagnostics:
@@ -936,30 +1096,30 @@ test-guest-boot-diagnostics:
 .PHONY: test-gop-modes
 test-gop-modes:
 	@mkdir -p $(HOST_TEST_DIR)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-variable \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -Wno-unused-variable \
 		-fsanitize=address,undefined \
 		-DMANGROVE_HOST_TEST -DX250_BOOT_TRACE=1 -Iboot/include -Iinclude \
 		tests/boot/gop_modes_test.c boot/src/gop_modes.c \
 		-o $(HOST_TEST_DIR)/mangrove-gop-modes-trace-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-gop-modes-trace-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-variable \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-gop-modes-trace-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -Wno-unused-variable \
 		-fsanitize=address,undefined \
 		-DMANGROVE_HOST_TEST -DX250_BOOT_TRACE=0 -Iboot/include -Iinclude \
 		tests/boot/gop_modes_test.c boot/src/gop_modes.c \
 		-o $(HOST_TEST_DIR)/mangrove-gop-modes-normal-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-gop-modes-normal-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-gop-modes-normal-test
 
 test-x250-boot-trace:
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -Wno-unused-function \
 		-ffunction-sections \
 		-fdata-sections -Wl,--gc-sections -Ikernel/include -Ikernel/include/usb -Iinclude \
 		-idirafter libc/include tests/kernel/x250_boot_trace_test.c \
 		-o $(HOST_TEST_DIR)/mangrove-x250-boot-trace-test
-	$(HOST_TEST_DIR)/mangrove-x250-boot-trace-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Ikernel/include -Ikernel/include/usb -Iinclude \
+	$(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-x250-boot-trace-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -Ikernel/include -Ikernel/include/usb -Iinclude \
 		tests/storage/xhci_storage_trace_test.c \
 		-o $(HOST_TEST_DIR)/mangrove-xhci-storage-trace-test
-	$(HOST_TEST_DIR)/mangrove-xhci-storage-trace-test
+	$(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-xhci-storage-trace-test
 
 test-rtc-build-policy:
 	python3 tests/kernel/rtc_build_policy_test.py
@@ -968,42 +1128,42 @@ test-power-presentation:
 	python3 tests/userspace/power_presentation_test.py "$(HOST_CC)"
 
 test-time:
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -pthread \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror $(HOST_THREAD_FLAGS) -Itests/shared \
 		-fsanitize=address,undefined -fno-builtin \
-		-Ikernel/include -Iinclude -idirafter libc/include \
+		$(HOST_KERNEL_INCLUDES) -Iinclude -idirafter libc/include \
 		tests/kernel/clocksource_test.c -o $(HOST_TEST_DIR)/mangrove-clocksource-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-clocksource-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -pthread \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-clocksource-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror $(HOST_THREAD_FLAGS) -Itests/shared \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
-		-Wl,--gc-sections -fno-builtin -Ikernel/include \
+		-Wl,--gc-sections -fno-builtin $(HOST_KERNEL_INCLUDES) \
 		-Ikernel/include/usb -Ikernel/include/pci -Ikernel/include/storage \
-		-Iinclude -idirafter libc/include \
+		-Itests/shared -Iinclude -idirafter libc/include \
 		tests/kernel/clocksource_timer_test.c kernel/src/clocksource.c \
 		-o $(HOST_TEST_DIR)/mangrove-clocksource-timer-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-clocksource-timer-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-clocksource-timer-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-Ilibc/include -Iinclude tests/kernel/timekeeping_test.c \
 		libc/src/time_convert.c -o $(HOST_TEST_DIR)/mangrove-timekeeping-test
-	$(HOST_TEST_DIR)/mangrove-timekeeping-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
-		-Ilibc/include -Iinclude tests/userspace/time_status_api_test.c \
+	$(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-timekeeping-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+		$(HOST_LIBC_INCLUDE_FLAGS) tests/userspace/time_status_api_test.c \
 		-o $(HOST_TEST_DIR)/mangrove-time-status-api-test
-	$(HOST_TEST_DIR)/mangrove-time-status-api-test
+	$(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-time-status-api-test
 	python3 tests/userspace/time_libc_test.py "$(HOST_CC)"
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-Ikernel/include -Iinclude tests/kernel/rtc_decode_test.c \
 		kernel/src/rtc_decode.c -o $(HOST_TEST_DIR)/mangrove-rtc-decode-test
-	$(HOST_TEST_DIR)/mangrove-rtc-decode-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -pthread \
+	$(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-rtc-decode-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror $(HOST_THREAD_FLAGS) \
 		-fsanitize=address,undefined -fno-builtin \
-		-Ikernel/include -Iinclude -idirafter libc/include \
+		-Itests/shared $(HOST_KERNEL_INCLUDES) -Iinclude -idirafter libc/include \
 		tests/kernel/system_clock_test.c kernel/src/rtc_decode.c \
 		libc/src/time_convert.c -o $(HOST_TEST_DIR)/mangrove-system-clock-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-system-clock-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-system-clock-test
 	@echo timekeeping tests passed
 
 TIME_QMP_BUILD_DIR ?= $(BUILD_DIR)/time-qmp
-TIME_QMP_ACCEL ?= kvm
+TIME_QMP_ACCEL ?= $(NATIVE_GUEST_ACCEL)
 .PHONY: test-guest-time-pause
 test-guest-time-pause: $(EFI) $(MKMGFS) $(MGFSCK)
 	$(MAKE) -j4 BUILD_DIR=$(TIME_QMP_BUILD_DIR) RTC_UTC_TRUST=1 \
@@ -1012,13 +1172,13 @@ test-guest-time-pause: $(EFI) $(MKMGFS) $(MGFSCK)
 	python3 tests/guest/guest_time_pause_test.py \
 		--build-dir "$(BUILD_DIR)" \
 		--test-kernel "$(TIME_QMP_BUILD_DIR)/Mangrove/pith.elf" \
-		--mgfsck "$(BUILD_DIR)/mgfsck" --ovmf-code "$(OVMF_CODE_SOURCE)" \
+		--mgfsck "$(MGFSCK)" --ovmf-code "$(OVMF_CODE_SOURCE)" \
 		--ovmf-vars "$(OVMF_VARS_SOURCE)" --qemu "$(QEMU)" \
 		--accel "$(TIME_QMP_ACCEL)"
 
 .PHONY: test-ca-store
-test-ca-store: $(MKMGFS) $(BUILD_DIR)/mgfsck
-	python3 tests/userspace/ca_store_test.py "$(MKMGFS)" "$(BUILD_DIR)/mgfsck"
+test-ca-store: $(MKMGFS) $(MGFSCK)
+	python3 tests/userspace/ca_store_test.py "$(MKMGFS)" "$(MGFSCK)"
 
 .PHONY: test-guest-mgtls test-guest-mgtls-tls test-guest-fetch-https
 GUEST_MGTLS_BUILD ?= $(abspath $(BUILD_DIR))/guest-builds/mgtls
@@ -1044,247 +1204,266 @@ test-guest-fetch-https:
 
 .PHONY: test-terminal-api
 test-terminal-api:
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
-		-Ilibc/include -Iinclude tests/terminal/terminal_stream_api_test.c \
+		$(HOST_LIBC_INCLUDE_FLAGS) tests/terminal/terminal_stream_api_test.c \
 		libc/src/mangrove_syscall.c libc/src/line_editor.c libc/src/utf8.c \
 		-Wl,--gc-sections \
 		-o $(HOST_TEST_DIR)/mangrove-terminal-stream-api-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-terminal-stream-api-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-terminal-stream-api-test
 
 .PHONY: test-ps2-keyboard
 test-ps2-keyboard:
 	python3 tests/terminal/ps2_keyboard_test.py "$(HOST_CC)"
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		$(HOST_TERMINAL_RENDER_INCLUDES) tests/kernel/acpi_i8042_test.c \
 		-Wl,--gc-sections -o $(HOST_TEST_DIR)/mangrove-acpi-i8042-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-acpi-i8042-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-acpi-i8042-test
 
 .PHONY: test-terminal
 test-terminal: test-terminal-api test-table-literal-output test-ps2-keyboard
 	python3 tests/terminal/framebuffer_rect_test.py "$(HOST_CC)"
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-Dmain=say_main -I. -Iinclude -Iuserspace/common \
 		-idirafter libc/include -c userspace/say/main.c \
 		-o $(HOST_TEST_DIR)/mangrove-say-main-render-test.o
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-Ikernel/include -Iinclude tests/terminal/utf8_decode_test.c \
 		kernel/src/utf8.c libc/src/utf8.c -o $(HOST_TEST_DIR)/mangrove-utf8-test
-	$(HOST_TEST_DIR)/mangrove-utf8-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function \
-		-pthread -fno-builtin -fsanitize=address,undefined -ffunction-sections \
+	$(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-utf8-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -Wno-unused-function \
+		$(HOST_THREAD_FLAGS) -fno-builtin -fsanitize=address,undefined -ffunction-sections \
 		-fdata-sections $(HOST_TERMINAL_RENDER_INCLUDES) \
+		$(HOST_MANGROVE_STRING_TEST_FLAGS) \
 		tests/terminal/terminal_render_test.c kernel/src/utf8.c libc/src/utf8.c \
 		libc/src/line_editor.c libc/src/string.c userspace/say/escape.c \
 		userspace/common/cli_options.c $(HOST_TEST_DIR)/mangrove-say-main-render-test.o \
 		-Wl,--gc-sections \
 		-o $(HOST_TEST_DIR)/mangrove-terminal-render-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-terminal-render-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-terminal-render-test
 	python3 tests/terminal/terminal_overlay_test.py "$(HOST_CC)"
 	python3 tests/terminal/terminal_write_owner_test.py "$(HOST_CC)"
 	python3 tests/terminal/console_input_smp_test.py "$(HOST_CC)"
 	python3 tests/terminal/keyboard_repeat_smp_test.py "$(HOST_CC)"
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
-		-Ilibc/include -Iinclude tests/terminal/line_editor_prompt_render_test.c \
+		$(HOST_MANGROVE_STRING_TEST_FLAGS) $(HOST_LIBC_INCLUDE_FLAGS) \
+		tests/terminal/line_editor_prompt_render_test.c \
 		libc/src/utf8.c libc/src/string.c -Wl,--gc-sections \
 		-o $(HOST_TEST_DIR)/mangrove-line-editor-prompt-render-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-line-editor-prompt-render-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-line-editor-prompt-render-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
-		-Ilibc/include -Iinclude tests/terminal/line_editor_key_event_test.c \
+		$(HOST_MANGROVE_STRING_TEST_FLAGS) $(HOST_LIBC_INCLUDE_FLAGS) \
+		tests/terminal/line_editor_key_event_test.c \
 		libc/src/utf8.c libc/src/string.c -Wl,--gc-sections \
 		-o $(HOST_TEST_DIR)/mangrove-line-editor-key-event-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-line-editor-key-event-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-line-editor-key-event-test
 	@echo terminal renderer, ESC parser, UTF-8, overlay, input synchronization and ownership tests passed
 
 .PHONY: test-say
 test-say:
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -I. -Iinclude \
 		-idirafter libc/include tests/userspace/say_escape_test.c \
 		userspace/say/escape.c -o $(HOST_TEST_DIR)/mangrove-say-escape-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-say-escape-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-say-escape-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-Dmain=say_main -I. -Iinclude -Iuserspace/common \
 		-idirafter libc/include \
 		-c userspace/say/main.c -o $(HOST_TEST_DIR)/mangrove-say-main-test.o
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-I. -Iinclude -Iuserspace/common -idirafter libc/include \
 		userspace/say/escape.c userspace/common/cli_options.c \
 		$(HOST_TEST_DIR)/mangrove-say-main-test.o tests/userspace/say_cli_test.c \
 		-Wl,--gc-sections -o $(HOST_TEST_DIR)/mangrove-say-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-say-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-say-test
 
 .PHONY: test-font
 test-font: $(FONT_ASSET) $(BUILD_DIR)/tests/terminal/font_asset_blob.o
 	python3 tests/terminal/font_asset_test.py \
 		--source "$(FONT_SOURCE)" --asset "$(FONT_ASSET)" \
 		--converter "$(FONT_CONVERTER)"
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -I. -Ikernel/include -Iinclude \
 		-idirafter libc/include tests/terminal/font_render_test.c \
 		kernel/src/font.c libc/src/utf8.c \
 		$(BUILD_DIR)/tests/terminal/font_asset_blob.o \
 		-o $(HOST_TEST_DIR)/mangrove-font-render-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-font-render-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-font-render-test
 	@echo production UNSCII native-size font tests passed
 
 $(BUILD_DIR)/tests/terminal/font_asset_blob.o: tests/terminal/font_asset_blob.S \
 		$(FONT_ASSET)
 	@mkdir -p $(dir $@)
-	$(HOST_CC) -c $< -o $@
+	$(HOST_CC_COMMAND) -c $< -o $@
 
 .PHONY: test-unicode
 test-unicode:
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
-		-fsanitize=address,undefined -Ilibc/include -Iinclude \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+		-fsanitize=address,undefined $(HOST_WCHAR_FLAGS) -Ilibc/include -Iinclude \
 		tests/terminal/unicode_conversion_test.c libc/src/utf8.c libc/src/wchar.c \
-		libc/src/string.c libc/src/errno.c -o $(HOST_TEST_DIR)/mangrove-unicode-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-unicode-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+		$(HOST_UNICODE_STRING_LIB) libc/src/errno.c -o $(HOST_TEST_DIR)/mangrove-unicode-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-unicode-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-Ilibc/include -Iinclude tests/terminal/line_editor_unicode_test.c \
-		libc/src/line_editor.c libc/src/utf8.c libc/src/string.c \
+		libc/src/line_editor.c libc/src/utf8.c $(HOST_LINE_EDITOR_STRING_LIB) \
+		$(HOST_LINE_EDITOR_STUBS) \
 		-Wl,--gc-sections -o $(HOST_TEST_DIR)/mangrove-line-editor-unicode-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-line-editor-unicode-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-line-editor-unicode-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-Ilibc/include -Iinclude tests/terminal/line_editor_history_test.c \
-		libc/src/line_editor.c libc/src/utf8.c libc/src/string.c \
+		libc/src/line_editor.c libc/src/utf8.c $(HOST_LINE_EDITOR_STRING_LIB) \
+		$(HOST_LINE_EDITOR_STUBS) $(HOST_LINE_EDITOR_ASSERT_LIB) \
 		-Wl,--gc-sections -o $(HOST_TEST_DIR)/mangrove-line-editor-history-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-line-editor-history-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-line-editor-history-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -Wno-unused-function \
 		-Wno-unused-variable \
 		-fno-builtin -fsanitize=address,undefined -ffunction-sections \
 		-fdata-sections -Ilibc/include -Iinclude \
 		tests/terminal/text_metrics_test.c libc/src/utf8.c \
+		$(HOST_LINE_EDITOR_STUBS) \
 		-Wl,--gc-sections -o $(HOST_TEST_DIR)/mangrove-text-metrics-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-text-metrics-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-text-metrics-test
 
 test-password:
 	python3 tests/userspace/password_test.py "$(HOST_CC)"
 
 test-random:
-	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin \
-		-fsanitize=address,undefined -fno-sanitize-recover=all -pthread \
-		-Itests/kernel/random_host -Ikernel/include -Iinclude \
+	$(HOST_CC_COMMAND) -std=gnu11 -Wall -Wextra -Werror -fno-builtin \
+		-fsanitize=address,undefined -fno-sanitize-recover=all $(HOST_THREAD_FLAGS) \
+		-Itests/shared -Itests/kernel/random_host -Ikernel/include -Iinclude \
 		-idirafter libc/include tests/kernel/random_test.c \
 		kernel/src/crypto/sha256.c kernel/src/crypto/hmac_drbg_sha256.c \
 		kernel/src/entropy.c kernel/src/csprng.c \
 		-o $(HOST_TEST_DIR)/mangrove-random-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-random-test
-	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-random-test
+	$(HOST_CC_COMMAND) -std=gnu11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -fno-sanitize-recover=all \
 		-Itests/kernel/random_host \
 		-Ikernel/include -Iinclude -idirafter libc/include \
 		tests/kernel/random_syscall_test.c kernel/src/random_syscall.c \
 		-o $(HOST_TEST_DIR)/mangrove-random-syscall-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-random-syscall-test
-	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fno-builtin \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-random-syscall-test
+	$(HOST_CC_COMMAND) -std=gnu11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -fno-sanitize-recover=all \
-		-Ilibc/include -Iinclude \
+		$(HOST_LIBC_INCLUDE_FLAGS) \
 		tests/userspace/random_api_test.c libc/src/random.c \
 		-o $(HOST_TEST_DIR)/mangrove-random-api-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-random-api-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-random-api-test
 
 test-reed:
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin -fsanitize=address,undefined \
-		-Ilibc/include -Iinclude tests/userspace/command_path_test.c userspace/common/path.c -o $(HOST_TEST_DIR)/mangrove-command-path-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-command-path-test
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin -fsanitize=address,undefined \
+		$(HOST_LIBC_INCLUDE_FLAGS) tests/userspace/command_path_test.c userspace/common/path.c -o $(HOST_TEST_DIR)/mangrove-command-path-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-command-path-test
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
-		-Ilibc/include -Iinclude -Iuserspace/reed -Iuserspace/common \
-		tests/userspace/reed_keymap_test.c -Wl,--gc-sections \
+		$(HOST_MANGROVE_STRING_TEST_FLAGS) $(HOST_LIBC_INCLUDE_FLAGS) \
+		-Iuserspace/reed -Iuserspace/common \
+		tests/userspace/reed_keymap_test.c userspace/reed/buffer.c \
+		userspace/reed/config.c libc/src/utf8.c libc/src/string.c \
+		tests/userspace/reed_keymap_host_stubs.c -Wl,--gc-sections \
 		-o $(HOST_TEST_DIR)/mangrove-reed-keymap-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-reed-keymap-test
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -Wno-unused-function \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-reed-keymap-test
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -Wno-unused-function \
 		-Wno-unused-variable -fno-builtin -fsanitize=address,undefined \
 		-ffunction-sections -fdata-sections \
-		-Ilibc/include -Iinclude -Iuserspace/reed -Iuserspace/common \
+		$(HOST_LIBC_INCLUDE_FLAGS) -Iuserspace/reed -Iuserspace/common \
 		tests/userspace/reed_interaction_test.c libc/src/clipboard.c userspace/clipd/clipboard.c userspace/reed/buffer.c \
 		userspace/reed/config.c libc/src/string.c libc/src/utf8.c \
+		tests/userspace/reed_large_document_host_stubs.c \
 		$(HOST_REED_TEST_FLAGS) \
 		-o $(HOST_TEST_DIR)/mangrove-reed-interaction-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-reed-interaction-test
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -Wno-unused-function \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-reed-interaction-test
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -Wno-unused-function \
 		-fno-builtin -fsanitize=address,undefined -ffunction-sections \
-		-fdata-sections -DTEST_REED_RENDER $(HOST_TERMINAL_RENDER_INCLUDES) \
+		-fdata-sections -DTEST_REED_RENDER $(HOST_MANGROVE_STRING_TEST_FLAGS) \
+		$(HOST_TERMINAL_RENDER_INCLUDES) \
 		tests/terminal/fullscreen_render_test.c libc/src/clipboard.c userspace/clipd/clipboard.c userspace/reed/buffer.c \
 		userspace/reed/config.c kernel/src/utf8.c libc/src/utf8.c \
-		libc/src/line_editor.c libc/src/string.c -Wl,--gc-sections \
+		libc/src/line_editor.c libc/src/string.c \
+		tests/terminal/fullscreen_render_host_stubs.c -Wl,--gc-sections \
 		-o $(HOST_TEST_DIR)/mangrove-reed-render-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-reed-render-test
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-reed-render-test
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
-		-Ilibc/include -Iinclude -Iuserspace/reed \
+		$(HOST_MANGROVE_STRING_TEST_FLAGS) $(HOST_LIBC_INCLUDE_FLAGS) -Iuserspace/reed \
 		tests/userspace/reed_config_test.c userspace/reed/config.c \
 		userspace/common/app_directory.c libc/src/string.c -Wl,--gc-sections \
 		-Wl,--wrap=realloc \
 		-o $(HOST_TEST_DIR)/mangrove-reed-config-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-reed-config-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
-		-fsanitize=address,undefined -Ilibc/include -Iinclude -Iuserspace/reed \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-reed-config-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+		-fsanitize=address,undefined $(HOST_MANGROVE_STRING_TEST_FLAGS) \
+		$(HOST_LIBC_INCLUDE_FLAGS) -Iuserspace/reed \
 		tests/userspace/reed_buffer_test.c userspace/reed/buffer.c libc/src/string.c \
 		libc/src/utf8.c \
 		-o $(HOST_TEST_DIR)/mangrove-reed-buffer-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-reed-buffer-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-reed-buffer-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-ffunction-sections -fdata-sections \
-		-Ilibc/include -Iinclude -Iuserspace/reed \
+		$(HOST_LIBC_INCLUDE_FLAGS) -Iuserspace/reed \
 		tests/userspace/reed_safe_save_test.c userspace/reed/buffer.c libc/src/string.c \
 		libc/src/utf8.c userspace/common/path.c \
+		tests/userspace/reed_safe_save_host_stubs.c \
 		$(HOST_REED_TEST_FLAGS) \
 		-o $(HOST_TEST_DIR)/mangrove-reed-safe-save-test
-	$(HOST_TEST_DIR)/mangrove-reed-safe-save-test
+	$(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-reed-safe-save-test
 	@echo Reed buffer and safe-save tests passed
 
 .PHONY: test-shoot test-shoot-config
 test-shoot: test-shoot-config
 
 test-shoot-config:
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+		-fsanitize=address,undefined -I. -Iuserspace/shoot -Iinclude \
+		-idirafter libc/include -Dmalloc=shoot_config_migration_malloc \
+		-c userspace/shoot/config.c \
+		-o $(HOST_TEST_DIR)/mangrove-shoot-config-migration-config.o
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -I. -Iuserspace/shoot -Iinclude \
 		-idirafter libc/include tests/userspace/shoot_config_migration_test.c \
-		userspace/shoot/config.c userspace/common/app_directory.c \
-		userspace/common/path.c libc/src/string.c \
-		-Wl,--wrap=malloc \
+		$(HOST_TEST_DIR)/mangrove-shoot-config-migration-config.o \
+		userspace/common/app_directory.c \
+		userspace/common/path.c $(HOST_SHOOT_CONFIG_STRING_LIB) \
 		-o $(HOST_TEST_DIR)/mangrove-shoot-config-migration-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-shoot-config-migration-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-shoot-config-migration-test
 
 test-shoot:
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -I. -Iuserspace/shoot -Iinclude \
 		-idirafter libc/include tests/userspace/shoot_exit_test.c \
 		userspace/shoot/commands/exit.c -o $(HOST_TEST_DIR)/mangrove-shoot-exit-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-shoot-exit-test
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-shoot-exit-test
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-I. -Iuserspace/shoot -Iinclude -idirafter libc/include \
 		-Dmalloc=shoot_glob_test_malloc -Dfree=shoot_glob_test_free \
 		-c userspace/shoot/glob.c -o $(HOST_TEST_DIR)/mangrove-shoot-glob-test.o
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-I. -Iinclude -Iuserspace/common -idirafter libc/include \
 		-Dmain=del_command_main -c userspace/del/main.c \
 		-o $(HOST_TEST_DIR)/mangrove-shoot-del-test.o
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-I. -Iuserspace/shoot -Iinclude -idirafter libc/include \
 		-Dmalloc=shoot_language_test_malloc \
 		-Drealloc=shoot_language_test_realloc \
 		-c userspace/shoot/language.c -o $(HOST_TEST_DIR)/mangrove-shoot-language-test.o
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-I. -Iuserspace/shoot -Iinclude -idirafter libc/include \
 		-Dmalloc=shoot_language_test_malloc \
 		-Drealloc=shoot_language_test_realloc \
 		-c userspace/shoot/script.c -o $(HOST_TEST_DIR)/mangrove-shoot-script-test.o
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-I. -Iuserspace/shoot -Iinclude -idirafter libc/include \
 		tests/userspace/shoot_language_test.c \
@@ -1296,7 +1475,7 @@ test-shoot:
 		libc/src/utf8.c \
 		$(HOST_TEST_DIR)/mangrove-shoot-glob-test.o $(HOST_TEST_DIR)/mangrove-shoot-del-test.o \
 		-Wl,--gc-sections -o $(HOST_TEST_DIR)/mangrove-shoot-language-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-shoot-language-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-shoot-language-test
 
 test-launch: test-vmm test-heap test-history
 
@@ -1313,11 +1492,11 @@ test-vmm: test-x86-cache test-framebuffer-mapping
 
 .PHONY: test-pmm
 test-pmm:
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin -pthread \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin $(HOST_THREAD_FLAGS) \
 		-fsanitize=address,undefined -Ikernel/include -Iinclude \
-		-idirafter libc/include tests/memory/pmm_test.c \
+		-Itests/shared -idirafter libc/include tests/memory/pmm_test.c \
 		-o $(HOST_TEST_DIR)/mangrove-pmm-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-pmm-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-pmm-test
 
 .PHONY: test-preemption-accounting
 test-preemption-accounting:
@@ -1330,31 +1509,31 @@ test-irq-lifecycle:
 .PHONY: test-idt
 test-idt:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-Ikernel/include -Iinclude -idirafter libc/include \
 		tests/kernel/idt_ist_test.c -Wl,--gc-sections \
 		-o $(BUILD_DIR)/tests/idt-ist-test
-	ASAN_OPTIONS=detect_leaks=0 $(BUILD_DIR)/tests/idt-ist-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/idt-ist-test
 
 .PHONY: test-kernel-stack test-http-wire
 test-kernel-stack: test-http-wire
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -DKERNEL_STACK_DIAGNOSTICS=1 \
 		-Ikernel/include -Iinclude \
 		-idirafter libc/include tests/kernel/kernel_stack_test.c \
 		-o $(BUILD_DIR)/tests/kernel-stack-test
-	ASAN_OPTIONS=detect_leaks=0 $(BUILD_DIR)/tests/kernel-stack-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/kernel-stack-test
 
 test-http-wire:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-Ikernel/include -Iinclude -idirafter libc/include \
 		tests/network/http_wire_init_test.c -Wl,--gc-sections \
 		-o $(BUILD_DIR)/tests/http-wire-init-test
-	ASAN_OPTIONS=detect_leaks=0 $(BUILD_DIR)/tests/http-wire-init-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/http-wire-init-test
 
 KERNEL_STACK_USAGE_BUILD ?= $(abspath $(BUILD_DIR))/stack-usage
 .PHONY: kernel-stack-usage
@@ -1371,13 +1550,13 @@ kernel-stack-usage:
 .PHONY: test-e1000
 test-e1000: $(BUILD_DIR)/tests/e1000-context-test \
 		$(BUILD_DIR)/tests/e1000-tx-concurrency-test
-	ASAN_OPTIONS=detect_leaks=0 $(BUILD_DIR)/tests/e1000-context-test
-	ASAN_OPTIONS=detect_leaks=0 $(BUILD_DIR)/tests/e1000-tx-concurrency-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/e1000-context-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/e1000-tx-concurrency-test
 
 $(BUILD_DIR)/tests/e1000-context-test: tests/network/e1000_context_test.c \
 						 kernel/src/net/e1000.c
 	@mkdir -p $(dir $@)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-DE1000_HOST_TEST \
 		-Ikernel/include -Ikernel/include/pci -Iinclude \
@@ -1387,7 +1566,7 @@ $(BUILD_DIR)/tests/e1000-context-test: tests/network/e1000_context_test.c \
 $(BUILD_DIR)/tests/e1000-tx-concurrency-test: \
 			tests/network/e1000_tx_concurrency_test.c kernel/src/net/e1000.c
 	@mkdir -p $(dir $@)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin -pthread \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin $(HOST_THREAD_FLAGS) \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-DE1000_HOST_TEST \
 		-Ikernel/include -Ikernel/include/pci -Iinclude \
@@ -1395,109 +1574,109 @@ $(BUILD_DIR)/tests/e1000-tx-concurrency-test: \
 
 .PHONY: test-tcp
 test-tcp:
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-Ikernel/include -Iinclude -idirafter libc/include \
 		tests/network/tcp_stream_test.c kernel/src/net/tcp.c \
 		kernel/src/net/tcp_wire.c -Wl,--gc-sections \
 		-o $(HOST_TEST_DIR)/mangrove-tcp-stream-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-tcp-stream-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-tcp-stream-test
 
 .PHONY: test-net
 test-net: test-fetch test-e1000 test-tcp
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-Iinclude -Iuserspace/common -idirafter libc/include tests/network/ping_destination_test.c \
 		userspace/ping/ping_args.c userspace/common/cli_options.c \
 		libc/src/net.c -Wl,--gc-sections \
 		-o $(HOST_TEST_DIR)/mangrove-ping-destination-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-ping-destination-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
-		-fsanitize=address,undefined -pthread -ffunction-sections -fdata-sections \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-ping-destination-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+		-fsanitize=address,undefined $(HOST_THREAD_FLAGS) -ffunction-sections -fdata-sections \
 		-Ikernel/include -Iinclude -idirafter libc/include \
 		tests/network/ipv4_arp_test.c -Wl,--gc-sections \
 		-o $(HOST_TEST_DIR)/mangrove-ipv4-arp-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-ipv4-arp-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
-		-fsanitize=address,undefined -pthread -Ikernel/include -Iinclude \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-ipv4-arp-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+		-fsanitize=address,undefined $(HOST_THREAD_FLAGS) -Ikernel/include -Iinclude \
 		-idirafter libc/include tests/network/udp_concurrency_test.c \
 		-o $(HOST_TEST_DIR)/mangrove-udp-concurrency-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-udp-concurrency-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
-		-fsanitize=address,undefined -pthread -Ikernel/include -Iinclude \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-udp-concurrency-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+		-fsanitize=address,undefined $(HOST_THREAD_FLAGS) -Ikernel/include -Iinclude \
 		-idirafter libc/include tests/network/icmp_state_test.c \
 		-o $(HOST_TEST_DIR)/mangrove-icmp-state-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-icmp-state-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
-		-fsanitize=address,undefined -pthread -ffunction-sections -fdata-sections \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-icmp-state-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+		-fsanitize=address,undefined $(HOST_THREAD_FLAGS) -ffunction-sections -fdata-sections \
 		-Ikernel/include -Iinclude -idirafter libc/include \
 		tests/network/net_user_table_test.c -Wl,--gc-sections \
 		-o $(HOST_TEST_DIR)/mangrove-net-user-table-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-net-user-table-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-net-user-table-test
 
 .PHONY: test-fetch
 test-fetch: test-fetch-http test-fetch-args test-fetch-transport test-fetch-sink
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -Iinclude -Iuserspace/fetch \
 		-idirafter libc/include tests/userspace/fetch_url_test.c \
 		userspace/fetch/fetch_url.c -o $(HOST_TEST_DIR)/mangrove-fetch-url-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-fetch-url-test
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-fetch-url-test
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -Iinclude -Iuserspace/fetch \
 		-idirafter libc/include tests/userspace/fetch_display_test.c \
 		userspace/fetch/fetch_display.c -o $(HOST_TEST_DIR)/mangrove-fetch-display-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-fetch-display-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-fetch-display-test
 
 .PHONY: test-fetch-sink
 test-fetch-sink:
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Wframe-larger-than=8192 \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -Wframe-larger-than=8192 \
 		-Iinclude -Iuserspace/fetch -idirafter libc/include \
 		-c userspace/fetch/fetch_sink_buffer.c \
 		-o $(HOST_TEST_DIR)/mangrove-fetch-sink-stack.o
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -Iinclude -Iuserspace/fetch \
 		-idirafter libc/include tests/userspace/fetch_sink_buffer_test.c \
 		userspace/fetch/fetch_sink_buffer.c -o $(HOST_TEST_DIR)/mangrove-fetch-sink-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-fetch-sink-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-fetch-sink-test
 
 .PHONY: test-fetch-args
 test-fetch-args:
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -Iinclude -Iuserspace/fetch \
 		-Iuserspace/common -idirafter libc/include \
 		tests/userspace/fetch_args_test.c userspace/fetch/fetch_args.c \
 		userspace/common/cli_options.c -o $(HOST_TEST_DIR)/mangrove-fetch-args-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-fetch-args-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-fetch-args-test
 
 .PHONY: test-fetch-http
 test-fetch-http:
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -Iinclude -Iuserspace/fetch \
 		-idirafter libc/include tests/userspace/fetch_http_test.c \
 		userspace/fetch/http_response.c -o $(HOST_TEST_DIR)/mangrove-fetch-http-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-fetch-http-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-fetch-http-test
 
 .PHONY: test-fetch-transport
 test-fetch-transport:
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -Iinclude -Iuserspace/fetch \
 		-idirafter libc/include tests/userspace/fetch_transport_test.c \
 		userspace/fetch/fetch_transport.c -o $(HOST_TEST_DIR)/mangrove-fetch-transport-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-fetch-transport-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-fetch-transport-test
 
 .PHONY: test-libc
 test-libc: test-unicode test-libc-link test-math test-user-tls test-atomics
 	python3 tests/userspace/libc_string_test.py "$(HOST_CC)"
-	python3 tests/userspace/runtime_foundations_test.py "$(HOST_CC)"
+	python3 tests/userspace/runtime_foundations_test.py "$(HOST_CC)" "$(ELF_CC_FOR_PYTHON)"
 	python3 tests/userspace/runtime_stdio_test.py "$(HOST_CC)"
 
 .PHONY: test-atomics
 test-atomics: test-atomic-orders $(USER_CRT) $(USER_LIBC) $(USER_LIBGCC)
 	@mkdir -p "$(BUILD_DIR)/tests"
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -O1 -g -fno-builtin \
-		-fsanitize=address,undefined -fno-sanitize-recover=all -pthread \
-		tests/userspace/stdatomic_test.c -o "$(BUILD_DIR)/tests/stdatomic-test"
-	ASAN_OPTIONS=detect_leaks=0 "$(BUILD_DIR)/tests/stdatomic-test"
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -O1 -g -fno-builtin \
+		-fsanitize=address,undefined -fno-sanitize-recover=all $(HOST_THREAD_FLAGS) \
+		-Itests/shared tests/userspace/stdatomic_test.c -o "$(BUILD_DIR)/tests/stdatomic-test"
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) "$(BUILD_DIR)/tests/stdatomic-test"
 	$(CC) $(USER_CFLAGS) -c tests/userspace/stdatomic_native_probe.c \
 		-o "$(BUILD_DIR)/tests/stdatomic-native-probe.o"
 	$(LD_KERNEL) -z max-page-size=0x1000 -T $(USER_LINKER_SCRIPT) \
@@ -1513,28 +1692,28 @@ test-atomics: test-atomic-orders $(USER_CRT) $(USER_LIBC) $(USER_LIBGCC)
 test-atomic-orders:
 	@mkdir -p "$(BUILD_DIR)/tests"
 	@for level in 0 1 2; do \
-		$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -Winit-self \
+		$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -Winit-self \
 			-Wuninitialized -O$$level -fsanitize=address,undefined \
 			tests/userspace/stdatomic_order_test.c \
 			-o "$(BUILD_DIR)/tests/atomic-order-$$level" && \
-		ASAN_OPTIONS=detect_leaks=0 "$(BUILD_DIR)/tests/atomic-order-$$level" || exit $$?; \
+		ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) "$(BUILD_DIR)/tests/atomic-order-$$level" || exit $$?; \
 	done
 
 .PHONY: test-user-sync
 test-user-sync:
 	@mkdir -p "$(BUILD_DIR)/tests/user-sync-host"
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -O1 -g -fno-builtin \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -O1 -g -fno-builtin \
 		-fsanitize=address,undefined -fno-sanitize-recover=all \
 		-Ilibc/include -Iinclude -c libc/src/sync.c -o \
 		"$(BUILD_DIR)/tests/user-sync-host/loam-sync.o"
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -O1 -g -fno-builtin \
-		-fsanitize=address,undefined -fno-sanitize-recover=all -pthread \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -O1 -g -fno-builtin \
+		-fsanitize=address,undefined -fno-sanitize-recover=all $(HOST_THREAD_FLAGS) \
 		-Itests/kernel/user_sync_stubs -Iinclude \
 		-idirafter libc/include tests/kernel/user_sync_test.c \
 		kernel/src/user_sync.c \
 		"$(BUILD_DIR)/tests/user-sync-host/loam-sync.o" -o \
 		"$(BUILD_DIR)/tests/user-sync-host/user-sync-test"
-	ASAN_OPTIONS=detect_leaks=0 "$(BUILD_DIR)/tests/user-sync-host/user-sync-test"
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) "$(BUILD_DIR)/tests/user-sync-host/user-sync-test"
 
 RUNTIME_API_LINK_OBJ := $(BUILD_DIR)/tests/runtime-api-link-probe.o
 RUNTIME_API_LINK_ELF := $(BUILD_DIR)/tests/runtime-api-link-probe.elf
@@ -1552,17 +1731,36 @@ $(RUNTIME_API_LINK_ELF): $(RUNTIME_API_LINK_OBJ) $(USER_CRT) $(USER_LIBM) $(USER
 		$(USER_CRT) $(RUNTIME_API_LINK_OBJ) $(USER_LIBM) $(USER_LIBC) $(USER_LIBGCC)
 
 .PHONY: test-math
+ifneq ($(findstring _NT,$(UNAME)),)
+test-math: $(USER_LIBM) $(HOST_LIBM_TEST_PREREQ)
+	python3 tests/userspace/libm_accuracy_test.py "$(HOST_CC)" "$(HOST_LIBM_PORTABLE)"
+	python3 tests/userspace/libm_complex_accuracy_test.py "$(HOST_CC)" "$(HOST_LIBM_PORTABLE)"
+	python3 tests/userspace/libm_accuracy_test.py "$(HOST_CC)" "$(HOST_LIBM_TEST)" --sanitized
+	python3 tests/userspace/libm_complex_accuracy_test.py "$(HOST_CC)" "$(HOST_LIBM_TEST)" --sanitized
+
+$(HOST_LIBM_PORTABLE_DIR)/%.o: libc/src/math/%.c libc/src/math/math_private.h \
+                               libc/include/math.h libc/include/fenv.h \
+                               libc/include/complex.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC_COMMAND) $(HOST_LIBM_PORTABLE_CFLAGS) -c $< -o $@
+
+$(HOST_LIBM_PORTABLE): $(HOST_LIBM_PORTABLE_OBJS)
+	@mkdir -p $(dir $@)
+	rm -f $@
+	$(HOST_AR) rcs $@ $^
+else
 test-math: $(USER_LIBM) $(HOST_LIBM_TEST_PREREQ)
 	python3 tests/userspace/libm_accuracy_test.py "$(HOST_CC)" "$(USER_LIBM)"
 	python3 tests/userspace/libm_accuracy_test.py "$(HOST_CC)" "$(HOST_LIBM_TEST)" --sanitized
 	python3 tests/userspace/libm_complex_accuracy_test.py "$(HOST_CC)" "$(USER_LIBM)"
 	python3 tests/userspace/libm_complex_accuracy_test.py "$(HOST_CC)" "$(HOST_LIBM_TEST)" --sanitized
+endif
 
 $(HOST_LIBM_TEST_DIR)/%.o: libc/src/math/%.c libc/src/math/math_private.h \
                            libc/include/math.h libc/include/fenv.h \
                            libc/include/complex.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_LIBM_CFLAGS) -c $< -o $@
+	$(HOST_CC_COMMAND) $(HOST_LIBM_CFLAGS) -c $< -o $@
 
 $(HOST_LIBM_TEST): $(HOST_LIBM_OBJS)
 	@mkdir -p $(dir $@)
@@ -1742,9 +1940,9 @@ test-fsstress:
 .PHONY: fsstress-host
 fsstress-host: $(BUILD_DIR)/fsstress/fsstress-host
 
-$(BUILD_DIR)/fsstress/fsstress-host: $(addprefix userspace/fsstress/,model.c engine.c main.c posix.c fsstress.h)
+$(BUILD_DIR)/fsstress/fsstress-host: $(addprefix userspace/fsstress/,model.c engine.c main.c fsstress.h) $(FSSTRESS_HOST_ADAPTER)
 	@mkdir -p $(dir $@)
-	$(HOST_CC) -std=c17 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation $(filter %.c,$^) -o $@
+	$(HOST_CC_COMMAND) -std=c17 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation $(if $(findstring _NT,$(UNAME)),-DFSSTRESS_WINDOWS_HOST=1) $(filter %.c,$^) -o $@
 
 test-history:
 	python3 tests/filesystems/mgfs/mgfs_write_test.py "$(HOST_CC)"
@@ -1762,157 +1960,158 @@ test-history:
 .PHONY: test-app-directory
 test-app-directory:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=c17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c17 -Wall -Wextra -Werror -fno-builtin \
 		-Ilibc/include -Iinclude tests/userspace/app_directory_test.c \
 		userspace/common/app_directory.c -o $(BUILD_DIR)/tests/app-directory-test
-	$(BUILD_DIR)/tests/app-directory-test
+	$(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/app-directory-test
 
 .PHONY: test-plant
 test-plant:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=c17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c17 -Wall -Wextra -Werror -fno-builtin \
 		-Ilibc/include -Iinclude tests/userspace/plant_test.c \
 		userspace/common/cli_options.c \
 		-o $(BUILD_DIR)/tests/plant-test
-	$(BUILD_DIR)/tests/plant-test
+	$(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/plant-test
 
 .PHONY: test-mkdir
 test-mkdir:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=c17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c17 -Wall -Wextra -Werror -fno-builtin \
 		-Ilibc/include -Iinclude tests/userspace/mkdir_test.c \
 		userspace/common/cli_options.c \
 		-o $(BUILD_DIR)/tests/mkdir-test
-	$(BUILD_DIR)/tests/mkdir-test
+	$(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/mkdir-test
 
 .PHONY: test-del
 test-del:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=c17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c17 -Wall -Wextra -Werror -fno-builtin \
 		-Ilibc/include -Iinclude tests/userspace/del_test.c \
 		userspace/common/cli_options.c \
 		-o $(BUILD_DIR)/tests/del-test
-	$(BUILD_DIR)/tests/del-test
+	$(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/del-test
 
 .PHONY: test-copy
 test-copy:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=c17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c17 -Wall -Wextra -Werror -fno-builtin \
 		-Ilibc/include -Iinclude tests/userspace/copy_test.c \
 		userspace/common/cli_options.c \
 		-o $(BUILD_DIR)/tests/copy-test
-	$(BUILD_DIR)/tests/copy-test
+	$(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/copy-test
 
 .PHONY: test-move
 test-move:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=c17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c17 -Wall -Wextra -Werror -fno-builtin \
 		-Ilibc/include -Iinclude tests/userspace/move_test.c \
 		userspace/common/cli_options.c \
 		-o $(BUILD_DIR)/tests/move-test
-	$(BUILD_DIR)/tests/move-test
+	$(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/move-test
 
 .PHONY: test-list
 test-list: test-cli-options
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -Wno-unused-function \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -Wno-unused-function \
 		-fno-builtin -fsanitize=address,undefined -ffunction-sections \
 		-fdata-sections \
-		-Ilibc/include -Iinclude -Iuserspace/common \
+		$(HOST_LIBC_INCLUDE_FLAGS) -Iuserspace/common \
 		tests/userspace/list_render_test.c libc/src/utf8.c \
 		userspace/common/cli_options.c userspace/common/path.c \
 		-Wl,--gc-sections \
 		-o $(BUILD_DIR)/tests/list-render-test
-	ASAN_OPTIONS=detect_leaks=0 $(BUILD_DIR)/tests/list-render-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/list-render-test
 
 .PHONY: test-cli-options
 test-cli-options:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fno-builtin \
-		-fsanitize=address,undefined -Ilibc/include -Iinclude -Iuserspace/common \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -fno-builtin \
+		-fsanitize=address,undefined $(HOST_LIBC_INCLUDE_FLAGS) -Iuserspace/common \
 		tests/userspace/cli_options_test.c userspace/common/cli_options.c \
 		-o $(BUILD_DIR)/tests/cli-options-test
-	ASAN_OPTIONS=detect_leaks=0 $(BUILD_DIR)/tests/cli-options-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/cli-options-test
 
 .PHONY: test-shoot-help
 test-shoot-help:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=c17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c17 -Wall -Wextra -Werror -fno-builtin \
 		-Ilibc/include -Iinclude -Iuserspace/shoot \
 		tests/userspace/shoot_help_test.c -o $(BUILD_DIR)/tests/shoot-help-test
-	$(BUILD_DIR)/tests/shoot-help-test
+	$(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/shoot-help-test
 
 .PHONY: test-pager
 test-pager:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -Wno-unused-function \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -Wno-unused-function \
 		-Wno-unused-variable -fno-builtin -fsanitize=address,undefined \
 		-ffunction-sections -fdata-sections -Ilibc/include -Iinclude \
 		tests/userspace/text_pager_test.c libc/src/utf8.c \
 		-Wl,--gc-sections -o $(BUILD_DIR)/tests/text-pager-test
-	ASAN_OPTIONS=detect_leaks=0 $(BUILD_DIR)/tests/text-pager-test
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -Wno-unused-function \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/text-pager-test
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -Wno-unused-function \
 		-fno-builtin -fsanitize=address,undefined -ffunction-sections \
 		-fdata-sections $(HOST_TERMINAL_RENDER_INCLUDES) \
 		tests/terminal/fullscreen_render_test.c kernel/src/utf8.c libc/src/utf8.c \
 		libc/src/line_editor.c libc/src/string.c -Wl,--gc-sections \
 		-o $(BUILD_DIR)/tests/pager-render-test
-	ASAN_OPTIONS=detect_leaks=0 $(BUILD_DIR)/tests/pager-render-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/pager-render-test
 
 .PHONY: test-about
 test-about:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-Ilibc/include -Iinclude -Iuserspace/common \
 		tests/userspace/about_test.c -Wl,--gc-sections \
 		-o $(BUILD_DIR)/tests/about-test
-	ASAN_OPTIONS=detect_leaks=0 $(BUILD_DIR)/tests/about-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/about-test
 
 .PHONY: test-view
 test-view:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-Ilibc/include -Iinclude tests/userspace/view_command_test.c \
 		-Wl,--gc-sections -o $(BUILD_DIR)/tests/view-command-test
-	ASAN_OPTIONS=detect_leaks=0 $(BUILD_DIR)/tests/view-command-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/view-command-test
 
 .PHONY: test-table-literal-output
 test-table-literal-output:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
 		-Wno-unused-function -fsanitize=address,undefined \
 		-Iinclude -idirafter libc/include \
 		tests/userspace/table_literal_output_test.c libc/src/utf8.c \
 		-o $(BUILD_DIR)/tests/table-literal-output-test
-	ASAN_OPTIONS=detect_leaks=0 $(BUILD_DIR)/tests/table-literal-output-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/table-literal-output-test
 
 .PHONY: test-info
 test-info:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-Ilibc/include -Iinclude tests/userspace/info_command_test.c \
 		userspace/common/path.c \
 		-Wl,--gc-sections -o $(BUILD_DIR)/tests/info-command-test
-	ASAN_OPTIONS=detect_leaks=0 $(BUILD_DIR)/tests/info-command-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/info-command-test
 
 .PHONY: test-help
 test-help:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-Iinclude -idirafter libc/include tests/userspace/help_record_test.c \
 		libc/src/utf8.c -Wl,--gc-sections \
 		-o $(BUILD_DIR)/tests/help-record-test
-	ASAN_OPTIONS=detect_leaks=0 $(BUILD_DIR)/tests/help-record-test share/help
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/help-record-test share/help
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-I. -Iinclude -idirafter libc/include \
-		tests/userspace/help_literal_output_test.c -Wl,--gc-sections \
+		tests/userspace/help_literal_output_test.c libc/src/utf8.c \
+		-Wl,--gc-sections \
 		-o $(BUILD_DIR)/tests/help-literal-output-test
-	ASAN_OPTIONS=detect_leaks=0 $(BUILD_DIR)/tests/help-literal-output-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(BUILD_DIR)/tests/help-literal-output-test
 	python3 tests/userspace/help_records_test.py
 	python3 tests/userspace/info_manuals_test.py
 
@@ -1925,7 +2124,16 @@ test-artifact-lifecycle:
 	python3 tests/guest/artifact_lifecycle_test.py
 	python3 tests/kernel/host_fixture_test.py
 
-test-dev-tools: test-qmp-client test-artifact-lifecycle
+.PHONY: test-windows-process
+ifneq ($(findstring _NT,$(UNAME)),)
+test-windows-process:
+	python3 tests/toolchain/windows_process_test.py
+else
+test-windows-process:
+	@:
+endif
+
+test-dev-tools: test-qmp-client test-artifact-lifecycle test-windows-process
 	python3 tests/guest/guest_reed_watchdog_test.py
 	python3 tests/guest/qemu_accel_test.py
 	python3 tests/guest/reed_input_diagnostic_test.py
@@ -1968,12 +2176,12 @@ test-ipc-waiters:
 .PHONY: test-ipc-capacity
 test-ipc-capacity:
 	mkdir -p "$(BUILD_DIR)/tests"
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -Wno-unused-function \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -Wno-unused-function \
 		-Wno-unused-variable -fno-builtin -fsanitize=address,undefined \
-		-ffunction-sections -fdata-sections -Ikernel/include -Iinclude \
-		-Ilibc/include tests/kernel/ipc_capacity_test.c -Wl,--gc-sections \
+		-ffunction-sections -fdata-sections -Ikernel/include \
+		$(HOST_LIBC_INCLUDE_FLAGS) tests/kernel/ipc_capacity_test.c -Wl,--gc-sections \
 		-o "$(BUILD_DIR)/tests/ipc_capacity_test"
-	ASAN_OPTIONS=detect_leaks=0 "$(BUILD_DIR)/tests/ipc_capacity_test"
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) "$(BUILD_DIR)/tests/ipc_capacity_test"
 
 test-sync: test-spinlock-context test-ipc-capacity test-ipc-waiters test-preemption-accounting \
 		test-irq-lifecycle test-atomics test-user-sync test-storage-authorization \
@@ -2002,35 +2210,36 @@ test-sync: test-spinlock-context test-ipc-capacity test-ipc-waiters test-preempt
 	python3 tests/kernel/termination_lifecycle_test.py "$(HOST_CC)"
 	python3 tests/kernel/process_reap_test.py "$(HOST_CC)"
 	python3 tests/kernel/shutdown_lifecycle_test.py "$(HOST_CC)"
-	python3 tests/filesystems/vfs/vfs_admission_lifetime_test.py
+	python3 tests/filesystems/vfs/vfs_admission_lifetime_test.py "$(HOST_CC)"
 	python3 tests/filesystems/vfs/vfs_file_facts_test.py "$(HOST_CC)"
 	python3 tests/filesystems/vfs/vfs_recovery_pin_test.py "$(HOST_CC)"
 	python3 tests/kernel/scheduler_handoff_test.py
-	python3 tests/kernel/scheduler_current_test.py
+	python3 tests/kernel/scheduler_current_test.py "$(HOST_CC)" \
+		--elf-cc "$(ELF_CC_FOR_PYTHON)" --elf-objdump "$(ELF_OBJDUMP_FOR_PYTHON)"
 	python3 tests/kernel/mutex_test.py
 	python3 tests/storage/block_gate_test.py
 
 .PHONY: test-xhci-pci
 test-xhci-pci:
 	@mkdir -p $(HOST_TEST_DIR)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror \
 		-Ikernel/include/usb -Ikernel/include/pci -Iinclude \
 		tests/storage/xhci_pci_routing_test.c kernel/src/usb/xhci_pci.c \
 		-o $(HOST_TEST_DIR)/mangrove-xhci-pci-routing-test
-	$(HOST_TEST_DIR)/mangrove-xhci-pci-routing-test
+	$(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-xhci-pci-routing-test
 	python3 tests/storage/xhci_legacy_handoff_test.py "$(HOST_CC)"
 
 .PHONY: test-pci-config
 test-pci-config:
 	@mkdir -p $(HOST_TEST_DIR)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -pthread -fno-builtin \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror $(HOST_THREAD_FLAGS) -fno-builtin \
 		-fsanitize=address,undefined -ffunction-sections -fdata-sections \
 		-DMANGROVE_HOST_TEST -Ikernel/include/pci -Ikernel/include -Iinclude \
 		-idirafter libc/include tests/kernel/pci_config_serialization_test.c \
 		kernel/src/pci/pci.c -Wl,--gc-sections \
 		-o $(HOST_TEST_DIR)/mangrove-pci-config-serialization-test
 	ASAN_OPTIONS=detect_leaks=0 \
-		$(HOST_TEST_DIR)/mangrove-pci-config-serialization-test
+		$(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-pci-config-serialization-test
 
 .PHONY: test-xhci-boot
 test-xhci-boot:
@@ -2052,9 +2261,9 @@ test-usb-image-capacity:
 	python3 tests/storage/usb_image_capacity_test.py
 
 .PHONY: test-usb-flash
-test-usb-flash: $(MKMGFS) $(BUILD_DIR)/mgfsck
-	python3 tests/storage/flash_usb_test.py --mkmgfs "$(MKMGFS)" --mgfsck "$(BUILD_DIR)/mgfsck"
-	python3 tests/storage/flash_usb_tty_test.py --mkmgfs "$(MKMGFS)" --mgfsck "$(BUILD_DIR)/mgfsck"
+test-usb-flash: $(MKMGFS) $(MGFSCK)
+	python3 tests/storage/flash_usb_test.py --mkmgfs "$(MKMGFS)" --mgfsck "$(MGFSCK)"
+	python3 tests/storage/flash_usb_tty_test.py --mkmgfs "$(MKMGFS)" --mgfsck "$(MGFSCK)"
 
 .PHONY: test-physical-qualification test-boot-log-capture \
 	test-guest-boot-diagnostics
@@ -2067,11 +2276,12 @@ test-gpt-image:
 	python3 tests/storage/storage_coherency_test.py "$(HOST_CC)" --gpt-image="$(GPT_TEST_IMAGE)"
 
 test-storage: test-storage-authorization test-xhci-pci test-pci-config test-xhci-boot test-usb-image-capacity test-usb-flash
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Werror=address-of-packed-member \
+	python3 tests/toolchain/gpt_image_test.py
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -Werror=address-of-packed-member \
 		-Ikernel/include -Ikernel/include/usb -Iinclude \
 		tests/storage/xhci_regs_layout_test.c \
 		-o $(HOST_TEST_DIR)/mangrove-xhci-regs-layout-test
-	$(HOST_TEST_DIR)/mangrove-xhci-regs-layout-test
+	$(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-xhci-regs-layout-test
 	python3 tests/storage/xhci_mmio_map_test.py "$(HOST_CC)"
 	python3 tests/storage/xhci_pci_admission_test.py "$(HOST_CC)"
 	python3 tests/storage/ahci_signature_test.py "$(HOST_CC)"
@@ -2094,9 +2304,9 @@ test-storage: test-storage-authorization test-xhci-pci test-pci-config test-xhci
 	python3 tests/filesystems/fat32/fat32_label_test.py "$(HOST_CC)"
 	python3 tests/filesystems/exfat/exfat_metadata_test.py "$(HOST_CC)"
 	python3 tests/filesystems/vfs/vfs_node_registration_test.py "$(HOST_CC)"
-	python3 tests/storage/usb_teardown_test.py
+	python3 tests/storage/usb_teardown_test.py "$(HOST_CC)"
 	python3 tests/storage/storage_lifecycle_race_test.py
-	python3 tests/storage/storage_lifecycle_test.py
+	python3 tests/storage/storage_lifecycle_test.py "$(HOST_CC)"
 	python3 tests/storage/xhci_lifecycle_test.py "$(HOST_CC)"
 	python3 tests/storage/xhci_admission_test.py "$(HOST_CC)"
 	python3 tests/storage/usb_bot_test.py "$(HOST_CC)"
@@ -2104,12 +2314,12 @@ test-storage: test-storage-authorization test-xhci-pci test-pci-config test-xhci
 	python3 tests/storage/storage_read_test.py "$(HOST_CC)"
 	python3 tests/storage/usb_storage_test.py "$(HOST_CC)"
 
-test-mgfs-version: $(MKMGFS) $(BUILD_DIR)/mgfsck
-	python3 tests/filesystems/mgfs/mgfs_version_test.py $(MKMGFS) $(BUILD_DIR)/mgfsck "$(HOST_CC)"
+test-mgfs-version: $(MKMGFS) $(MGFSCK)
+	python3 tests/filesystems/mgfs/mgfs_version_test.py $(MKMGFS) $(MGFSCK) "$(HOST_CC)"
 	python3 tests/filesystems/mgfs/mgfs_checker_records_test.py "$(HOST_CC)"
 
-test-mgfs-reconcile: $(MKMGFS) $(BUILD_DIR)/mgfsck
-	python3 tests/filesystems/mgfs/mgfs_update_record_reconcile_test.py $(MKMGFS) $(BUILD_DIR)/mgfsck
+test-mgfs-reconcile: $(MKMGFS) $(MGFSCK)
+	python3 tests/filesystems/mgfs/mgfs_update_record_reconcile_test.py $(MKMGFS) $(MGFSCK)
 
 check-image-deps:
 	@missing=""; \
@@ -2234,12 +2444,20 @@ fresh-run: check-qemu-deps qemu-warning fresh-dev-image
 	"$(QEMU)" $(QEMU_RUN_ARGS)
 
 clean:
+ifneq ($(findstring _NT,$(UNAME)),)
+	@for keep in windows.local.psd1 toolchains windows-exfat firmware; do \
+		if [ -e "$(BUILD_DIR)/$$keep" ]; then \
+			echo "Refusing to clean $(BUILD_DIR): it contains local Windows setup ($$keep). Use a separate BUILD_DIR for build outputs." >&2; \
+			exit 1; \
+		fi; \
+	done
+endif
 	@mkdir -p $(STATE_DIR)
 	@if [ ! -f "$(DEV_IMAGE)" ] && [ ! -f "$(DEV_ROOT_IMAGE)" ] && [ -f "$(LEGACY_DEV_IMAGE)" ]; then \
 		echo "[CLEAN] Preserving legacy MGFS state as $(DEV_ROOT_IMAGE)"; \
 		cp "$(LEGACY_DEV_IMAGE)" "$(DEV_ROOT_IMAGE)"; \
 	fi
-	rm -rf $(BUILD_DIR)
+	rm -rf -- "$(BUILD_DIR)"
 	@echo "[CLEAN] Removed $(BUILD_DIR); preserved $(STATE_DIR)/"
 
 # OVMF Variable
@@ -2250,7 +2468,7 @@ $(OVMF_VARS):
 # Bootloader Link
 $(EFI): $(BOOT_OBJS)
 	@mkdir -p $(dir $@)
-	$(BOOT_LD) $(BOOT_LDFLAGS) -o $@ $^
+	"$(BOOT_LD)" $(BOOT_LDFLAGS) -o $@ $^
 
 # Kernel Link
 $(PITH): $(ALL_KERNEL_OBJS) kernel/linker.ld
@@ -2259,7 +2477,7 @@ $(PITH): $(ALL_KERNEL_OBJS) kernel/linker.ld
 
 $(MKMGFS): tools/mkmgfs.c libc/src/utf8.c include/mg/utf8.h include/types.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -Iinclude \
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -O2 -Iinclude \
 		tools/mkmgfs.c libc/src/utf8.c -o $@
 
 SHOOT_C_SRCS := userspace/shoot/main.c \
@@ -3243,18 +3461,19 @@ $(SHOOT): $(SHOOT_OBJS) $(HELP_OBJ) $(COMMAND_PATH_OBJ) \
 		$(USER_CRT) $(SHOOT_OBJS) $(HELP_OBJ) $(COMMAND_PATH_OBJ) \
 		$(BUILD_DIR)/userspace/app_directory.o $(USER_LIBC)
 
-$(BUILD_DIR)/mgfsck: tools/mgfsck.c
+
+$(MGFSCK): tools/mgfsck.c
 	@mkdir -p $(dir $@)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Wno-parentheses -Wno-unused-parameter -O2 $< -o $@
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -Wno-parentheses -Wno-unused-parameter -O2 $< -o $@
 
 # Bootloader Compilation
 $(BUILD_DIR)/boot/%.o: boot/src/%.c
 	@mkdir -p $(dir $@)
-	$(BOOT_CC) $(BOOT_CFLAGS) -c $< -o $@
+	"$(BOOT_CC)" $(BOOT_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/boot/%.o: boot/src/%.s
 	@mkdir -p $(dir $@)
-	$(BOOT_AS) $(BOOT_ASFLAGS) -c $< -o $@
+	"$(BOOT_AS)" $(BOOT_ASFLAGS) -c $< -o $@
 
 # Kernel Compilation
 $(BUILD_DIR)/kernel/time_convert.o: libc/src/time_convert.c libc/include/mg/time.h
@@ -3445,13 +3664,14 @@ $(USER_LIBC_DIR)/clipboard.o: libc/src/clipboard.c libc/include/mg/clipboard.h
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 .PHONY: test-clipboard
-test-clipboard: $(MKMGFS) $(BUILD_DIR)/mgfsck
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin -fsanitize=address,undefined \
+test-clipboard: $(MKMGFS) $(MGFSCK)
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin -fsanitize=address,undefined \
 		-ffunction-sections -fdata-sections -Iinclude -idirafter libc/include tests/userspace/clipboard_test.c \
 		userspace/clipd/clipboard.c libc/src/clipboard.c libc/src/utf8.c \
+		libc/src/string.c \
 		$(HOST_REED_TEST_FLAGS) -o $(HOST_TEST_DIR)/mangrove-clipboard-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-clipboard-test
-	python3 tests/userspace/clipboard_image_test.py $(MKMGFS) $(BUILD_DIR)/mgfsck
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-clipboard-test
+	python3 tests/userspace/clipboard_image_test.py $(MKMGFS) $(MGFSCK)
 
 .PHONY: cliptest
 cliptest: $(BUILD_DIR)/cliptest/cliptest.elf
@@ -3464,10 +3684,10 @@ $(BUILD_DIR)/cliptest/cliptest.elf: $(BUILD_DIR)/cliptest/main.o $(USER_CRT) $(U
 .PHONY: test-reed-range-edit
 test-reed: test-reed-range-edit
 test-reed-range-edit:
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin -fsanitize=address,undefined \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin -fsanitize=address,undefined \
 		-Iinclude -idirafter libc/include tests/userspace/reed_range_edit_test.c \
 		libc/src/utf8.c -o $(HOST_TEST_DIR)/mangrove-reed-range-edit-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-reed-range-edit-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-reed-range-edit-test
 
 GUEST_CLIPBOARD_BUILD ?= $(abspath $(BUILD_DIR))/guest-builds/clipboard
 GUEST_CLIPBOARD_OUTPUT ?=
@@ -3492,10 +3712,10 @@ test-reed: test-reed-large
 .PHONY: test-process-arguments argvtest test-guest-arguments randomtest test-guest-random
 test-process-arguments:
 	python3 tests/kernel/process_arguments_test.py "$(HOST_CC)"
-	$(HOST_CC) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
+	$(HOST_CC_COMMAND) -std=gnu17 -Wall -Wextra -Werror -fno-builtin \
 		-fsanitize=address,undefined -I. -Iinclude -idirafter libc/include \
 		tests/userspace/time_arguments_test.c -o $(HOST_TEST_DIR)/mangrove-time-arguments-test
-	ASAN_OPTIONS=detect_leaks=0 $(HOST_TEST_DIR)/mangrove-time-arguments-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-time-arguments-test
 
 .PHONY: test-process-handles
 test-process-handles:
@@ -3674,7 +3894,8 @@ test-sync: test-user-tls
 
 .PHONY: test-user-context
 test-user-context:
-	python3 tests/kernel/user_context_test.py "$(HOST_CC)"
+	python3 tests/kernel/user_context_test.py "$(HOST_CC)" \
+		"$(ELF_CC_FOR_PYTHON)" "$(ELF_OBJDUMP_FOR_PYTHON)"
 	python3 tests/kernel/user_regions_test.py "$(HOST_CC)"
 
 .PHONY: test-user-tls
