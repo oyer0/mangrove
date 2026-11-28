@@ -20,10 +20,11 @@ class QemuAcceleratorTests(unittest.TestCase):
         self.assertEqual(qemu_accel.default_accel("linux"), "kvm")
         self.assertEqual(qemu_accel.default_accel("linux2"), "kvm")
 
-    def test_other_hosts_keep_tcg_default(self):
-        for host in ("darwin", "freebsd14", "win32"):
-            with self.subTest(host=host):
-                self.assertEqual(qemu_accel.default_accel(host), "tcg")
+    def test_hardware_acceleration_defaults_follow_host_and_guest_architecture(self):
+        self.assertEqual(qemu_accel.default_accel("win32", "AMD64"), "whpx")
+        self.assertEqual(qemu_accel.default_accel("darwin", "x86_64"), "hvf")
+        self.assertEqual(qemu_accel.default_accel("darwin", "arm64"), "tcg")
+        self.assertEqual(qemu_accel.default_accel("freebsd14", "x86_64"), "tcg")
 
     def test_tcg_does_not_require_kvm_device(self):
         def unexpected_open(*_):
@@ -31,6 +32,44 @@ class QemuAcceleratorTests(unittest.TestCase):
 
         self.assertIsNone(qemu_accel.accel_error(
             "tcg", "linux", open_device=unexpected_open))
+
+    def test_whpx_requires_windows_and_qemu_support(self):
+        def supported(*_args, **_kwargs):
+            return SimpleNamespace(returncode=0, stdout="tcg\nwhpx\n", stderr="")
+
+        self.assertIsNone(qemu_accel.accel_error("whpx", "win32", qemu_runner=supported))
+        self.assertIn("only on Windows", qemu_accel.accel_error(
+            "whpx", "linux", qemu_runner=supported))
+
+    def test_missing_whpx_fails_without_fallback(self):
+        result = lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0, stdout="tcg\n", stderr="")
+        error = qemu_accel.accel_error("whpx", "win32", qemu_runner=result)
+        self.assertIn("does not advertise WHPX", error)
+        self.assertIn("No TCG fallback was attempted", error)
+
+    def test_whpx_initialization_failure_is_not_hidden(self):
+        supported = lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0, stdout="tcg\nwhpx\n", stderr="")
+        error = qemu_accel.accel_error(
+            "whpx", "win32", qemu_runner=supported,
+            probe=lambda *_args, **_kwargs: "WHPX feature disabled")
+        self.assertIn("could not initialize it", error)
+        self.assertIn("No TCG fallback was attempted", error)
+
+    def test_hvf_requires_intel_mac_and_qemu_support(self):
+        supported = lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0, stdout="tcg\nhvf\n", stderr="")
+        self.assertIsNone(qemu_accel.accel_error(
+            "hvf", "darwin", machine="x86_64", qemu_runner=supported))
+        self.assertIn("only on macOS", qemu_accel.accel_error(
+            "hvf", "win32", machine="x86_64", qemu_runner=supported))
+        self.assertIn("host architecture", qemu_accel.accel_error(
+            "hvf", "darwin", machine="arm64", qemu_runner=supported))
+        absent = lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0, stdout="tcg\n", stderr="")
+        self.assertIn("does not advertise HVF", qemu_accel.accel_error(
+            "hvf", "darwin", machine="x86_64", qemu_runner=absent))
 
     def test_explicit_kvm_requires_linux(self):
         error = qemu_accel.accel_error("kvm", "darwin")
@@ -63,7 +102,7 @@ class QemuAcceleratorTests(unittest.TestCase):
             "kvm", "linux", open_device=missing,
             qemu_runner=self.qemu_with_kvm)
         self.assertIn("No TCG fallback was attempted", error)
-        self.assertIn("approved elevated execution path", error)
+        self.assertIn("KVM device permissions", error)
         self.assertIn("--accel tcg", error)
 
     def test_denied_kvm_access_is_actionable(self):

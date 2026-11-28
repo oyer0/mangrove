@@ -130,7 +130,9 @@ static bool deviced_running(void)
     return false;
 }
 
-int fstest_file_phase(const char *phase, const char *run, const char *target)
+static int fstest_file_phase_expected(const char *phase, const char *run,
+                                     const char *target,
+                                     mg_result_t trailing_remove_expected)
 {
     operation = 0;
     const bool create = !strcmp(phase, "create");
@@ -196,7 +198,7 @@ int fstest_file_phase(const char *phase, const char *run, const char *target)
                path_info(trailing_path, &info)) ||
         !check("file-trailing-open", MG_ERR_NOT_DIRECTORY,
                file_open(trailing_path, MG_OPEN_READ)) ||
-        !check("file-trailing-remove", MG_ERR_NOT_DIRECTORY,
+        !check("file-trailing-remove", trailing_remove_expected,
                path_remove(trailing_path))) goto done;
     result = file_open(path, create ? MG_OPEN_RDWR : MG_OPEN_READ);
     if (!check("open", 1, result > 0 ? 1 : result)) goto done;
@@ -254,6 +256,19 @@ done:
     if (directory) (void)handle_close(directory);
     free(slash_boundary);
     return status;
+}
+
+int fstest_file_phase(const char *phase, const char *run, const char *target)
+{
+    return fstest_file_phase_expected(phase, run, target,
+                                      MG_ERR_NOT_DIRECTORY);
+}
+
+int fstest_file_phase_denied(const char *run, const char *target,
+                             mg_result_t trailing_remove_expected)
+{
+    return fstest_file_phase_expected("verify", run, target,
+                                      trailing_remove_expected);
 }
 
 int fstest_volume_phase(int argc, char **argv);

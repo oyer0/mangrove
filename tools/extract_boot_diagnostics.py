@@ -3,7 +3,6 @@
 """Read and validate opt-in Pith boot diagnostics from a Mangrove disk image."""
 
 import argparse
-import fcntl
 import hashlib
 import json
 import os
@@ -14,11 +13,16 @@ import struct
 import subprocess
 import sys
 import zlib
+try:
+    import fcntl
+except ImportError:  # Windows supports regular virtual images, not block devices.
+    fcntl = None
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import flash_usb  # noqa: E402
 import update_mgfs  # noqa: E402
+from copy_partition import pread
 
 SECTOR = flash_usb.SECTOR
 MGFS_BLOCK = 4096
@@ -62,6 +66,8 @@ def source_size(fd, info):
         return info.st_size
     require(stat.S_ISBLK(info.st_mode),
             "source must be a regular image or a block device")
+    require(fcntl is not None,
+            "block-device diagnostic extraction requires Linux")
     return struct.unpack("<Q", fcntl.ioctl(fd, BLKGETSIZE64, b"\0" * 8))[0]
 
 
@@ -76,7 +82,7 @@ def select_root_partition(gpt):
 def read_exact(fd, offset, length):
     chunks = bytearray()
     while len(chunks) < length:
-        part = os.pread(fd, length - len(chunks), offset + len(chunks))
+        part = pread(fd, length - len(chunks), offset + len(chunks))
         require(part, f"short read at byte {offset + len(chunks)}")
         chunks.extend(part)
     return bytes(chunks)

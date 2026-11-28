@@ -137,8 +137,7 @@ def main():
     parser.add_argument("--build-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path,
                         help="new, retained evidence directory (default: temporary)")
-    parser.add_argument("--accel", choices=("kvm", "tcg"),
-                        default=qemu_accel.default_accel())
+    parser.add_argument("--accel", choices=("kvm", "tcg", "whpx", "hvf"))
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--ovmf-code", type=Path, default=default_path("code"))
     parser.add_argument("--ovmf-vars", type=Path, default=default_path("vars"))
@@ -148,6 +147,8 @@ def main():
     parser.add_argument("--interaction-settle", type=int, default=10,
                         help="bounded seconds before injecting the Shoot command")
     args = parser.parse_args()
+    if args.accel is None:
+        args.accel = qemu_accel.select_default_accel(args.qemu)
     if args.timeout < 30 or args.timeout > 600:
         parser.error("--timeout must be in 30..600 seconds")
     if args.interaction_settle < 3 or args.interaction_settle > 60:

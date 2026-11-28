@@ -6,6 +6,8 @@ import tempfile
 import subprocess
 from pathlib import Path
 sys.dont_write_bytecode=True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
+from fsstress_oracle import CAPS
 import guest_stress_test as stress
 run='0000000000000000'
 for phase in ('create','verify'):
@@ -41,7 +43,7 @@ for phase in ('create','verify'):
         stress.environment(text.replace(spawn+begin,begin+spawn,1),phase,backend,run)
 with tempfile.TemporaryDirectory(prefix='mangrove-stress-prefix-') as temp:
     folder=Path(temp)
-    trace=dict(seed=0,profile=3,caps=10,count=2,control=0,
+    trace=dict(seed=0,profile=3,caps=CAPS[3],count=2,control=0,
                ops=[(0,0,4,0,0,0,0),(1,0,4,0,0,0,0)])
     stress.failing_prefix(folder,'FSFAILED first=1 checks=1 prefix_ops=1\n',trace)
     encoded=(folder/'failing-prefix.trace').read_bytes()

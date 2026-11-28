@@ -7,12 +7,13 @@ import json
 import os
 from pathlib import Path
 import re
-import resource
+import host_resource as resource
 import secrets
 import shutil
 import struct
 import sys
 from ovmf_firmware import default_path
+from host_tools import path as host_tool
 import time
 sys.dont_write_bytecode = True
 from pathlib import Path as _TestPath
@@ -188,21 +189,23 @@ def create_secondary(folder, build, backend):
         guest.check_image(build,image,log)
     elif backend=='fat32':
         with image.open('wb') as out: out.truncate(PART_SIZE)
-        guest.command(['/usr/sbin/mkfs.fat','-F32','--invariant','-n',label,image],log)
+        guest.command([host_tool('mkfs.fat'),'-F32','--invariant','-n',label,image],log)
         seed=folder/'seed.txt'; seed.write_bytes(SEED)
         guest.command(['mmd','-i',image,'::/work'],log)
         guest.command(['mcopy','-i',image,seed,'::/work/seed.txt'],log)
     else:
         with image.open('wb') as out: out.truncate(PART_SIZE)
-        guest.command(['/usr/sbin/mkfs.exfat','-L',label,image],log)
+        guest.command([host_tool('mkfs.exfat'),'-L',label,image],log)
         # Only root is initially needed. The guest creates /work through the
         # normal native mkdir path; no private exFAT image mutation encoder.
     if backend!='mgfs':
-        guest.command(['/usr/sbin/fsck.'+('fat' if backend=='fat32' else 'exfat'),'-n',image],log)
+        guest.command([host_tool('fsck.'+('fat' if backend=='fat32' else 'exfat')),'-n',image],log)
     disk=folder/'secondary.img'
     with disk.open('wb') as out: out.truncate(SECONDARY_SIZE)
-    guest.command(['/usr/sbin/sgdisk','--new=1:2048:133119','--typecode=1:0700',
-                   '--change-name=1:QUAL_DATA',disk],log)
+    guest.gpt_image.write_gpt(disk, (
+        ('QUAL_DATA', guest.gpt_image.BASIC_DATA_GUID,
+         PART_OFFSET // 512, (PART_OFFSET + PART_SIZE) // 512 - 1),
+    ))
     write_partition(disk,image.read_bytes())
     return disk
 
@@ -248,7 +251,8 @@ def expected_vops(phase, backend):
                  ('unmount',0),('unmount-identity',1),('detached',-2),('suppressed-snapshot',0),('not-automounted',0),
                  ('explicit-remount',0),('remount-identity',1)]
     if phase=='readonly': rows += [('readonly-create',-8),('readonly-mkdir',-8),('readonly-absent',-2),('readonly-open',-12)]
-    if phase=='denied': rows += [('unauthorized-unmount',-25),('denied-mount-still-present',0)]
+    if phase=='denied': rows += [('unauthorized-unmount',-25),('denied-mount-still-present',0),
+                                 ('unauthorized-file-remove',-8),('denied-file-still-present',0)]
     else: rows += [('final-unmount',0),('final-detached',-2),('final-snapshot',0),('final-suppressed',0)]
     return rows
 
@@ -272,7 +276,8 @@ def validate(text, phase, run, backend):
     for kind,body in zip(blocks,bodies):
         match=re.search(r'identifier=(\d+)\n$',body)
         if not match or int(match[1])<=0: raise ValueError('file identity')
-        guest.validate_transcript(body,kind,run,int(match[1]))
+        guest.validate_transcript(body,kind,run,int(match[1]),
+            -8 if phase=='denied' and backend=='mgfs' else -5)
     def position(step):
         return text.index(next(line for line in text.splitlines(True) if re.match(r'VOP \d+ '+step+r' ',line)))
     if position('seed-close') > text.index(bodies[0]): raise ValueError('content before initialization')
@@ -281,6 +286,8 @@ def validate(text, phase, run, backend):
             raise ValueError('content/lifecycle ordering')
         marker=text.index('VOLUME1 child-open-handles-exit\n') if 'VOLUME1 child-open-handles-exit\n' in text else -1
         if not position('restore-cwd') < marker < position('child-wait'): raise ValueError('child lifetime ordering')
+    if phase=='denied' and position('denied-file-still-present') > text.index(bodies[-1]):
+        raise ValueError('visitor file verification preceded the denied removal witness')
     if phase!='denied' and text.index(bodies[-1])+len(bodies[-1]) > position('final-unmount'):
         raise ValueError('content after detach')
     remaining=text[len(header):]
@@ -326,6 +333,7 @@ def inspect_secondary(folder,disk,backend,build,run,phase):
     initial=filesystem_identity((folder/'initial-secondary.img').read_bytes(),backend)
     if identity!=initial: raise ValueError('filesystem identity changed')
     path=f'/work/mgfs-{run}.bin'
+    file_security=None
     if backend=='mgfs':
         guest.check_image(build,image,log); _, item=guest.find(data,path)
         actual=guest.payload(data,item)
@@ -334,19 +342,20 @@ def inspect_secondary(folder,disk,backend,build,run,phase):
         if guest.image_tool.u64(item,0)!=1: raise ValueError('MGFS file type')
         if u64(data,88)!=1: raise ValueError('MGFS root identity')
         seed=guest.payload(data,guest.find(data,'/work/seed.txt')[1])
+        file_security={'owner_uid':guest.image_tool.record_owner(item),
+                       'permissions':guest.image_tool.record_permissions(item)}
         label=data[216:216+u64(data,208)].decode()
     elif backend=='fat32':
-        guest.command(['/usr/sbin/fsck.fat','-n',image],log)
+        guest.command([host_tool('fsck.fat'),'-n',image],log)
         extracted=folder/f'{phase}-payload.bin'
-        guest.command(['mcopy','-i',image,'::'+path,extracted],log); actual=extracted.read_bytes()
+        actual=guest.read_fat_file(image,path,extracted,log)
         guest.command(['mdir','-b','-i',image,'::/work'],log)
         listing=log.read_text(); entries=re.findall(r'::/work/([^\n]+)',listing)
         label=data[71:82].decode().rstrip()
         seed_file=folder/f'{phase}-seed.txt'
-        guest.command(['mcopy','-i',image,'::/work/seed.txt',seed_file],log)
-        seed=seed_file.read_bytes()
+        seed=guest.read_fat_file(image,'/work/seed.txt',seed_file,log)
     else:
-        guest.command(['/usr/sbin/fsck.exfat','-n',image],log)
+        guest.command([host_tool('fsck.exfat'),'-n',image],log)
         reader=ExfatReader(data); item=reader.find(path); actual=item['data']
         if item['directory'] or item['valid']!=guest.SIZE or item['length']!=guest.SIZE: raise ValueError('exFAT metadata')
         entries=list(reader.entries(reader.find('/work')['data']))
@@ -362,7 +371,8 @@ def inspect_secondary(folder,disk,backend,build,run,phase):
     if actual!=guest.expected_payload(run): raise ValueError('independent secondary content mismatch')
     if sorted(entries)!=sorted(['seed.txt',f'mgfs-{run}.bin']): raise ValueError('independent namespace mismatch '+repr(entries))
     return {'payload_sha256':hashlib.sha256(actual).hexdigest(),'partition_sha256':hashlib.sha256(data).hexdigest(),
-            'filesystem_identity':identity,'label':label,'bytes':len(actual),'namespace':sorted(entries)}
+            'filesystem_identity':identity,'label':label,'bytes':len(actual),
+            'namespace':sorted(entries),'file_security':file_security}
 
 
 def private_boot_copy(folder, disk, build, kind):
@@ -405,25 +415,34 @@ def corrupt_payload(disk, backend, folder, build, run):
     write_partition(disk,data)
 
 
-def controls(folder, boot, secondary, backend, build, run, args):
+def controls(folder, boot, secondary, backend, build, run, args,
+             verified_media):
     result={}
     args.secondary_readonly=True; args.confirmations=['y']
     before=guest.digest(secondary)
     result['readonly']=guest.boot(folder,boot,'readonly',args)
+    result['readonly']['smp']=guest.inspect_smp_boot(boot,args.cpus)
     result['readonly'].update(root_evidence(folder,boot,'readonly',build,run,backend))
     if guest.digest(secondary)!=before: raise ValueError('read-only media changed')
     result['readonly']['unchanged_sha256']=before
     denied_boot=private_boot_copy(folder,boot,build,'denied')
     args.confirmations=[]; args.login_prompt='visitor ~:'
     result['unauthorized']=guest.boot(folder,denied_boot,'denied',args)
+    result['unauthorized']['smp']=guest.inspect_smp_boot(denied_boot,args.cpus)
     result['unauthorized'].update(root_evidence(folder,denied_boot,'denied',build,run,backend))
     if guest.digest(secondary)!=before: raise ValueError('unauthorized read-only campaign changed media')
+    media_after=inspect_secondary(folder,secondary,backend,build,run,
+                                  'unauthorized')
+    if media_after!=verified_media:
+        raise ValueError('unauthorized removal changed independently verified payload, namespace or security')
+    result['unauthorized']['independent_media_after']=media_after
     args.login_prompt='developer ~:'
     args.expected_child_failure=True
     for phase in ('wrong-label','missing-service','missing-device'):
         disk=private_boot_copy(folder,boot,build,phase) if phase=='missing-service' else boot
         args.secondary_disk=None if phase=='missing-device' else secondary
         result[phase]=guest.boot(folder,disk,phase,args)
+        result[phase]['smp']=guest.inspect_smp_boot(disk,args.cpus)
         text=root_evidence(folder,disk,phase,build,run,backend,False)
         if not re.search(r'^VOP 1 volume-snapshot expected=0 observed=-(2|27)$',text,re.M):
             raise ValueError('negative control failed for unexpected reason: '+phase)
@@ -432,6 +451,7 @@ def controls(folder, boot, secondary, backend, build, run, args):
     wrong=folder/'wrong-secondary.img'; shutil.copyfile(secondary,wrong)
     corrupt_payload(wrong,backend,folder,build,run); args.secondary_disk=wrong
     result['wrong-content']=guest.boot(folder,boot,'negative',args)
+    result['wrong-content']['smp']=guest.inspect_smp_boot(boot,args.cpus)
     text=root_evidence(folder,boot,'negative',build,run,backend,False)
     expected=guest.expected_payload(run)
     if f'FAIL bytes offset=0 expected={expected[0]} observed={expected[0]^1}\n' not in text:
@@ -535,7 +555,7 @@ def validate_hotplug(text, run, events, actions, references=False, backend="mgfs
         if name=='initial-gpt-usb':
             wanted+=f'HOTPLUG1 original instance={identities[0][0]} parent={identities[0][1]}\n'
         if name=='seed-close': wanted+=bodies[0]
-        if name==('cwd-offline-child-close' if cwd else 'offline-stale-cursor' if references else 'offline-open'): wanted+=bodies[1]
+        if name==('cwd-offline-child-close' if cwd else 'offline-stale-replace' if references else 'offline-open'): wanted+=bodies[1]
         if name=='replacement-gpt-usb':
             wanted+=f'HOTPLUG1 replacement instance={identities[1][0]} parent={identities[1][1]}\n'
         if name==('cwd-root-recovery' if cwd else 'stale-lifecycle-preserved'): wanted+=bodies[2]
@@ -565,6 +585,7 @@ def hotplug_campaign(folder, build, run, args, result):
     result['initial_secondary_sha256']=guest.digest(secondary)
     args.secondary_disk=secondary;args.secondary_readonly=False;args.hotplug_run=run;args.confirmations=['y']*(1+int(args.hotplug_handles)+int(cwd))
     result['hotplug']=guest.boot(folder,boot,'hotplug',args)
+    result['hotplug']['smp']=guest.inspect_smp_boot(boot,args.cpus)
     with boot.open('rb') as source:
         source.seek(guest.ROOT_OFFSET); image=source.read(guest.PART_BYTES)
     guest.check_image(build,save(folder/'hotplug-root.img',image),folder/'hotplug-root-checker.log')
@@ -577,6 +598,7 @@ def hotplug_campaign(folder, build, run, args, result):
     # Genuine second boot without recreating or repairing either filesystem.
     args.hotplug_run=None;args.confirmations=['y']
     result['verify']=guest.boot(folder,boot,'verify',args)
+    result['verify']['smp']=guest.inspect_smp_boot(boot,args.cpus)
     result['verify'].update(root_evidence(folder,boot,'verify',build,run,backend))
     result['verify']['media']=inspect_secondary(folder,secondary,backend,build,run,'verify')
     result['status']='PASS'
@@ -595,7 +617,9 @@ def hotplug_wrong_replacement(folder, build, run, args):
     guest.check_image(build,save(folder/'wrong-initial.img',data),folder/'wrong-initial-checker.log')
     args.secondary_disk=secondary;args.secondary_readonly=False;args.hotplug_run=run
     args.hotplug_replacement=wrong;args.expected_child_failure=True;args.confirmations=[]
-    try: result=guest.boot(folder,boot,'hotplug',args)
+    try:
+        result=guest.boot(folder,boot,'hotplug',args)
+        result['smp']=guest.inspect_smp_boot(boot,args.cpus)
     finally:
         args.hotplug_replacement=None;args.expected_child_failure=False;args.hotplug_run=None
     with boot.open('rb') as source:
@@ -641,12 +665,16 @@ def main():
     parser.add_argument('--hotplug-handles',action='store_true',help='retain file/cursor references across idle removal (requires --hotplug)')
     parser.add_argument('--hotplug',action='store_true',help='physical unplug/reattach, then persistence boot')
     parser.add_argument('--backend',choices=('mgfs','fat32','exfat','all'),default='all')
-    parser.add_argument('--accel',choices=('tcg','kvm'),default=guest.default_accel()); parser.add_argument('--qemu',default='qemu-system-x86_64')
+    parser.add_argument('--cpus',type=int,choices=(1,2,4),default=1,
+                        help='QEMU vCPUs; every boot is checked against the kernel SMP log')
+    parser.add_argument('--accel',choices=('tcg','kvm','whpx','hvf')); parser.add_argument('--qemu',default='qemu-system-x86_64')
     parser.add_argument('--ovmf-code',type=Path,default=default_path('code'))
     parser.add_argument('--ovmf-vars',type=Path,default=default_path('vars'))
     parser.add_argument('--run-id',help='16 lowercase hexadecimal digits; one filesystem and repetition only')
     parser.add_argument('--timeout',type=int,default=180); parser.add_argument('--repetitions',type=int,default=1)
     args=parser.parse_args()
+    if args.accel is None:
+        args.accel = guest.default_accel(args.qemu)
     error=guest.accel_error(args.accel,args.qemu)
     if error: parser.error(error)
     if ((args.output is not None and args.output.exists()) or
@@ -668,7 +696,7 @@ def main():
         args.output,name='guest-secondary',retain=args.retain_artifacts)
     args.output=workspace.path
     started=time.monotonic()
-    report={'status':'FAIL','accel':args.accel,'profiles':[]}
+    report={'status':'FAIL','accel':args.accel,'cpus':args.cpus,'profiles':[]}
     try:
         profiles=(3 if args.backend=='all' else 1)*args.repetitions + (1 if args.hotplug_negative_control else 0)
         artifacts.check_free_space(
@@ -679,7 +707,7 @@ def main():
         for backend in (LABELS if args.backend=='all' else [args.backend]):
             for repeat in range(args.repetitions):
                 folder=args.output/f'{backend}-{repeat}'; folder.mkdir(); run=args.run_id or secrets.token_hex(8)
-                result={'backend':backend,'run':run}; report['profiles'].append(result)
+                result={'backend':backend,'run':run,'cpus':args.cpus}; report['profiles'].append(result)
                 if args.hotplug:
                     hotplug_campaign(folder,args.build_dir,run,args,result)
                     continue
@@ -691,9 +719,11 @@ def main():
                 for phase in ('create','verify'):
                     args.confirmations=['n','y','y','y','y','y','y'] if phase=='create' else ['y']
                     result[phase]=guest.boot(folder,boot,phase,args)
+                    result[phase]['smp']=guest.inspect_smp_boot(boot,args.cpus)
                     result[phase].update(root_evidence(folder,boot,phase,args.build_dir,run,backend))
                     result[phase]['media']=inspect_secondary(folder,secondary,backend,args.build_dir,run,phase)
-                result['controls']=controls(folder,boot,secondary,backend,args.build_dir,run,args)
+                result['controls']=controls(folder,boot,secondary,backend,args.build_dir,run,args,
+                                            result['verify']['media'])
                 result['status']='PASS'
         if args.hotplug_negative_control:
             negative=args.output/'wrong-replacement';negative.mkdir()

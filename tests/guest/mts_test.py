@@ -28,6 +28,8 @@ class Orchestration(unittest.TestCase):
 
     def test_command_results(self):
         for code, status in (("print('completed')", "PASS"),
+                             ("print('PASS: KeyboardInterrupt at terminal read')", "PASS"),
+                             ("print('PASS: KeyboardInterrupt at terminal read'); raise SystemExit(2)", "FAIL"),
                              ("print('failed'); raise SystemExit(1)", "FAIL"),
                              ("print('failed'); raise SystemExit(2)", "FAIL"),
                              ("print('SKIP independent image: missing checker')", "INCOMPLETE"),
@@ -59,20 +61,35 @@ class Orchestration(unittest.TestCase):
         self.assertIn("deadline", result["reason"])
         result = self.run_group("raise KeyboardInterrupt")
         self.assertEqual(result["status"], "INCOMPLETE")
-        result = self.run_group("import os,signal; os.kill(os.getpid(),signal.SIGTERM)")
-        self.assertEqual(result["status"], "INCOMPLETE")
-        # Interrupt the orchestrator during its owned child, then require that
-        # the entire session, including a descendant, is gone (or reaped zombie).
-        code = ("import os,signal,subprocess,sys; "
-                "p=subprocess.Popen([sys.executable,'-c','import os; r,w=os.pipe(); os.read(r,1)']); "
-                f"open({str(self.output / 'pid')!r},'w').write(str(p.pid)); "
-                "os.kill(os.getppid(),signal.SIGINT); r,w=os.pipe(); os.read(r,1)")
+        if os.name == "nt":
+            code = ("import ctypes; ctypes.windll.kernel32.TerminateProcess("
+                    "ctypes.windll.kernel32.GetCurrentProcess(), 0xC000013A)")
+        else:
+            code = "import os,signal; os.kill(os.getpid(),signal.SIGTERM)"
         result = self.run_group(code)
-        self.assertTrue(result.get("interrupted"), result)
-        pid = int((self.output / "pid").read_text())
-        stat = Path(f"/proc/{pid}/stat")
-        if stat.exists():
-            self.assertEqual(stat.read_text().split()[2], "Z")
+        self.assertEqual(result["status"], "INCOMPLETE")
+        if os.name == "nt":
+            # Windows uses an owned kill-on-close job instead of POSIX process
+            # groups. Exercise timeout cleanup with a descendant in that job.
+            code = ("import os,subprocess,sys; "
+                    "subprocess.Popen([sys.executable,'-c','import os; r,w=os.pipe(); os.read(r,1)']); "
+                    "r,w=os.pipe(); os.read(r,1)")
+            result = self.run_group(code, seconds=.1)
+            self.assertEqual(result["status"], "INCOMPLETE")
+            self.assertIn("deadline", result["reason"])
+        else:
+            # Interrupt the orchestrator during its owned child, then require
+            # the entire session, including a descendant, to be reaped.
+            code = ("import os,signal,subprocess,sys; "
+                    "p=subprocess.Popen([sys.executable,'-c','import os; r,w=os.pipe(); os.read(r,1)']); "
+                    f"open({str(self.output / 'pid')!r},'w').write(str(p.pid)); "
+                    "os.kill(os.getppid(),signal.SIGINT); r,w=os.pipe(); os.read(r,1)")
+            result = self.run_group(code)
+            self.assertTrue(result.get("interrupted"), result)
+            pid = int((self.output / "pid").read_text())
+            stat = Path(f"/proc/{pid}/stat")
+            if stat.exists():
+                self.assertEqual(stat.read_text().split()[2], "Z")
 
     def test_output_bound_and_unfinished_descendant(self):
         with patch.object(mts, "LOG_LIMIT", 128):
@@ -117,12 +134,16 @@ class Orchestration(unittest.TestCase):
             self.assertEqual(self.run_group("print('completed')", receipt={**spec, **extra})["status"], "INCOMPLETE")
 
     def test_profiles_and_atomic_summary(self):
-        plans = {p: mts.plan(p, "make", self.output, "tcg", (Path("code"), Path("vars")))
+        plans = {p: mts.plan(p, "make", self.output, "tcg", (Path("code"), Path("vars")), "qemu")
                  for p in ("host", "guest", "all")}
         hosts = [g.command[-1] for g in plans["host"] if not g.skip]
         self.assertEqual(hosts, ["test-" + name for name in mts.HOST])
         standard = [g.name for g in plans["guest"] if not g.skip]
         self.assertEqual(standard, ["guest-build", "guest-root", "guest-secondary"])
+        full_guest = mts.plan("guest", "make", self.output, "tcg",
+                              (Path("code"), Path("vars")), "qemu", comprehensive=True)
+        self.assertEqual([g for g in full_guest if not g.skip],
+                         [g for g in plans["all"] if not g.skip and g.name.startswith("guest-")])
         for profile, groups in plans.items():
             self.assertEqual(len({g.name for g in groups}), len(groups))
             for group in groups:
@@ -134,6 +155,13 @@ class Orchestration(unittest.TestCase):
         mts.save(self.output, dict(status="PASS"))
         self.assertEqual(json.loads((self.output / "summary.json").read_text())["status"], "PASS")
         self.assertFalse((self.output / "summary.tmp").exists())
+
+    def test_guest_build_rejects_cross_volume_path(self):
+        import ntpath
+        with patch.object(mts, "ROOT", Path("C:/source")), \
+             patch.object(mts.os.path, "relpath", ntpath.relpath):
+            with self.assertRaisesRegex(ValueError, "checkout volume.*--output.*TMPDIR"):
+                mts.guest_build_argument("D:/guest/build")
 
     def test_cli_missing_firmware(self):
         import subprocess
@@ -149,6 +177,7 @@ class Orchestration(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         summary = json.loads((output / "summary.json").read_text())
         self.assertEqual(summary["status"], "INCOMPLETE")
+        self.assertEqual(summary["reason"], "all selected groups processed")
         self.assertTrue(any("missing OVMF" in row["reason"] for row in summary["groups"]))
         self.assertFalse(any(row["status"] == "PASS" for row in summary["groups"]))
 
@@ -163,7 +192,7 @@ class Orchestration(unittest.TestCase):
         def parse_then_stop(parser, *args, **kwargs):
             original(parser, *args, **kwargs)
             raise Parsed()
-        for group in mts.plan("all", "make", self.output, "tcg", (Path("code"), Path("vars"))):
+        for group in mts.plan("all", "make", self.output, "tcg", (Path("code"), Path("vars")), "qemu"):
             if group.receipt:
                 with self.subTest(group=group.name), patch.object(sys, "argv", group.command[1:]), \
                      patch.object(argparse.ArgumentParser, "parse_args", parse_then_stop):

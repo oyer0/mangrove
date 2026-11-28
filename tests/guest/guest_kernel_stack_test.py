@@ -133,7 +133,7 @@ def main() -> int:
     artifacts.add_retention_argument(parser)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--build-dir", type=Path, required=True)
-    parser.add_argument("--accel", choices=("kvm", "tcg"), default="kvm")
+    parser.add_argument("--accel", choices=("kvm", "tcg", "whpx", "hvf"))
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--ovmf-code", type=Path,
                         default=default_path("code"))
@@ -142,6 +142,8 @@ def main() -> int:
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("--repetitions", type=int, default=2)
     args = parser.parse_args()
+    if args.accel is None:
+        args.accel = qemu_accel.select_default_accel(args.qemu)
     if not 30 <= args.timeout <= 300 or not 1 <= args.repetitions <= 4:
         parser.error("timeout must be 30..300 seconds and repetitions 1..4")
     args.build_dir = args.build_dir.resolve()

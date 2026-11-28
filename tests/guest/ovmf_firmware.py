@@ -6,6 +6,7 @@ import argparse
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 
 
@@ -43,6 +44,24 @@ def candidate_paths(kind, *, system=None, share_root=None, qemu_prefix=None):
         name = "edk2-x86_64-code.fd" if kind == "code" else "edk2-i386-vars.fd"
         return [Path(prefix) / "share/qemu" / name]
 
+    if system == "Windows":
+        names = {
+            "code": ("OVMF_CODE.fd", "RELEASEX64_OVMF_CODE.fd",
+                     "edk2-x86_64-code.fd"),
+            "vars": ("OVMF_VARS.fd", "RELEASEX64_OVMF_VARS.fd",
+                     "edk2-i386-vars.fd"),
+        }
+        candidates = []
+        root = Path(__file__).resolve().parents[2]
+        candidates.extend(root / "build" / "firmware" / name
+                          for name in names[kind])
+        qemu = shutil.which("qemu-system-x86_64")
+        if qemu:
+            qemu_root = Path(qemu).resolve().parent
+            for share in (qemu_root / "share", qemu_root / "share" / "qemu"):
+                candidates.extend(share / name for name in names[kind])
+        return candidates
+
     return []
 
 
@@ -67,8 +86,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kind", choices=("code", "vars"), required=True)
     parser.add_argument("--qemu-prefix")
+    parser.add_argument("--system")
     args = parser.parse_args()
-    print(default_path(args.kind, qemu_prefix=args.qemu_prefix))
+    print(default_path(args.kind, system=args.system,
+                       qemu_prefix=args.qemu_prefix))
 
 
 if __name__ == "__main__":

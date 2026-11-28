@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Standalone native C stress qualification using existing disposable guest boot paths."""
-import argparse,hashlib,json,re,secrets,shutil,subprocess,sys,time,resource,copy
+import argparse,hashlib,json,re,secrets,shutil,subprocess,sys,time,copy
+import host_resource as resource
 from pathlib import Path
 sys.dont_write_bytecode=True
 import guest_mgfs_test as guest
@@ -91,7 +92,7 @@ def inspect(folder,disk,backend,build,trace,phase,replayed=False,wrong=None):
     if identity!=secondary.filesystem_identity((folder/'initial-secondary.img').read_bytes(),backend):raise ValueError('filesystem identity changed')
     log=folder/(phase+'-checker.log')
     if backend=='mgfs':guest.check_image(build,part,log)
-    else:guest.command(['/usr/sbin/fsck.'+('fat' if backend=='fat32' else 'exfat'),'-n',part],log)
+    else:guest.command([secondary.host_tool('fsck.'+('fat' if backend=='fat32' else 'exfat')),'-n',part],log)
     reader=secondary.ExfatReader(data) if backend=='exfat' else None
     def listing(path):
         if backend=='mgfs':
@@ -106,7 +107,8 @@ def inspect(folder,disk,backend,build,trace,phase,replayed=False,wrong=None):
     def content(path):
         if backend=='mgfs':return guest.payload(data,guest.find(data,path)[1])
         if backend=='exfat':return reader.find(path)['data']
-        target=folder/(phase+'-'+path.replace('/','_')+'-data.bin');guest.command(['mcopy','-o','-i',part,'::'+path,target],log);return target.read_bytes()
+        target=folder/(phase+'-'+path.replace('/','_')+'-data.bin')
+        return guest.read_fat_file(part,path,target,log)
     files,dirs=model(trace);seed=f"{trace['seed']:016x}";hashes={}
     siblings={'seed.txt':1,'stress-'+seed:2}
     if replayed:siblings['replay-'+seed]=2
@@ -259,9 +261,11 @@ def main():
     p.add_argument('--output',type=Path,help='new output directory; retained for review (default: temporary)')
     artifacts.add_retention_argument(p)
     p.add_argument('--backend',choices=('mgfs','fat32','exfat','all'),default='all');p.add_argument('--operations',type=int,default=96);p.add_argument('--seed',action='append',help='unsigned 16-digit hexadecimal seed; default fixed zero plus a recorded generated seed')
-    p.add_argument('--extra-controls',action='store_true',help='MGFS real model/status/failing-prefix/incomplete controls and write/flush uncertainty');p.add_argument('--controls',action='store_true');p.add_argument('--accel',choices=('tcg','kvm'),default=guest.default_accel());p.add_argument('--qemu',default='qemu-system-x86_64');p.add_argument('--timeout',type=int,default=600)
+    p.add_argument('--extra-controls',action='store_true',help='MGFS real model/status/failing-prefix/incomplete controls and write/flush uncertainty');p.add_argument('--controls',action='store_true');p.add_argument('--accel',choices=('tcg','kvm','whpx','hvf'));p.add_argument('--qemu',default='qemu-system-x86_64');p.add_argument('--timeout',type=int,default=600)
     p.add_argument('--ovmf-code',type=Path,default=default_path('code'));p.add_argument('--ovmf-vars',type=Path,default=default_path('vars'))
     a=p.parse_args()
+    if a.accel is None:
+        a.accel = guest.default_accel(a.qemu)
     a.build_dir=a.build_dir.resolve();a.host=a.host.resolve()
     for path in (a.output,a.ovmf_code,a.ovmf_vars):
         if path is None:continue

@@ -15,6 +15,7 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 import guest_mgfs_test as guest
 import guest_logout_test as session_exit
+from copy_partition import pread
 
 run='0123456789abcdef'
 assert guest.screen_geometry(1366, 768) == (16, 18, 41, 168)
@@ -44,6 +45,14 @@ for height in (40, 900):
         capture.write_bytes(
             f'P6\n{width} {height}\n255\n'.encode() + pixels)
         assert guest.screen_text(capture).splitlines()[0] == 'MA'
+        # Rewriting the same screenshot path must invalidate the changed
+        # row even when the geometry and every other row stay identical.
+        for y in range(10, 26):
+            offset = (y * width + 18) * 3
+            pixels[offset:offset + 24] = bytes(24)
+        capture.write_bytes(
+            f'P6\n{width} {height}\n255\n'.encode() + pixels)
+        assert guest.screen_text(capture).splitlines()[0] == 'M'
 print('Shoot screenshot decoding follows the production 8x16 Unscii geometry')
 assert guest.phase_launch_command('mgtls', '/bin/fstest') == '/bin/mgtlstest'
 assert guest.phase_launch_command('random', '/bin/fstest') == '/bin/randomtest'
@@ -340,7 +349,7 @@ with tempfile.TemporaryDirectory(prefix='mangrove-guest-evidence-') as temp:
     synced = []
     real_fsync = os.fsync
     def record_sync(descriptor):
-        synced.append(os.pread(descriptor, 32, 0))
+        synced.append(pread(descriptor, 32, 0))
         real_fsync(descriptor)
     class SyncChecked(Finished):
         def __init__(self,*a,**kw):
@@ -367,13 +376,46 @@ with tempfile.TemporaryDirectory(prefix='mangrove-guest-evidence-') as temp:
     assert secondary.read_bytes() == b'secondary fixture'
     assert replacement.read_bytes() == b'replacement fixture'
     secondary.chmod(0o444)
-    assert guest.sync_image_for_boot(secondary)['bytes'] == len(b'secondary fixture')
+    readonly_sync = guest.sync_image_for_boot(secondary)
+    assert readonly_sync['bytes'] == len(b'secondary fixture')
+    if os.name == 'nt':
+        assert readonly_sync['host_flushed'] is False
+    else:
+        assert readonly_sync['host_flushed'] is True
     assert secondary.stat().st_mode & 0o777 == 0o444
-    fifo = folder/'not-an-image'; os.mkfifo(fifo)
-    for non_image in (folder, fifo):
-        try: guest.sync_image_for_boot(non_image)
-        except ValueError: pass
-        else: raise AssertionError('non-regular guest backing accepted')
+    non_images = [folder]
+    pipe_handle = None
+    kernel32 = None
+    if hasattr(os, 'mkfifo'):
+        fifo = folder/'not-an-image'; os.mkfifo(fifo)
+        non_images.append(fifo)
+    else:
+        # Windows named pipes are the host-native special-file fixture. This
+        # regular disk-image test never opens or creates storage devices.
+        import ctypes
+        import uuid
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.CreateNamedPipeW.argtypes = [ctypes.c_wchar_p,
+            ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+            ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+        kernel32.CreateNamedPipeW.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        pipe_path = r'\\.\pipe\mangrove-image-sync-' + str(uuid.uuid4())
+        invalid_handle = ctypes.c_void_p(-1).value
+        pipe_handle = kernel32.CreateNamedPipeW(
+            pipe_path, 1, 0, 1, 4096, 4096, 0, None)
+        if pipe_handle == invalid_handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        non_images.append(pipe_path)
+    try:
+        for non_image in non_images:
+            try: guest.sync_image_for_boot(non_image)
+            except (OSError, ValueError): pass
+            else: raise AssertionError('non-regular guest backing accepted')
+    finally:
+        if pipe_handle is not None:
+            assert kernel32 is not None
+            kernel32.CloseHandle(pipe_handle)
     panic_reason = 'scheduler: restored stack outside kernel stack'
     evidence = folder / 'panic-parser'; evidence.mkdir()
     assert guest.kernel_failure(evidence) is None

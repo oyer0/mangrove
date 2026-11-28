@@ -300,8 +300,7 @@ def boot_logout(folder, disk, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-dir', type=Path, required=True)
-    parser.add_argument('--accel', choices=('tcg', 'kvm'),
-                        default=mgfs.default_accel())
+    parser.add_argument('--accel', choices=('tcg', 'kvm', 'whpx', 'hvf'))
     parser.add_argument('--qemu', default='qemu-system-x86_64')
     parser.add_argument('--ovmf-code', type=Path,
                         default=default_path('code'))
@@ -313,6 +312,8 @@ def main():
                         help='new output directory retained for review')
     artifacts.add_retention_argument(parser)
     args = parser.parse_args()
+    if args.accel is None:
+        args.accel = mgfs.default_accel(args.qemu)
     error = mgfs.accel_error(args.accel, args.qemu)
     if error:
         parser.error(error)

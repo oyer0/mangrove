@@ -45,13 +45,12 @@ USER_LIBGCC := $(shell $(ELF_CC) -print-libgcc-file-name)
 QEMU        := qemu-system-x86_64
 QEMU_SMP    ?= 2
 
-# Linux guest tests use KVM by default. TCG remains an explicit opt-in;
-# non-Linux hosts retain the existing TCG default.
-ifeq ($(UNAME),Linux)
-NATIVE_GUEST_ACCEL ?= kvm
-else
-NATIVE_GUEST_ACCEL ?= tcg
-endif
+# Prefer KVM, WHPX, or x86-64 HVF when QEMU can initialize it. The selector
+# reports TCG when the host accelerator is unavailable; explicit accelerator
+# variables still fail preflight rather than falling back.
+NATIVE_GUEST_ACCEL ?= $(word 3,$(shell python3 tests/guest/qemu_accel.py --default --qemu "$(QEMU)"))
+QEMU_ACCEL ?= $(NATIVE_GUEST_ACCEL)
+QEMU_CPU ?= $(if $(filter tcg,$(QEMU_ACCEL)),max,host)
 BOOT_DIAG_ACCEL ?= $(NATIVE_GUEST_ACCEL)
 QEMU_ACCEL_PREFLIGHT = python3 tests/guest/qemu_accel.py --qemu "$(QEMU)" --accel
 
@@ -81,23 +80,18 @@ endif
 
 ifeq ($(UNAME),Darwin)
     QEMU_PREFIX       ?= $(shell brew --prefix qemu 2>/dev/null)
-ifeq ($(HOST_ARCH),arm64)
-    QEMU_ACCEL        := tcg
-else
-    QEMU_ACCEL        := hvf
-endif
-    QEMU_CPU          := max
     QEMU_DISPLAY_ARGS ?= -display cocoa,zoom-to-fit=on
     OVMF_CODE_SOURCE  ?= $(QEMU_PREFIX)/share/qemu/edk2-x86_64-code.fd
     OVMF_VARS_SOURCE  ?= $(QEMU_PREFIX)/share/qemu/edk2-i386-vars.fd
+else ifneq ($(findstring _NT,$(UNAME)),)
+    OVMF_CODE_SOURCE  ?= $(shell python3 tests/guest/ovmf_firmware.py --kind code)
+    OVMF_VARS_SOURCE  ?= $(shell python3 tests/guest/ovmf_firmware.py --kind vars)
 else
-    QEMU_ACCEL        := kvm
-    QEMU_CPU          := host
     OVMF_CODE_SOURCE  ?= $(shell python3 tests/guest/ovmf_firmware.py --kind code)
     OVMF_VARS_SOURCE  ?= $(shell python3 tests/guest/ovmf_firmware.py --kind vars)
 endif
 
-QEMU_PLATFORM_ARGS := -accel $(QEMU_ACCEL) -cpu $(QEMU_CPU)
+QEMU_PLATFORM_ARGS = -accel $(QEMU_ACCEL) -cpu $(QEMU_CPU)
 
 BUILD_DIR    := build
 HOST_TEST_DIR ?= $(abspath $(BUILD_DIR))/host-tests
@@ -718,15 +712,16 @@ usb: flash-image
 # Empty output selects an automatically cleaned temporary workspace.
 MTS_OUTPUT ?=
 MTS_ACCEL ?= $(NATIVE_GUEST_ACCEL)
+MTS_COMPREHENSIVE ?= 0
 MTS_RETAIN_ARTIFACTS ?= 0
-MTS_ARGS = --make "$(MAKE)" $(if $(MTS_OUTPUT),--output "$(MTS_OUTPUT)") $(if $(filter 1 yes true,$(MTS_RETAIN_ARTIFACTS)),--retain-artifacts) --accel "$(MTS_ACCEL)" --ovmf-code "$(OVMF_CODE_SOURCE)" --ovmf-vars "$(OVMF_VARS_SOURCE)"
+MTS_ARGS = --make "$(MAKE)" --qemu "$(QEMU)" $(if $(MTS_OUTPUT),--output "$(MTS_OUTPUT)") $(if $(filter 1 yes true,$(MTS_RETAIN_ARTIFACTS)),--retain-artifacts) --accel "$(MTS_ACCEL)" --ovmf-code "$(OVMF_CODE_SOURCE)" --ovmf-vars "$(OVMF_VARS_SOURCE)"
 .PHONY: test test-guest test-all test-mts
-test:
+test: check-host-sanitizers
 	python3 tests/guest/mts.py host $(MTS_ARGS)
 
 test-guest:
 	$(QEMU_ACCEL_PREFLIGHT) "$(MTS_ACCEL)"
-	python3 tests/guest/mts.py guest $(MTS_ARGS)
+	python3 tests/guest/mts.py guest $(MTS_ARGS) $(if $(filter 1 yes true,$(MTS_COMPREHENSIVE)),--comprehensive)
 
 test-all:
 	$(QEMU_ACCEL_PREFLIGHT) "$(MTS_ACCEL)"
@@ -2166,26 +2161,16 @@ check-qemu-deps:
 		"$(QEMU)" -accel help >&2; \
 		exit 1; \
 	fi; \
-	if [ "$(UNAME)" = Linux ] && [ ! -r /dev/kvm -o ! -w /dev/kvm ]; then \
-		echo "KVM is unavailable: /dev/kvm must exist and be readable and writable." >&2; \
-		echo "Load the KVM module and add your user to the kvm group, then log in again." >&2; \
-		exit 1; \
-	fi; \
-	if [ "$(UNAME)" = Darwin ] && [ "$(QEMU_ACCEL)" = hvf ] && [ "$$(sysctl -n kern.hv_support 2>/dev/null)" != 1 ]; then \
-		echo "HVF is unavailable: this Mac does not report Hypervisor Framework support." >&2; \
-		exit 1; \
-	fi; \
 	if [ ! -f "$(OVMF_CODE_SOURCE)" ]; then \
 		echo "Missing UEFI firmware: $(OVMF_CODE_SOURCE)" >&2; \
 		exit 1; \
 	fi
+	$(QEMU_ACCEL_PREFLIGHT) "$(QEMU_ACCEL)"
 
-ifeq ($(QEMU_ACCEL),tcg)
 qemu-warning:
-	@echo "Warning: Running x86_64 Mangrove under TCG software emulation on Apple Silicon; performance will be slower." >&2
-else
-qemu-warning:
-endif
+	@if [ "$(UNAME)" = Darwin ] && [ "$(HOST_ARCH)" = arm64 ] && [ "$(QEMU_ACCEL)" = tcg ]; then \
+		echo "Warning: Running x86_64 Mangrove under TCG software emulation on Apple Silicon; performance will be slower." >&2; \
+	fi
 
 dev-image: check-usb-deps binaries $(MKMGFS) $(OVMF_VARS)
 	@mkdir -p $(STATE_DIR)
@@ -2236,7 +2221,7 @@ QEMU_RUN_ARGS = \
 	$(QEMU_EXTRA_ARGS)
 
 run: check-qemu-deps qemu-warning dev-image
-	$(QEMU) $(QEMU_RUN_ARGS)
+	"$(QEMU)" $(QEMU_RUN_ARGS)
 
 # Uses run's exact platform/device arguments with private generated media.
 .PHONY: diagnose-reed-input
@@ -2246,7 +2231,7 @@ diagnose-reed-input:
 run-usb: run
 
 fresh-run: check-qemu-deps qemu-warning fresh-dev-image
-	$(QEMU) $(QEMU_RUN_ARGS)
+	"$(QEMU)" $(QEMU_RUN_ARGS)
 
 clean:
 	@mkdir -p $(STATE_DIR)
