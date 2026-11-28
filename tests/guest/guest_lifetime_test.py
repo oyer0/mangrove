@@ -205,11 +205,15 @@ class ActiveControl(RecoveryControl):
                 (part/'fault-definition.json').write_text(json.dumps(node,indent=2))
         events=part/'trace-events'
         events.write_text('bdrv_co_pwritev_part\nscsi_disk_new_request\nscsi_disk_dma_command_WRITE\nusb_msd_cmd_complete\nusb_msd_cmd_cancel\nusb_port_detach\n')
+        # Simple tracing records the required binary trace file. The log
+        # backend supplies the same event arguments as live text so this test
+        # can synchronize removal before the delayed guest write completes.
+        invocation += ['-d','trace:bdrv_co_pwritev_part','-D',str(part/'io-trace-text.log')]
         invocation += ['-trace',f'events={events},file={part / "io-trace.log"}']
 
     def observe(self,qmp,text,part,started):
         if len(self.actions)==1 and not self.active:
-            trace=(part/'io-trace.log').read_text(errors='replace')
+            trace=(part/'io-trace-text.log').read_text(errors='replace')
             lines=trace.splitlines()
             starts=[i for i,line in enumerate(lines) if 'scsi_disk_dma_command_WRITE' in line and
                     f'(sector {self.offset//512}, count 8)' in line]
@@ -232,7 +236,7 @@ class ActiveControl(RecoveryControl):
                 self.active['responsive_after_delete']=qmp.call('query-status')
                 qmp.wait_deleted('secondary-storage')
                 self.physically_deleted=True
-                trace=(part/'io-trace.log').read_text(errors='replace');lines=trace.splitlines()
+                trace=(part/'io-trace-text.log').read_text(errors='replace');lines=trace.splitlines()
                 detaches=[i for i,line in enumerate(lines) if i>start and 'usb_port_detach' in line and 'port 3' in line]
                 completions=[i for i,line in enumerate(lines) if i>start and
                     'usb_msd_cmd_complete' in line and f'tag {tag}' in line]

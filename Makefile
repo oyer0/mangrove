@@ -161,7 +161,7 @@ OBJCOPY     := $(ELF_OBJCOPY)
 # target helper archive explicitly when a runtime facility needs ABI helpers.
 USER_LIBGCC := $(shell $(ELF_CC) -print-libgcc-file-name)
 
-QEMU        := qemu-system-x86_64
+QEMU        ?= qemu-system-x86_64
 QEMU_SMP    ?= 2
 
 # Linux defaults to KVM and fails preflight when it is unavailable. Windows and
@@ -880,10 +880,12 @@ test: check-host-sanitizers
 
 test-guest:
 	$(QEMU_ACCEL_PREFLIGHT) "$(MTS_ACCEL)"
+	$(if $(filter 1 yes true,$(MTS_COMPREHENSIVE)),python3 tools/check_qemu_trace.py --qemu "$(QEMU)")
 	python3 tests/guest/mts.py guest $(MTS_ARGS) $(if $(filter 1 yes true,$(MTS_COMPREHENSIVE)),--comprehensive)
 
 test-all:
 	$(QEMU_ACCEL_PREFLIGHT) "$(MTS_ACCEL)"
+	python3 tools/check_qemu_trace.py --qemu "$(QEMU)"
 	python3 tests/guest/mts.py all $(MTS_ARGS)
 
 test-mts:
@@ -2331,6 +2333,8 @@ check-image-deps:
 			echo "Install them with: brew install dosfstools mtools" >&2; \
 		elif echo "$(UNAME)" | grep -q '_NT'; then \
 			echo "Install with: pacman -S --needed dosfstools mingw-w64-ucrt-x86_64-mtools mingw-w64-ucrt-x86_64-python" >&2; \
+		elif command -v dnf >/dev/null 2>&1 || command -v dnf5 >/dev/null 2>&1; then \
+			echo "On Fedora, install them with: sudo dnf install dosfstools mtools python3" >&2; \
 		else \
 			echo "On Debian/Ubuntu, install them with: sudo apt-get install dosfstools mtools python3" >&2; \
 		fi; \
@@ -2342,6 +2346,8 @@ check-image-deps:
 			echo "Install it with: brew install qemu" >&2; \
 		elif echo "$(UNAME)" | grep -q '_NT'; then \
 			echo "Set OVMF_CODE_SOURCE and OVMF_VARS_SOURCE or install firmware under build/firmware" >&2; \
+		elif command -v dnf >/dev/null 2>&1 || command -v dnf5 >/dev/null 2>&1; then \
+			echo "On Fedora, install it with: sudo dnf install edk2-ovmf" >&2; \
 		else \
 			echo "On Debian/Ubuntu, install it with: sudo apt-get install ovmf" >&2; \
 		fi; \
@@ -2359,6 +2365,8 @@ check-qemu-deps:
 		echo "Missing QEMU executable: $(QEMU)" >&2; \
 		if [ "$(UNAME)" = Darwin ]; then \
 			echo "Install it with: brew install qemu" >&2; \
+		elif command -v dnf >/dev/null 2>&1 || command -v dnf5 >/dev/null 2>&1; then \
+			echo "On Fedora, install it with: sudo dnf install qemu-kvm qemu-system-x86 edk2-ovmf" >&2; \
 		else \
 			echo "On Debian/Ubuntu, install it with: sudo apt-get install qemu-system-x86 ovmf" >&2; \
 		fi; \
@@ -2380,6 +2388,10 @@ qemu-warning:
 	@if [ "$(UNAME)" = Darwin ] && [ "$(HOST_ARCH)" = arm64 ] && [ "$(QEMU_ACCEL)" = tcg ]; then \
 		echo "Warning: Running x86_64 Mangrove under TCG software emulation on Apple Silicon; performance will be slower." >&2; \
 	fi
+
+.PHONY: check-qemu-trace-deps
+check-qemu-trace-deps:
+	python3 tools/check_qemu_trace.py --qemu "$(QEMU)"
 
 dev-image: check-usb-deps binaries $(MKMGFS) $(OVMF_VARS)
 	@mkdir -p $(STATE_DIR)
