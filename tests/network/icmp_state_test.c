@@ -1,16 +1,19 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
-#include <pthread.h>
 #include <stdio.h>
+
+#include "../shared/host_condition.h"
+#include "../shared/host_mutex.h"
+#include "../shared/host_thread.h"
 
 #include <net/icmp.h>
 #include <net/ipv4.h>
 #include <spinlock.h>
 #include "../../kernel/src/net/icmp.c"
 
-static pthread_mutex_t state_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t transmit_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t transmit_condition = PTHREAD_COND_INITIALIZER;
+static host_mutex_t state_mutex = HOST_MUTEX_INITIALIZER;
+static host_mutex_t transmit_mutex = HOST_MUTEX_INITIALIZER;
+static host_condition_t transmit_condition = HOST_CONDITION_INITIALIZER;
 static bool transmit_entered;
 static bool transmit_release;
 static ipv4_send_result_t send_result = IPV4_SEND_SUBMITTED;
@@ -19,7 +22,7 @@ static unsigned ipv4_send_calls;
 u64 spin_lock_irqsave(spinlock_t *lock)
 {
     (void)lock;
-    assert(pthread_mutex_lock(&state_mutex) == 0);
+    assert(host_mutex_lock(&state_mutex) == 0);
     return 0;
 }
 
@@ -27,7 +30,7 @@ void spin_unlock_irqrestore(spinlock_t *lock, u64 flags)
 {
     (void)lock;
     (void)flags;
-    assert(pthread_mutex_unlock(&state_mutex) == 0);
+    assert(host_mutex_unlock(&state_mutex) == 0);
 }
 
 u16 net_checksum(const void *data, usize length)
@@ -57,12 +60,12 @@ ipv4_send_result_t ipv4_send(net_device_t *device, net_ipv4_t destination,
     assert(protocol == IPV4_PROTOCOL_ICMP);
     assert(payload != NULL && length == 8U);
     ipv4_send_calls++;
-    assert(pthread_mutex_lock(&transmit_mutex) == 0);
+    assert(host_mutex_lock(&transmit_mutex) == 0);
     transmit_entered = true;
-    assert(pthread_cond_broadcast(&transmit_condition) == 0);
+    assert(host_condition_broadcast(&transmit_condition) == 0);
     while (!transmit_release)
-        assert(pthread_cond_wait(&transmit_condition, &transmit_mutex) == 0);
-    assert(pthread_mutex_unlock(&transmit_mutex) == 0);
+        assert(host_condition_wait(&transmit_condition, &transmit_mutex) == 0);
+    assert(host_mutex_unlock(&transmit_mutex) == 0);
     return send_result;
 }
 
@@ -95,7 +98,7 @@ static void *start_request(void *argument)
 int main(void)
 {
     request_t request = {0};
-    pthread_t thread;
+    host_thread_t thread;
     net_ipv4_t source = {{192, 0, 2, 9}};
     net_ipv4_t observed_source = {{0}};
     u8 reply[8] = {0, 0, 0, 0, 0x12, 0x34, 0x56, 0x78};
@@ -103,22 +106,22 @@ int main(void)
     u64 received_at = 0;
 
     icmp_init();
-    assert(pthread_create(&thread, NULL, start_request, &request) == 0);
-    assert(pthread_mutex_lock(&transmit_mutex) == 0);
+    assert(host_thread_create(&thread, start_request, &request) == 0);
+    assert(host_mutex_lock(&transmit_mutex) == 0);
     while (!transmit_entered)
-        assert(pthread_cond_wait(&transmit_condition, &transmit_mutex) == 0);
-    assert(pthread_mutex_unlock(&transmit_mutex) == 0);
+        assert(host_condition_wait(&transmit_condition, &transmit_mutex) == 0);
+    assert(host_mutex_unlock(&transmit_mutex) == 0);
 
     u8 payload = 0;
     assert(icmp_echo_request(&request.device, request.destination,
                              0xabcdU, 1U, &payload, 0) ==
            ICMP_ECHO_REQUEST_FAILED);
 
-    assert(pthread_mutex_lock(&transmit_mutex) == 0);
+    assert(host_mutex_lock(&transmit_mutex) == 0);
     transmit_release = true;
-    assert(pthread_cond_broadcast(&transmit_condition) == 0);
-    assert(pthread_mutex_unlock(&transmit_mutex) == 0);
-    assert(pthread_join(thread, NULL) == 0);
+    assert(host_condition_broadcast(&transmit_condition) == 0);
+    assert(host_mutex_unlock(&transmit_mutex) == 0);
+    assert(host_thread_join(&thread) == 0);
     assert(request.result == ICMP_ECHO_REQUEST_SUBMITTED);
 
     icmp_receive(&request.device, source, request.destination,

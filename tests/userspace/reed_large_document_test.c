@@ -1,18 +1,29 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <time.h>
+#endif
 #include "../../userspace/reed/buffer.h"
 static usize decoded;
 static bool measured_codepoint(const reed_buffer_t *b,usize p,u32 *cp,usize *next)
 { decoded++;return reed_buffer_codepoint(b,p,cp,next); }
 #define reed_buffer_codepoint measured_codepoint
-#define main interaction_fixture_main
+#define REED_LARGE_DOCUMENT_TEST
 #include "reed_interaction_test.c"
-#undef main
+#undef REED_LARGE_DOCUMENT_TEST
 #undef reed_buffer_codepoint
 static double milliseconds(void)
 {
+#ifdef _WIN32
+    LARGE_INTEGER counter, frequency;
+    assert(QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0);
+    assert(QueryPerformanceCounter(&counter));
+    return (double)counter.QuadPart * 1000.0 / (double)frequency.QuadPart;
+#else
     struct timespec now;assert(timespec_get(&now,TIME_UTC)==TIME_UTC);
     return (double)now.tv_sec*1000.0+(double)now.tv_nsec/1000000.0;
+#endif
 }
 int main(int argc,char **argv)
 {

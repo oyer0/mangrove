@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise the production atomic process-CPU snapshot helper."""
 from pathlib import Path
+import os
 import re
 import subprocess
 import sys
@@ -24,7 +25,7 @@ function = source[match.start():end]
 
 fixture = r'''
 #include <assert.h>
-#include <pthread.h>
+#include "host_mutex.h"
 #include <stdint.h>
 #include <stdio.h>
 typedef uint32_t u32;
@@ -34,11 +35,11 @@ typedef struct kernel_thread {
     u32 running_cpu;
     struct kernel_thread *process_next;
 } kernel_thread_t;
-static pthread_mutex_t scheduler_lock = PTHREAD_MUTEX_INITIALIZER;
-static u64 spin_lock_irqsave(pthread_mutex_t *lock)
-{ assert(pthread_mutex_lock(lock) == 0); return 0; }
-static void spin_unlock_irqrestore(pthread_mutex_t *lock, u64 flags)
-{ (void)flags; assert(pthread_mutex_unlock(lock) == 0); }
+static host_mutex_t scheduler_lock = HOST_MUTEX_INITIALIZER;
+static u64 spin_lock_irqsave(host_mutex_t *lock)
+{ assert(host_mutex_lock(lock) == 0); return 0; }
+static void spin_unlock_irqrestore(host_mutex_t *lock, u64 flags)
+{ (void)flags; assert(host_mutex_unlock(lock) == 0); }
 ''' + function + r'''
 int main(void)
 {
@@ -66,10 +67,11 @@ with tempfile.TemporaryDirectory(prefix="mangrove-scheduler-cpu-") as directory:
     c_path = Path(directory) / "snapshot.c"
     binary = Path(directory) / "snapshot"
     c_path.write_text(fixture)
+    thread_flags = [] if os.name == "nt" else ["-pthread"]
     subprocess.run([CC, "-std=c17", "-Wall", "-Wextra", "-Werror",
-                    "-fsanitize=address,undefined", "-pthread", str(c_path),
+                    "-fsanitize=address,undefined", *thread_flags,
+                    "-I", str(ROOT / "tests/shared"), str(c_path),
                     "-o", str(binary)], check=True)
-    import os
     env = os.environ.copy()
     env["ASAN_OPTIONS"] = "detect_leaks=0"
     subprocess.run([str(binary)], check=True, env=env)

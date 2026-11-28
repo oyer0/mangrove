@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdatomic.h>
+#include "../shared/host_condition.h"
+#include "../shared/host_thread.h"
 #include <mg/net.h>
 #include <net/icmp.h>
 #include <net/net.h>
@@ -11,9 +12,153 @@
 #include <spinlock.h>
 #include "../../kernel/src/net/user.c"
 
-static pthread_mutex_t table_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t echo_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t echo_condition = PTHREAD_COND_INITIALIZER;
+#ifdef _WIN32
+/* MinGW retains unrelated network-management APIs beside the datagram-slot,
+ * ICMP and stream wrappers exercised here. Keep those fixture boundaries
+ * fail-closed so their accidental use cannot masquerade as a passing test. */
+#include <stdlib.h>
+
+static _Noreturn void unexpected_net_user_fixture_service(const char *name)
+{
+    fprintf(stderr, "unexpected network user fixture service: %s\n", name);
+    abort();
+}
+
+void net_config_clear(void)
+{
+    unexpected_net_user_fixture_service("net_config_clear");
+}
+
+void dns_reset(void)
+{
+    unexpected_net_user_fixture_service("dns_reset");
+}
+
+bool net_device_enabled(const net_device_t *device)
+{
+    (void)device;
+    unexpected_net_user_fixture_service("net_device_enabled");
+}
+
+void net_config_begin_dhcp(void)
+{
+    unexpected_net_user_fixture_service("net_config_begin_dhcp");
+}
+
+bool dhcp_acquire(net_device_t *device, dhcp_lease_t *lease)
+{
+    (void)device; (void)lease;
+    unexpected_net_user_fixture_service("dhcp_acquire");
+}
+
+bool net_config_apply_dhcp(const net_ipv4_t *address,
+                           const net_ipv4_t *netmask,
+                           const net_ipv4_t *gateway, bool has_gateway,
+                           const net_ipv4_t *dns, bool has_dns,
+                           const net_ipv4_t *server, u32 lease_seconds,
+                           u32 renewal_seconds, u32 rebinding_seconds)
+{
+    (void)address; (void)netmask; (void)gateway; (void)has_gateway;
+    (void)dns; (void)has_dns; (void)server; (void)lease_seconds;
+    (void)renewal_seconds; (void)rebinding_seconds;
+    unexpected_net_user_fixture_service("net_config_apply_dhcp");
+}
+
+bool udp_unregister_handler(u16 port, udp_handler_t handler)
+{
+    (void)port; (void)handler;
+    unexpected_net_user_fixture_service("udp_unregister_handler");
+}
+
+udp_register_result_t udp_register_handler(u16 port, udp_handler_t handler)
+{
+    (void)port; (void)handler;
+    unexpected_net_user_fixture_service("udp_register_handler");
+}
+
+const net_config_t *net_config(void)
+{
+    unexpected_net_user_fixture_service("net_config");
+}
+
+bool dns_resolve_a(net_device_t *device, const char *hostname,
+                   net_ipv4_t *address_out, dns_status_t *status_out)
+{
+    (void)device; (void)hostname; (void)address_out; (void)status_out;
+    unexpected_net_user_fixture_service("dns_resolve_a");
+}
+
+bool udp_transmit(net_device_t *device, net_ipv4_t source,
+                  net_ipv4_t destination, u16 source_port,
+                  u16 destination_port, const void *payload, usize length)
+{
+    (void)device; (void)source; (void)destination; (void)source_port;
+    (void)destination_port; (void)payload; (void)length;
+    unexpected_net_user_fixture_service("udp_transmit");
+}
+
+bool net_fill_interface(void *output, usize capacity, usize *count)
+{
+    (void)output; (void)capacity; (void)count;
+    unexpected_net_user_fixture_service("net_fill_interface");
+}
+
+bool net_fill_routes(void *output, usize capacity, usize *count)
+{
+    (void)output; (void)capacity; (void)count;
+    unexpected_net_user_fixture_service("net_fill_routes");
+}
+
+usize arp_snapshot(arp_snapshot_entry_t *entries, usize capacity)
+{
+    (void)entries; (void)capacity;
+    unexpected_net_user_fixture_service("arp_snapshot");
+}
+
+void net_config_mark_dhcp_attempt(bool rebinding)
+{
+    (void)rebinding;
+    unexpected_net_user_fixture_service("net_config_mark_dhcp_attempt");
+}
+
+bool dhcp_renew(net_device_t *device, const dhcp_lease_t *current,
+                bool rebinding, dhcp_lease_t *lease, bool *rejected)
+{
+    (void)device; (void)current; (void)rebinding; (void)lease;
+    (void)rejected;
+    unexpected_net_user_fixture_service("dhcp_renew");
+}
+
+void net_config_mark_dhcp_failure(void)
+{
+    unexpected_net_user_fixture_service("net_config_mark_dhcp_failure");
+}
+
+bool net_config_apply_manual(const net_ipv4_t *address, u8 prefix_length,
+                             const net_ipv4_t *gateway,
+                             const net_ipv4_t *dns)
+{
+    (void)address; (void)prefix_length; (void)gateway; (void)dns;
+    unexpected_net_user_fixture_service("net_config_apply_manual");
+}
+
+bool net_set_device_enabled(net_device_t *device, bool enabled)
+{
+    (void)device; (void)enabled;
+    unexpected_net_user_fixture_service("net_set_device_enabled");
+}
+
+bool net_config_load_persistent(net_persistent_config_t *output,
+                                const char **reason)
+{
+    (void)output; (void)reason;
+    unexpected_net_user_fixture_service("net_config_load_persistent");
+}
+#endif
+
+static host_mutex_t table_mutex = HOST_MUTEX_INITIALIZER;
+static host_mutex_t echo_mutex = HOST_MUTEX_INITIALIZER;
+static host_condition_t echo_condition = HOST_CONDITION_INITIALIZER;
 static net_device_t echo_device = {.generation = 1};
 static atomic_uint_fast64_t echo_clock = 100;
 static unsigned echo_requests;
@@ -154,7 +299,7 @@ void tcp_abort(tcp_connection_t *connection)
 u64 spin_lock_irqsave(spinlock_t *lock)
 {
     (void)lock;
-    assert(pthread_mutex_lock(&table_mutex) == 0);
+    assert(host_mutex_lock(&table_mutex) == 0);
     return 0;
 }
 
@@ -167,7 +312,7 @@ void spin_unlock_irqrestore(spinlock_t *lock, u64 flags)
 {
     (void)lock;
     (void)flags;
-    assert(pthread_mutex_unlock(&table_mutex) == 0);
+    assert(host_mutex_unlock(&table_mutex) == 0);
 }
 
 net_device_t *net_primary_device(void)
@@ -251,12 +396,12 @@ bool icmp_echo_reply_info(u16 identifier, u16 sequence, net_ipv4_t *source,
         if (received_at_ms) *received_at_ms = echo_reply_timestamp;
         return true;
     }
-    assert(pthread_mutex_lock(&echo_mutex) == 0);
+    assert(host_mutex_lock(&echo_mutex) == 0);
     echo_info_entered = true;
-    assert(pthread_cond_broadcast(&echo_condition) == 0);
+    assert(host_condition_broadcast(&echo_condition) == 0);
     while (!echo_info_release)
-        assert(pthread_cond_wait(&echo_condition, &echo_mutex) == 0);
-    assert(pthread_mutex_unlock(&echo_mutex) == 0);
+        assert(host_condition_wait(&echo_condition, &echo_mutex) == 0);
+    assert(host_mutex_unlock(&echo_mutex) == 0);
     return false;
 }
 
@@ -293,8 +438,8 @@ static void *run_echo(void *argument)
 int main(void)
 {
     reservation_t a = {0}, b = {0};
-    pthread_t first, second;
-    pthread_t echo_thread;
+    host_thread_t first, second;
+    host_thread_t echo_thread;
     echo_call_t echo = {0}, competing = {0};
     u32 held_slots[4];
     u16 held_ports[4];
@@ -307,10 +452,10 @@ int main(void)
     assert(datagram_reserve_slot(40000U, &slot, &port) == -1);
     datagram_release_reservation(held_slot, 40000U);
 
-    assert(pthread_create(&first, NULL, reserve_automatic, &a) == 0);
-    assert(pthread_create(&second, NULL, reserve_automatic, &b) == 0);
-    assert(pthread_join(first, NULL) == 0);
-    assert(pthread_join(second, NULL) == 0);
+    assert(host_thread_create(&first, reserve_automatic, &a) == 0);
+    assert(host_thread_create(&second, reserve_automatic, &b) == 0);
+    assert(host_thread_join(&first) == 0);
+    assert(host_thread_join(&second) == 0);
     assert(a.result == 1 && b.result == 1);
     assert(a.slot != b.slot && a.port != b.port);
     datagram_release_reservation(a.slot, a.port);
@@ -329,20 +474,20 @@ int main(void)
     echo.object.identifier = 7;
     competing.object.object.type = OBJECT_TYPE_NETWORK_ICMP;
     competing.object.identifier = 8;
-    assert(pthread_create(&echo_thread, NULL, run_echo, &echo) == 0);
-    assert(pthread_mutex_lock(&echo_mutex) == 0);
+    assert(host_thread_create(&echo_thread, run_echo, &echo) == 0);
+    assert(host_mutex_lock(&echo_mutex) == 0);
     while (!echo_info_entered)
-        assert(pthread_cond_wait(&echo_condition, &echo_mutex) == 0);
-    assert(pthread_mutex_unlock(&echo_mutex) == 0);
+        assert(host_condition_wait(&echo_condition, &echo_mutex) == 0);
+    assert(host_mutex_unlock(&echo_mutex) == 0);
     assert(net_user_icmp_echo(&competing.object.object,
                               &competing.destination, "y", 1, 100,
                               &competing.result) == MG_ERR_BUSY);
     assert(__atomic_load_n(&echo_requests, __ATOMIC_RELAXED) == 1U);
-    assert(pthread_mutex_lock(&echo_mutex) == 0);
+    assert(host_mutex_lock(&echo_mutex) == 0);
     echo_info_release = true;
-    assert(pthread_cond_broadcast(&echo_condition) == 0);
-    assert(pthread_mutex_unlock(&echo_mutex) == 0);
-    assert(pthread_join(echo_thread, NULL) == 0);
+    assert(host_condition_broadcast(&echo_condition) == 0);
+    assert(host_mutex_unlock(&echo_mutex) == 0);
+    assert(host_thread_join(&echo_thread) == 0);
     assert(echo.status == MG_ERR_TIMEOUT);
     assert(echo.result.sequence != 0U);
     assert(!__atomic_load_n(&icmp_echo_active, __ATOMIC_ACQUIRE));

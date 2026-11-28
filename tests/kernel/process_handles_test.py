@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 SOURCE = (ROOT / "kernel/src/process.c").read_text()
 
 
@@ -36,9 +37,11 @@ PREFIX = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <pthread.h>
-#include <sched.h>
-#include <time.h>
+#include "host_mutex.h"
+#include "host_condition.h"
+#include "host_thread.h"
+#include "host_barrier.h"
+#include "host_time.h"
 typedef uint64_t u64;
 typedef uint32_t u32;
 typedef uint16_t u16;
@@ -60,8 +63,8 @@ enum { PROCESS_STATE_ACTIVE = 1, PROCESS_STATE_TERMINATED = 2,
 #define MG_ERR_BUSY -5
 #define MG_ERR_SHUTDOWN -6
 #define MG_OK 0
-typedef pthread_mutex_t spinlock_t;
-typedef struct { pthread_mutex_t native; volatile unsigned waiters;
+typedef host_mutex_t spinlock_t;
+typedef struct { host_mutex_t native; volatile unsigned waiters;
                  bool track_waiters; } mutex_t;
 typedef struct kernel_object {
     kernel_object_type_t type;
@@ -97,24 +100,24 @@ static long allocation_countdown = -1;
 static _Atomic unsigned allocations, frees;
 static _Thread_local unsigned spin_depth;
 static bool pause_growth_allocation;
-static pthread_barrier_t *growth_allocation_entered, *growth_allocation_release;
+static host_barrier_t *growth_allocation_entered, *growth_allocation_release;
 static u64 spin_lock_irqsave(spinlock_t *lock)
-{ assert(pthread_mutex_lock(lock) == 0); spin_depth++; return 0; }
+{ assert(host_mutex_lock(lock) == 0); spin_depth++; return 0; }
 static void spin_unlock_irqrestore(spinlock_t *lock, u64 flags)
-{ (void)flags; assert(spin_depth); spin_depth--; assert(pthread_mutex_unlock(lock) == 0); }
+{ (void)flags; assert(spin_depth); spin_depth--; assert(host_mutex_unlock(lock) == 0); }
 static bool mutex_lock(mutex_t *mutex)
-{ __atomic_add_fetch(&mutex->waiters, 1U, __ATOMIC_RELEASE); int r=pthread_mutex_lock(&mutex->native); __atomic_sub_fetch(&mutex->waiters,1U,__ATOMIC_RELEASE); return r==0; }
+{ __atomic_add_fetch(&mutex->waiters, 1U, __ATOMIC_RELEASE); int r=host_mutex_lock(&mutex->native); __atomic_sub_fetch(&mutex->waiters,1U,__ATOMIC_RELEASE); return r==0; }
 static bool mutex_unlock(mutex_t *mutex)
-{ return pthread_mutex_unlock(&mutex->native)==0; }
+{ return host_mutex_unlock(&mutex->native)==0; }
 static void *kmalloc(usize size)
 {
     assert(spin_depth == 0);
     if (pause_growth_allocation) {
         pause_growth_allocation = false;
-        int r=pthread_barrier_wait(growth_allocation_entered);
-        assert(r==0||r==PTHREAD_BARRIER_SERIAL_THREAD);
-        r=pthread_barrier_wait(growth_allocation_release);
-        assert(r==0||r==PTHREAD_BARRIER_SERIAL_THREAD);
+        int r=host_barrier_wait(growth_allocation_entered);
+        assert(r==0||r==HOST_BARRIER_SERIAL_THREAD);
+        r=host_barrier_wait(growth_allocation_release);
+        assert(r==0||r==HOST_BARRIER_SERIAL_THREAD);
     }
     if (allocation_countdown == 0) { allocation_countdown = -1; return NULL; }
     if (allocation_countdown > 0) allocation_countdown--;
@@ -154,8 +157,8 @@ static void process_init_fixture(process_t *process)
     memset(process, 0, sizeof(*process));
     process->state = PROCESS_STATE_ACTIVE;
     process->launch_ready = true;
-    assert(pthread_mutex_init(&process->handle_lock, NULL) == 0);
-    assert(pthread_mutex_init(&process->handle_growth_mutex.native, NULL) == 0);
+    assert(host_mutex_init(&process->handle_lock) == 0);
+    assert(host_mutex_init(&process->handle_growth_mutex.native) == 0);
     process->handle_growth_mutex.track_waiters = true;
     process->handle_capacity = PROCESS_HANDLE_SLOTS_INITIAL;
     process->handle_table = kmalloc(process->handle_capacity *
@@ -177,14 +180,14 @@ static bool lookup_matches(process_t *process, process_handle_t handle,
 typedef struct {
     process_t *process;
     process_handle_t handle;
-    pthread_barrier_t attempted;
+    host_barrier_t attempted;
     _Atomic bool result;
 } close_job_t;
 static void *close_worker(void *opaque)
 {
     close_job_t *job = opaque;
-    int result = pthread_barrier_wait(&job->attempted);
-    assert(result == 0 || result == PTHREAD_BARRIER_SERIAL_THREAD);
+    int result = host_barrier_wait(&job->attempted);
+    assert(result == 0 || result == HOST_BARRIER_SERIAL_THREAD);
     job->result = process_handle_close(job->process, job->handle);
     return NULL;
 }
@@ -203,8 +206,8 @@ static void *grow_worker(void *opaque)
 }
 static void process_fini_fixture(process_t *process)
 {
-    assert(pthread_mutex_destroy(&process->handle_lock) == 0);
-    assert(pthread_mutex_destroy(&process->handle_growth_mutex.native) == 0);
+    assert(host_mutex_destroy(&process->handle_lock) == 0);
+    assert(host_mutex_destroy(&process->handle_growth_mutex.native) == 0);
 }
 int main(void)
 {
@@ -309,43 +312,43 @@ int main(void)
     process_init_fixture(&process);
     for(usize i=0;i<PROCESS_HANDLE_SLOTS_INITIAL;i++)
         assert(process_handle_install(&process,&object,OBJECT_RIGHT_READ,&handles[i]));
-    pthread_barrier_t allocation_entered,allocation_release;
-    assert(pthread_barrier_init(&allocation_entered,NULL,2)==0);
-    assert(pthread_barrier_init(&allocation_release,NULL,2)==0);
+    host_barrier_t allocation_entered,allocation_release;
+    assert(host_barrier_init(&allocation_entered,NULL,2)==0);
+    assert(host_barrier_init(&allocation_release,NULL,2)==0);
     int barrier_result;
     growth_allocation_entered=&allocation_entered;
     growth_allocation_release=&allocation_release;
     pause_growth_allocation=true;
     grow_job_t grow={.process=&process,.object=&object};
-    pthread_t growth_thread;
-    assert(pthread_create(&growth_thread,NULL,grow_worker,&grow)==0);
-    barrier_result=pthread_barrier_wait(&allocation_entered);
-    assert(barrier_result==0||barrier_result==PTHREAD_BARRIER_SERIAL_THREAD);
+    host_thread_t growth_thread;
+    assert(host_thread_create(&growth_thread, grow_worker,&grow)==0);
+    barrier_result=host_barrier_wait(&allocation_entered);
+    assert(barrier_result==0||barrier_result==HOST_BARRIER_SERIAL_THREAD);
     /* A lookup continues to retain from the published old table while the
        growth worker owns the writer mutex and is preparing its snapshot. */
     assert(lookup_matches(&process,handles[1],OBJECT_RIGHT_READ));
     close_job_t close={.process=&process,.handle=handles[0]};
-    assert(pthread_barrier_init(&close.attempted,NULL,2)==0);
-    pthread_t close_thread;
-    assert(pthread_create(&close_thread,NULL,close_worker,&close)==0);
-    barrier_result=pthread_barrier_wait(&close.attempted);
-    assert(barrier_result==0||barrier_result==PTHREAD_BARRIER_SERIAL_THREAD);
-    struct timespec deadline;
-    assert(clock_gettime(CLOCK_REALTIME,&deadline)==0);
-    deadline.tv_sec++;
+    assert(host_barrier_init(&close.attempted,NULL,2)==0);
+    host_thread_t close_thread;
+    assert(host_thread_create(&close_thread, close_worker,&close)==0);
+    barrier_result=host_barrier_wait(&close.attempted);
+    assert(barrier_result==0||barrier_result==HOST_BARRIER_SERIAL_THREAD);
+    uint64_t deadline_ms;
+    assert(host_monotonic_time_ms(&deadline_ms));
+    assert(deadline_ms <= UINT64_MAX - 1000U);
+    deadline_ms += 1000U;
     while(!__atomic_load_n(&process.handle_growth_mutex.waiters,
                             __ATOMIC_ACQUIRE)) {
-        struct timespec now;
-        assert(clock_gettime(CLOCK_REALTIME,&now)==0);
-        assert(now.tv_sec<deadline.tv_sec ||
-               (now.tv_sec==deadline.tv_sec && now.tv_nsec<deadline.tv_nsec));
-        sched_yield();
+        uint64_t now_ms;
+        assert(host_monotonic_time_ms(&now_ms));
+        assert(now_ms < deadline_ms);
+        host_thread_yield();
     }
     assert(!__atomic_load_n(&close.result,__ATOMIC_ACQUIRE));
-    barrier_result=pthread_barrier_wait(&allocation_release);
-    assert(barrier_result==0||barrier_result==PTHREAD_BARRIER_SERIAL_THREAD);
-    assert(pthread_join(growth_thread,NULL)==0);
-    assert(pthread_join(close_thread,NULL)==0);
+    barrier_result=host_barrier_wait(&allocation_release);
+    assert(barrier_result==0||barrier_result==HOST_BARRIER_SERIAL_THREAD);
+    assert(host_thread_join(&growth_thread)==0);
+    assert(host_thread_join(&close_thread)==0);
     growth_allocation_entered=growth_allocation_release=NULL;
     assert(grow.result&&close.result&&process.handle_capacity==32U);
     assert(lookup_matches(&process,grow.handle,OBJECT_RIGHT_READ));
@@ -353,9 +356,9 @@ int main(void)
     assert(__atomic_load_n(&object.ref_count,__ATOMIC_ACQUIRE)==1U);
     kfree(process.handle_table);
     process_fini_fixture(&process);
-    assert(pthread_barrier_destroy(&allocation_entered)==0&&
-           pthread_barrier_destroy(&allocation_release)==0&&
-           pthread_barrier_destroy(&close.attempted)==0);
+    assert(host_barrier_destroy(&allocation_entered)==0&&
+           host_barrier_destroy(&allocation_release)==0&&
+           host_barrier_destroy(&close.attempted)==0);
 
     assert(allocations == frees);
     puts("Process handles: retained lookups, coordinated growth/close, generation and exhaustion PASS");
@@ -367,6 +370,7 @@ int main(void)
         binary = folder / "test"
         subprocess.run([cc, "-std=gnu17", "-O1", "-g", "-Wall", "-Wextra",
             "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+            *THREAD_FLAGS, "-I", str(ROOT / "tests/shared"),
             str(fixture), "-o", str(binary)], check=True, cwd=ROOT, timeout=60)
         subprocess.run([str(binary)], check=True, cwd=ROOT, timeout=60,
             env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})

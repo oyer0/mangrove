@@ -30,12 +30,12 @@ def function(name):
 
 pre = r'''
 #include <assert.h>
-#include <pthread.h>
-#include <sched.h>
 #include <stdbool.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <host_condition.h>
+#include <host_thread.h>
 #include <types.h>
 #include <spinlock.h>
 #include <mangrove_errors.h>
@@ -43,9 +43,9 @@ pre = r'''
 
 typedef struct {bool alternate_active;u64 alternate_owner_pid;} terminal_state_t;
 static terminal_state_t terminal;
-static spinlock_t terminal_lock=PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t gate_lock=PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t gate_condition=PTHREAD_COND_INITIALIZER;
+static spinlock_t terminal_lock=HOST_MUTEX_INITIALIZER;
+static host_mutex_t gate_lock=HOST_MUTEX_INITIALIZER;
+static host_condition_t gate_condition=HOST_CONDITION_INITIALIZER;
 static bool pause_render,render_entered,allow_render;
 static _Atomic bool owner_change_lock_attempted,owner_change_done;
 static _Thread_local bool in_owner_change;
@@ -53,23 +53,23 @@ static _Thread_local u64 writer_pid;
 static char rendered[64];static u64 rendered_pid[64];static unsigned rendered_count;
 static bool terminal_process_controls_locked(u64 process_id);
 
-void spinlock_init(spinlock_t*l){assert(!pthread_mutex_init(l,NULL));}
+void spinlock_init(spinlock_t*l){assert(!host_mutex_init(l));}
 u64 spin_lock_irqsave(spinlock_t*l){
  if(in_owner_change&&l==&terminal_lock)
   atomic_store_explicit(&owner_change_lock_attempted,true,memory_order_release);
- assert(!pthread_mutex_lock(l));return 0;
+ assert(!host_mutex_lock(l));return 0;
 }
-void spin_unlock_irqrestore(spinlock_t*l,u64 f){(void)f;assert(!pthread_mutex_unlock(l));}
+void spin_unlock_irqrestore(spinlock_t*l,u64 f){(void)f;assert(!host_mutex_unlock(l));}
 static void terminal_overlay_clear_locked(bool redraw){(void)redraw;}
 static void terminal_begin_batch_locked(void){}
 static void terminal_end_batch_locked(bool flush){(void)flush;}
 static void terminal_putc_locked(char c){
  assert(terminal_process_controls_locked(writer_pid));
  if(pause_render&&!render_entered){
-  assert(!pthread_mutex_lock(&gate_lock));render_entered=true;
-  assert(!pthread_cond_broadcast(&gate_condition));
-  while(!allow_render)assert(!pthread_cond_wait(&gate_condition,&gate_lock));
-  assert(!pthread_mutex_unlock(&gate_lock));
+  assert(!host_mutex_lock(&gate_lock));render_entered=true;
+  assert(!host_condition_broadcast(&gate_condition));
+  while(!allow_render)assert(!host_condition_wait(&gate_condition,&gate_lock));
+  assert(!host_mutex_unlock(&gate_lock));
  }
  assert(rendered_count<sizeof(rendered));
  rendered[rendered_count]=c;rendered_pid[rendered_count]=writer_pid;rendered_count++;
@@ -91,20 +91,20 @@ static void *acquire_alternate(void *unused){
  atomic_store_explicit(&owner_change_done,true,memory_order_release);return NULL;
 }
 int main(void){
- writer_t normal={.pid=1};pthread_t writer_thread,owner_thread;
- pause_render=true;assert(!pthread_create(&writer_thread,NULL,writer,&normal));
- assert(!pthread_mutex_lock(&gate_lock));
- while(!render_entered)assert(!pthread_cond_wait(&gate_condition,&gate_lock));
- assert(!pthread_mutex_unlock(&gate_lock));
- assert(!pthread_create(&owner_thread,NULL,acquire_alternate,NULL));
+ writer_t normal={.pid=1};host_thread_t writer_thread,owner_thread;
+ pause_render=true;assert(!host_thread_create(&writer_thread,writer,&normal));
+ assert(!host_mutex_lock(&gate_lock));
+ while(!render_entered)assert(!host_condition_wait(&gate_condition,&gate_lock));
+ assert(!host_mutex_unlock(&gate_lock));
+ assert(!host_thread_create(&owner_thread,acquire_alternate,NULL));
  while(!atomic_load_explicit(&owner_change_lock_attempted,memory_order_acquire))
-  sched_yield();
+  host_thread_yield();
  assert(!atomic_load_explicit(&owner_change_done,memory_order_acquire));
  /* Ownership cannot change mid-write after the transition has actually
   * attempted to acquire terminal_lock. */
- assert(!pthread_mutex_lock(&gate_lock));allow_render=true;
- assert(!pthread_cond_broadcast(&gate_condition));assert(!pthread_mutex_unlock(&gate_lock));
- assert(!pthread_join(writer_thread,NULL));assert(!pthread_join(owner_thread,NULL));
+ assert(!host_mutex_lock(&gate_lock));allow_render=true;
+ assert(!host_condition_broadcast(&gate_condition));assert(!host_mutex_unlock(&gate_lock));
+ assert(!host_thread_join(&writer_thread));assert(!host_thread_join(&owner_thread));
  assert(normal.result==3&&rendered_count==3);
  for(unsigned i=0;i<3;i++)assert(rendered_pid[i]==1);
 
@@ -129,8 +129,8 @@ int main(void){
 
 with tempfile.TemporaryDirectory(prefix='mangrove-terminal-owner-') as directory:
     temp = Path(directory)
-    (temp / 'spinlock.h').write_text('#pragma once\n#include <pthread.h>\n#include <types.h>\n'
-                                     'typedef pthread_mutex_t spinlock_t;\n'
+    (temp / 'spinlock.h').write_text('#pragma once\n#include <host_mutex.h>\n#include <types.h>\n'
+                                     'typedef host_mutex_t spinlock_t;\n'
                                      'void spinlock_init(spinlock_t*);\n'
                                      'u64 spin_lock_irqsave(spinlock_t*);\n'
                                      'void spin_unlock_irqrestore(spinlock_t*,u64);\n')
@@ -141,11 +141,15 @@ with tempfile.TemporaryDirectory(prefix='mangrove-terminal-owner-') as directory
     source_text = pre + is_owner + controls + write + post
     cfile = temp / 'test.c';cfile.write_text(source_text)
     binary = temp / 'test'
-    subprocess.run([sys.argv[1] if len(sys.argv)>1 else 'cc','-std=gnu17',
-                    '-Wall','-Wextra','-Werror','-pthread',
+    command = [sys.argv[1] if len(sys.argv)>1 else 'cc','-std=gnu17',
+                    '-Wall','-Wextra','-Werror',
                     '-fsanitize=address,undefined','-I',str(temp),
+                    '-I',str(ROOT/'tests/shared'),
                     '-I',str(ROOT/'kernel/include'),
                     '-I',str(ROOT/'include'),'-idirafter',str(ROOT/'libc/include'),
-                    str(cfile),'-o',str(binary)],check=True)
+                    str(cfile),'-o',str(binary)]
+    if sys.platform != 'win32':
+        command.insert(4, '-pthread')
+    subprocess.run(command,check=True)
     subprocess.run([str(binary)],check=True,timeout=30,
                    env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})

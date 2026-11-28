@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
-#include <pthread.h>
-#include <sched.h>
 #include <stdio.h>
 #include <string.h>
+#include "../shared/host_mutex.h"
+#include "../shared/host_thread.h"
 #include <drivers/input/keyboard.h>
 #include <acpi.h>
 #include <console.h>
@@ -16,7 +16,8 @@
 void spinlock_init(spinlock_t *lock) { __atomic_store_n(&lock->value,0,__ATOMIC_RELAXED); }
 u64 spin_lock_irqsave(spinlock_t *lock)
 {
-    while (__atomic_exchange_n(&lock->value,1,__ATOMIC_ACQUIRE)) sched_yield();
+    while (__atomic_exchange_n(&lock->value,1,__ATOMIC_ACQUIRE))
+        host_thread_yield();
     return 0;
 }
 void spin_unlock_irqrestore(spinlock_t *lock, u64 flags)
@@ -115,7 +116,7 @@ void outb(u16 port, u8 byte)
 }
 
 static bool raw = true;
-static pthread_mutex_t events_lock = PTHREAD_MUTEX_INITIALIZER;
+static host_mutex_t events_lock = HOST_MUTEX_INITIALIZER;
 static terminal_key_event_t events[32768];
 static unsigned event_count, discard_count, interrupts, cooked_count;
 static char cooked[8192];
@@ -125,11 +126,11 @@ void console_discard_key_repeats(u32 key) { assert(key); discard_count++; }
 void console_input(char c) { assert(cooked_count < sizeof(cooked)); cooked[cooked_count++]=c; }
 void console_input_key_event_flags(u32 key, u32 mods, u32 cp, u32 flags)
 {
-    pthread_mutex_lock(&events_lock);
+    host_mutex_lock(&events_lock);
     assert(event_count < sizeof(events)/sizeof(events[0]));
     events[event_count++] = (terminal_key_event_t){
         .keycode=key,.modifiers=mods,.codepoint=cp,.flags=flags};
-    pthread_mutex_unlock(&events_lock);
+    host_mutex_unlock(&events_lock);
 }
 
 #include "../../kernel/src/irq.c"
@@ -248,9 +249,10 @@ int main(void)
     SEND(0x23,0xA3,0x12,0x92,0x26,0xA6,0x19,0x99,0x1C,0x9C);
     assert(cooked_count==5 && !memcmp(cooked,"help\n",5));
     reset();start();
-    pthread_t usb;assert(!pthread_create(&usb,NULL,usb_reports,NULL));
+    host_thread_t usb;
+    assert(!host_thread_create(&usb,usb_reports,NULL));
     for (unsigned i=0;i<1000;i++) { SEND(0x1E,0x9E); }
-    assert(!pthread_join(usb,NULL));
+    assert(!host_thread_join(&usb));
     assert(event_count==2000); /* one event per transport make, no duplication */
 
     /* One AUX byte must not wedge the shared output buffer after g. IRQ12

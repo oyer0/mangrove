@@ -82,8 +82,8 @@ mg_result_t process_sleep_ms(u64 milliseconds)
     return MG_OK;
 }
 
-long mg_syscall(unsigned long number, unsigned long arg0,
-                unsigned long arg1, unsigned long arg2)
+intptr_t mg_syscall(uintptr_t number, uintptr_t arg0,
+                    uintptr_t arg1, uintptr_t arg2)
 {
     mg_net_request_t *request = (mg_net_request_t *)arg0;
     assert(number == 23U && !arg1 && !arg2);

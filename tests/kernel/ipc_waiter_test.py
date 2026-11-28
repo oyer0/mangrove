@@ -4,7 +4,6 @@
 from pathlib import Path
 import os
 import re
-import resource
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -104,6 +103,22 @@ int main(int argc,char**argv){mg_ipc_received_t received;
  reset();mg_ipc_message_t message={.version=MG_IPC_PROTOCOL_VERSION,.type=1},reply;assert(ipc_kernel_request(&client,1,&message,&reply)==MG_OK);assert(!client.ipc_outstanding&&!receiver.event_wake_pending);f=ipc_irq_save();reply_context.request->context_live=false;request_maybe_free(reply_context.request);ipc_irq_restore(f);request_reclaim_retired();
  assert(!depth&&host_if);puts("IPC production wait loops: running/blocked wake, reply-before-block, timed receive, overflow, cancellation, endpoint loss, competing receiver and registration cleanup PASS");return 0;}
 '''
+if os.name == "nt":
+    code += r'''
+/* These registration/authorization paths are retained by the PE linker but
+ * outside this waiter-state fixture. Fail if they are ever reached. */
+bool identity_credentials_valid(const process_credentials_t *credentials)
+{ (void)credentials; abort(); }
+bool identity_credentials_has_privilege(
+    const process_credentials_t *credentials, identity_privilege_t privilege)
+{ (void)credentials; (void)privilege; abort(); }
+bool service_definition_lookup(u32 id,
+                               const kernel_service_definition_t **definition)
+{ (void)id; (void)definition; abort(); }
+'''
+libc_include_flags = (['-idirafter', str(ROOT / 'libc/include')]
+                      if os.name == 'nt' else
+                      ['-I' + str(ROOT / 'libc/include')])
 with HostFixture('ipc-waiter') as fixture:
     source = fixture.path / 'ipc_waiter.c'
     binary = fixture.path / 'ipc_waiter'
@@ -112,10 +127,12 @@ with HostFixture('ipc-waiter') as fixture:
                  '-Wno-unused-function', '-Wno-unused-variable', '-fno-builtin',
                  '-fsanitize=address,undefined', '-ffunction-sections', '-fdata-sections',
                  '-I'+str(ROOT/'kernel/include'), '-I'+str(ROOT/'include'),
-                 '-I'+str(ROOT/'libc/include'), str(source), '-Wl,--gc-sections',
+                 *libc_include_flags, str(source), '-Wl,--gc-sections',
                  '-o', str(binary)])
     print(fixture.run([str(binary)], env={**os.environ, 'ASAN_OPTIONS':'detect_leaks=0'}).stdout, end='')
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if os.name != "nt":
+        import resource
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     failure = fixture.run([str(binary), "live-wake-failure"], check=False,
         env={**os.environ, 'ASAN_OPTIONS':'detect_leaks=0'})
     assert failure.returncode != 0 and 'live registered waiter' in failure.stderr

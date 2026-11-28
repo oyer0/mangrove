@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
-#include <pthread.h>
 #include <stdio.h>
+#include "host_thread.h"
 #include "../../kernel/src/clocksource.c"
 
 static volatile u64 published;
@@ -18,7 +18,7 @@ int main(void)
 {
     clocksource_counter_state_t state = {0};
     u64 extended = 0;
-    pthread_t workers[4];
+    host_thread_t workers[4];
 
     assert(clocksource_select(true, true, true, true) == CLOCKSOURCE_HPET);
     assert(clocksource_select(true, false, true, true) ==
@@ -48,10 +48,10 @@ int main(void)
     assert(!clocksource_extend_counter(&state, 0, 0, &extended));
 
     for (uintptr_t i = 0; i < 4; i++)
-        assert(!pthread_create(&workers[i], NULL, publish_range,
-                               (void *)(i * 100000U)));
+        assert(!host_thread_create(&workers[i], publish_range,
+                                   (void *)(i * 100000U)));
     for (unsigned i = 0; i < 4; i++)
-        assert(!pthread_join(workers[i], NULL));
+        assert(!host_thread_join(&workers[i]));
     assert(published == 310000U);
     assert(clocksource_publish_max(&published, 9U) == 310000U);
 

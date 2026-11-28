@@ -7,9 +7,12 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 sys.path.insert(0, str(ROOT / "tests/shared"))
 from host_fixture import HostFixture
 CC = sys.argv[1] if len(sys.argv) > 1 else "cc"
+ELF_CC = sys.argv[2] if len(sys.argv) > 2 else CC
+ELF_OBJDUMP = sys.argv[3] if len(sys.argv) > 3 else "objdump"
 
 
 def extract(path, name):
@@ -52,15 +55,16 @@ with HostFixture("user-context") as workspace:
     binary = folder / "user_context_test"
     cfile.write_text('#include "' + str(ROOT / "tests/kernel/process_cleanup_fixture.h") + '"\n' + fixture)
     workspace.run([CC, "-std=gnu17", "-O1", "-g", "-Wall", "-Wextra",
-        "-Werror", "-fsanitize=address,undefined", "-pthread",
+        "-Werror", "-fsanitize=address,undefined", *THREAD_FLAGS,
+        "-I", str(ROOT / "tests/shared"),
         str(cfile), "-o", str(binary)], check=True)
     workspace.run([str(binary)], check=True,
                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
     obj = folder / "ring3.o"
-    workspace.run([CC, "-m64", "-c", str(ROOT / "kernel/src/ring3.s"),
+    workspace.run([ELF_CC, "-m64", "-c", str(ROOT / "kernel/src/ring3.s"),
                     "-o", str(obj)], check=True)
-    disassembly = workspace.run(["objdump", "-d", str(obj)], check=True,
+    disassembly = workspace.run([ELF_OBJDUMP, "-d", str(obj)], check=True,
         ).stdout.lower()
     assert "iretq" in disassembly
     assert "wrmsr" in disassembly and "c0000100" in disassembly

@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import ast,re,os,subprocess,sys,tempfile
 R=Path(__file__).resolve().parents[2]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 sys.path.insert(0, str(R / "tests/shared"))
 from host_fixture import HostFixture
 CC=sys.argv[1] if len(sys.argv)>1 else 'gcc'
@@ -35,7 +36,7 @@ p=p.replace('freed_threads++;return true;', 'freed_threads++;free(thread);return
 p=p.replace('static kernel_thread_t *process_cleanup_worker=&cleanup_worker_thread;\nstatic bool process_cleanup_worker_wake(process_t *process)\n{assert(process);cleanup_wake_calls++;return true;}\nstatic void process_reap_session_members(mg_session_id_t session_id)\n{assert(session_id==PROCESS_NO_SESSION);}', 'static kernel_thread_t *process_cleanup_worker=(kernel_thread_t *)1;\nstatic bool process_cleanup_worker_wake(process_t *process)\n{assert(process);cleanup_wake_calls++;return true;}\nstatic void process_reap_session_members(mg_session_id_t session_id)\n{assert(session_id==PROCESS_NO_SESSION);}')
 p=re.sub(r'static bool process_cleanup_worker_run_once\(void\);\nstatic bool run_cleanup_worker_once\(process_t \*process\)\n\{.*?\}\n','',p,flags=re.S)
 p=p.replace('static void spin_unlock_irqrestore(spinlock_t *lock,u64 flags)', 'static void remote_collect(void);\nstatic bool remote_armed;\nstatic void spin_unlock_irqrestore(spinlock_t *lock,u64 flags)')
-p=p.replace('{(void)flags;assert(pthread_mutex_unlock(lock)==0);}', '{(void)flags;assert(pthread_mutex_unlock(lock)==0); if(lock==&scheduler_lock&&remote_armed){remote_armed=false;remote_collect();}}')
+p=p.replace('{(void)flags;assert(host_mutex_unlock(lock)==0);}', '{(void)flags;assert(host_mutex_unlock(lock)==0); if(lock==&scheduler_lock&&remote_armed){remote_armed=false;remote_collect();}}')
 p+='\nstatic bool process_cleanup_exit_resources(process_t *process)\n{(void)process;return false;}\n'
 p+=r'''
 #define MSR_IA32_FS_BASE 0xc0000100U
@@ -141,6 +142,7 @@ with HostFixture("scheduler-handoff-lifetime") as workspace:
  env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'}
  workspace.run([CC,'-std=gnu17','-g','-O1','-Wall','-Wextra',
      '-Wno-unused-function','-Wno-unused-variable','-Werror',
-     '-fsanitize=address,undefined','-pthread',str(source),'-o',str(binary)],
+     '-fsanitize=address,undefined',*THREAD_FLAGS,'-I',str(R / 'tests/shared'),
+     str(source),'-o',str(binary)],
      check=True,env=env)
  workspace.run([str(binary)],check=True,env=env,timeout=10)

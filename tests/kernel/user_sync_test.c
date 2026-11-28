@@ -2,13 +2,177 @@
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <errno.h>
-#include <pthread.h>
-#include <sched.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+
+#ifdef _WIN32
+#include "../shared/host_condition.h"
+#include "../shared/host_mutex.h"
+#include "../shared/host_thread.h"
+
+#ifndef CLOCK_MONOTONIC
+#define CLOCK_MONOTONIC 1
+#endif
+
+typedef host_mutex_t pthread_mutex_t;
+typedef host_condition_t pthread_cond_t;
+typedef host_thread_t pthread_t;
+typedef int pthread_condattr_t;
+#define MANGROVE_USER_SYNC_HOST_TYPES 1
+
+#define PTHREAD_MUTEX_INITIALIZER HOST_MUTEX_INITIALIZER
+#define PTHREAD_COND_INITIALIZER HOST_CONDITION_INITIALIZER
+
+/* The fixture requests CLOCK_MONOTONIC for every timed condition variable.
+ * Windows condition variables take relative waits, so the timed wrapper below
+ * converts that same absolute monotonic deadline to a relative timeout. */
+static inline int fixture_condattr_init(pthread_condattr_t *attribute)
+{
+    *attribute = 0;
+    return 0;
+}
+
+static inline int fixture_condattr_setclock(pthread_condattr_t *attribute,
+                                            int clock_id)
+{
+    if (clock_id != CLOCK_MONOTONIC)
+        return EINVAL;
+    *attribute = clock_id;
+    return 0;
+}
+
+static inline int fixture_condattr_destroy(pthread_condattr_t *attribute)
+{
+    (void)attribute;
+    return 0;
+}
+
+static inline int fixture_clock_gettime(int clock_id, struct timespec *time)
+{
+    LARGE_INTEGER frequency;
+    LARGE_INTEGER counter;
+    if (clock_id != CLOCK_MONOTONIC ||
+        !QueryPerformanceFrequency(&frequency) ||
+        !QueryPerformanceCounter(&counter) || frequency.QuadPart <= 0) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    uint64_t ticks = (uint64_t)counter.QuadPart;
+    uint64_t ticks_per_second = (uint64_t)frequency.QuadPart;
+    time->tv_sec = (time_t)(ticks / ticks_per_second);
+    time->tv_nsec = (long)(((ticks % ticks_per_second) * 1000000000ULL) /
+                           ticks_per_second);
+    return 0;
+}
+
+static inline uint64_t fixture_deadline_remaining_ms(
+    const struct timespec *deadline)
+{
+    struct timespec now;
+    if (fixture_clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+        return 0;
+
+    int64_t seconds = (int64_t)deadline->tv_sec - (int64_t)now.tv_sec;
+    int64_t nanoseconds = (int64_t)deadline->tv_nsec - (int64_t)now.tv_nsec;
+    if (nanoseconds < 0) {
+        seconds--;
+        nanoseconds += 1000000000LL;
+    }
+    if (seconds < 0 || (seconds == 0 && nanoseconds <= 0))
+        return 0;
+
+    uint64_t whole_seconds = (uint64_t)seconds;
+    if (whole_seconds > UINT64_MAX / 1000ULL)
+        return UINT64_MAX;
+    uint64_t milliseconds = whole_seconds * 1000ULL;
+    uint64_t fractional_ms =
+        ((uint64_t)nanoseconds + 999999ULL) / 1000000ULL;
+    if (milliseconds > UINT64_MAX - fractional_ms)
+        return UINT64_MAX;
+    return milliseconds + fractional_ms;
+}
+
+static inline int fixture_condition_timedwait(
+    pthread_cond_t *condition, pthread_mutex_t *mutex,
+    const struct timespec *deadline)
+{
+    for (;;) {
+        uint64_t remaining_ms = fixture_deadline_remaining_ms(deadline);
+        DWORD timeout = remaining_ms > (uint64_t)MAXDWORD ? MAXDWORD :
+                        (DWORD)remaining_ms;
+        if (SleepConditionVariableSRW(condition, mutex, timeout, 0))
+            return 0;
+
+        DWORD error = GetLastError();
+        if (error != ERROR_TIMEOUT)
+            return EINVAL;
+        if (fixture_deadline_remaining_ms(deadline) == 0)
+            return ETIMEDOUT;
+    }
+}
+
+static inline int fixture_mutex_init(pthread_mutex_t *mutex,
+                                     const void *attributes)
+{
+    (void)attributes;
+    return host_mutex_init(mutex);
+}
+
+static inline int fixture_cond_init(pthread_cond_t *condition,
+                                    const pthread_condattr_t *attributes)
+{
+    if (attributes && *attributes != CLOCK_MONOTONIC)
+        return EINVAL;
+    return host_condition_init(condition);
+}
+
+static inline int fixture_thread_create(
+    pthread_t *thread, const void *attributes,
+    void *(*entry)(void *), void *argument)
+{
+    (void)attributes;
+    return host_thread_create(thread, entry, argument);
+}
+
+static inline int fixture_thread_join(pthread_t *thread, void **result)
+{
+    (void)result;
+    return host_thread_join(thread);
+}
+
+#define pthread_mutex_init(mutex, attributes) \
+    fixture_mutex_init((mutex), (attributes))
+#define pthread_mutex_lock(mutex) host_mutex_lock(mutex)
+#define pthread_mutex_trylock(mutex) host_mutex_trylock(mutex)
+#define pthread_mutex_unlock(mutex) host_mutex_unlock(mutex)
+#define pthread_mutex_destroy(mutex) host_mutex_destroy(mutex)
+#define pthread_condattr_init(attribute) fixture_condattr_init(attribute)
+#define pthread_condattr_setclock(attribute, clock_id) \
+    fixture_condattr_setclock((attribute), (clock_id))
+#define pthread_condattr_destroy(attribute) \
+    fixture_condattr_destroy(attribute)
+#define pthread_cond_init(condition, attributes) \
+    fixture_cond_init((condition), (attributes))
+#define pthread_cond_wait(condition, mutex) \
+    host_condition_wait((condition), (mutex))
+#define pthread_cond_timedwait(condition, mutex, deadline) \
+    fixture_condition_timedwait((condition), (mutex), (deadline))
+#define pthread_cond_signal(condition) host_condition_signal(condition)
+#define pthread_cond_broadcast(condition) host_condition_broadcast(condition)
+#define pthread_cond_destroy(condition) host_condition_destroy(condition)
+#define pthread_create(thread, attributes, entry, argument) \
+    fixture_thread_create((thread), (attributes), (entry), (argument))
+#define pthread_join(thread, result) fixture_thread_join(&(thread), (result))
+#define clock_gettime(clock_id, time) fixture_clock_gettime((clock_id), (time))
+#define sched_yield() host_thread_yield()
+#else
+#include <pthread.h>
+#include <sched.h>
+#endif
 
 #include <mg/sync.h>
 #include <user_sync.h>
@@ -270,8 +434,8 @@ static void current_context(process_t *process, kernel_thread_t *thread)
     current_thread = thread;
 }
 
-long mg_syscall(unsigned long number, unsigned long arg0,
-                unsigned long arg1, unsigned long arg2)
+intptr_t mg_syscall(uintptr_t number, uintptr_t arg0,
+                    uintptr_t arg1, uintptr_t arg2)
 {
     if (number == 106UL) {
         fail_pthread(pthread_mutex_lock(&gate_lock));
@@ -283,12 +447,12 @@ long mg_syscall(unsigned long number, unsigned long arg0,
             gate_enabled = false;
         }
         fail_pthread(pthread_mutex_unlock(&gate_lock));
-        return (long)user_sync_wait_u32(
+        return (intptr_t)user_sync_wait_u32(
             current_process, current_thread, (volatile u32 *)(uintptr_t)arg0,
             (u32)arg1, (u64)arg2);
     }
     if (number == 107UL)
-        return (long)user_sync_wake_u32(
+        return (intptr_t)user_sync_wake_u32(
             current_process, (volatile u32 *)(uintptr_t)arg0, (u32)arg1);
     abort();
 }

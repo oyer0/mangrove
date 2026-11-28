@@ -7,6 +7,13 @@
 
 void kprint_debug(const char *format, ...) { (void)format; }
 
+void *phys_to_virt(phys_addr_t physical)
+{
+    (void)physical;
+    assert(false && "ACPI physical-table mapping is outside this parser fixture");
+    return NULL;
+}
+
 int main(void)
 {
     u8 bytes[276] = {0};

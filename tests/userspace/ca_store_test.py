@@ -121,8 +121,9 @@ def main():
             assert ca_store.import_bundle(source_bundle) == manifest
             assert ca_store.verify_store() == manifest
             assert (imported_store / ca_store.BUNDLE_NAME).read_bytes() == bundle
-            assert (imported_store / ca_store.BUNDLE_NAME).stat().st_mode & 0o777 == 0o644
-            assert (imported_store / ca_store.MANIFEST_NAME).stat().st_mode & 0o777 == 0o644
+            if os.name != "nt":
+                assert (imported_store / ca_store.BUNDLE_NAME).stat().st_mode & 0o777 == 0o644
+                assert (imported_store / ca_store.MANIFEST_NAME).stat().st_mode & 0o777 == 0o644
         finally:
             ca_store.STORE = original_store
 
@@ -219,8 +220,12 @@ def main():
         assert owner_conflict.read_bytes() == before
 
     print("CA store: 118 parsed Mozilla roots, fail-closed validation, "
-          "system ownership/read-only permissions, fresh and incremental "
-          "MGFS installation passed")
+          "fresh and incremental MGFS installation passed")
+    if os.name == "nt":
+        print("Windows note: POSIX host-file mode-bit assertions are unavailable; "
+              "MGFS ownership and read-only permission assertions still ran")
+    else:
+        print("Host-file mode bits and MGFS ownership/permissions passed")
 
 
 if __name__ == "__main__":

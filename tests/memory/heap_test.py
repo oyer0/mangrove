@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise production heap functions with host PMM/VMM and lock adapters."""
 from pathlib import Path
+import os
 import re
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests/shared"))
+from windows_process import run_without_error_dialogs
 CC = sys.argv[1] if len(sys.argv) > 1 else "cc"
 
 
@@ -33,8 +36,18 @@ def function(path, name):
 COMMON = r"""
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
+#ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <malloc.h>
+#include <time.h>
+#else
 #include <pthread.h>
 #include <sched.h>
+#endif
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -42,9 +55,99 @@ COMMON = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <sys/wait.h>
+#endif
 #include <time.h>
+#ifdef _WIN32
+#include <process.h>
+#else
 #include <unistd.h>
+#endif
+#ifdef _WIN32
+typedef SRWLOCK pthread_mutex_t;
+typedef CONDITION_VARIABLE pthread_cond_t;
+typedef HANDLE pthread_t;
+typedef void *(*pthread_start_routine_t)(void *);
+typedef struct { pthread_start_routine_t start; void *argument; }
+    pthread_start_context_t;
+WINBASEAPI VOID WINAPI InitializeSRWLock(PSRWLOCK lock);
+WINBASEAPI VOID WINAPI AcquireSRWLockExclusive(PSRWLOCK lock);
+WINBASEAPI VOID WINAPI ReleaseSRWLockExclusive(PSRWLOCK lock);
+WINBASEAPI VOID WINAPI InitializeConditionVariable(
+    PCONDITION_VARIABLE condition);
+WINBASEAPI VOID WINAPI WakeAllConditionVariable(
+    PCONDITION_VARIABLE condition);
+WINBASEAPI WINBOOL WINAPI SleepConditionVariableSRW(
+    PCONDITION_VARIABLE condition, PSRWLOCK lock, DWORD timeout, ULONG flags);
+#define PTHREAD_MUTEX_INITIALIZER SRWLOCK_INIT
+#define PTHREAD_COND_INITIALIZER CONDITION_VARIABLE_INIT
+static DWORD WINAPI pthread_start_trampoline(void *argument)
+{
+    pthread_start_context_t context = *(pthread_start_context_t *)argument;
+    free(argument);
+    (void)context.start(context.argument);
+    return 0U;
+}
+static int pthread_create(pthread_t *thread, const void *attributes,
+                          pthread_start_routine_t start, void *argument)
+{
+    (void)attributes;
+    pthread_start_context_t *context = malloc(sizeof(*context));
+    if (!context) return ERROR_NOT_ENOUGH_MEMORY;
+    context->start = start;
+    context->argument = argument;
+    *thread = CreateThread(NULL, 0U, pthread_start_trampoline, context,
+                           0U, NULL);
+    if (!*thread) {
+        DWORD error = GetLastError();
+        free(context);
+        return (int)error;
+    }
+    return 0;
+}
+static int pthread_join(pthread_t thread, void **result)
+{
+    (void)result;
+    DWORD wait = WaitForSingleObject(thread, INFINITE);
+    DWORD error = wait == WAIT_OBJECT_0 ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(thread);
+    return (int)error;
+}
+static int pthread_mutex_init(pthread_mutex_t *mutex, const void *attributes)
+{
+    (void)attributes;
+    InitializeSRWLock(mutex);
+    return 0;
+}
+static int pthread_mutex_destroy(pthread_mutex_t *mutex)
+{
+    (void)mutex;
+    return 0;
+}
+static int pthread_mutex_lock(pthread_mutex_t *mutex)
+{
+    AcquireSRWLockExclusive(mutex);
+    return 0;
+}
+static int pthread_mutex_unlock(pthread_mutex_t *mutex)
+{
+    ReleaseSRWLockExclusive(mutex);
+    return 0;
+}
+static int pthread_cond_wait(pthread_cond_t *condition,
+                             pthread_mutex_t *mutex)
+{
+    return SleepConditionVariableSRW(condition, mutex, INFINITE, 0U)
+        ? 0 : (int)GetLastError();
+}
+static int pthread_cond_broadcast(pthread_cond_t *condition)
+{
+    WakeAllConditionVariable(condition);
+    return 0;
+}
+static void sched_yield(void) { (void)SwitchToThread(); }
+#endif
 typedef uint64_t u64; typedef uint32_t u32; typedef uint8_t u8;
 typedef size_t usize; typedef uint64_t phys_addr_t;
 typedef uint64_t virt_addr_t;
@@ -151,6 +254,16 @@ static u64 mock_heap_range_next_generation;
 static _Atomic u32 vmm_unmap_calls, vmm_release_calls;
 static _Atomic u64 heap_lock_total_ns, heap_lock_max_ns;
 static bool panic_child_exit;
+#ifdef _WIN32
+static bool panic_replay_child;
+static u32 panic_control_target, panic_control_current;
+static DWORD WINAPI panic_child_timeout(void *unused) {
+    (void)unused;
+    Sleep(2000U);
+    ExitProcess(124U);
+    return 0U;
+}
+#endif
 static _Thread_local bool fixture_interrupts_enabled = true;
 static _Thread_local u32 fixture_spinlock_depth;
 static bool heap_bootstrap_growth_open;
@@ -166,9 +279,19 @@ static bool heap_interrupts_enabled(void);
 static u32 heap_owned_group_for_tail_locked(uintptr_t tail_base);
 static void heap_trim_restore_locked(heap_block_t *block);
 static u64 monotonic_ns(void) {
+#ifdef _WIN32
+    LARGE_INTEGER counter, frequency;
+    assert(QueryPerformanceCounter(&counter));
+    assert(QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0);
+    u64 ticks = (u64)counter.QuadPart;
+    u64 rate = (u64)frequency.QuadPart;
+    return (ticks / rate) * 1000000000ULL +
+           (ticks % rate) * 1000000000ULL / rate;
+#else
     struct timespec time;
     assert(clock_gettime(CLOCK_MONOTONIC, &time) == 0);
     return (u64)time.tv_sec * 1000000000ULL + (u64)time.tv_nsec;
+#endif
 }
 static u64 spin_lock_irqsave(spinlock_t *lock) {
     bool was_enabled = fixture_interrupts_enabled;
@@ -346,7 +469,11 @@ static void *reclaim_worker(void *opaque) {
 static void kprint(const char *format, ...) { (void)format; }
 static void panic(const char *message) {
     kprint("heap panic: %s\n", message);
+#ifdef _WIN32
+    if (panic_child_exit) ExitProcess(86U);
+#else
     if (panic_child_exit) _exit(86);
+#endif
     fprintf(stderr, "unexpected heap panic: %s\n", message);
     abort();
 }
@@ -393,9 +520,27 @@ PRODUCTION_BASE = "".join(
 PRODUCTION_VERIFY = function("kernel/src/heap.c", "heap_verify")
 PRODUCTION_TEST = PRODUCTION_BASE + PRODUCTION_VERIFY
 HARNESS = r"""
+static int fixture_aligned_allocate(void **result, size_t alignment,
+                                    size_t size) {
+#ifdef _WIN32
+    *result = _aligned_malloc(size, alignment);
+    return *result ? 0 : -1;
+#else
+    return posix_memalign(result, alignment, size);
+#endif
+}
+
+static void fixture_aligned_release(void *memory) {
+#ifdef _WIN32
+    _aligned_free(memory);
+#else
+    free(memory);
+#endif
+}
+
 static void fixture_init(usize capacity, usize initially_mapped) {
     void *memory = NULL;
-    assert(posix_memalign(&memory, PAGE_SIZE, capacity) == 0 && memory);
+    assert(fixture_aligned_allocate(&memory, PAGE_SIZE, capacity) == 0 && memory);
     if (!initially_mapped)
         initially_mapped = HEAP_INITIAL_PAGES * PAGE_SIZE;
     assert(initially_mapped >= HEAP_INITIAL_PAGES * PAGE_SIZE &&
@@ -458,7 +603,7 @@ static void fixture_destroy(void) {
     void *memory = (void *)fake_heap_base;
     assert(pthread_mutex_destroy(&heap_growth_lock.native) == 0);
     assert(pthread_mutex_destroy(&heap_lock.native) == 0);
-    free(memory);
+    fixture_aligned_release(memory);
     fake_heap_base = 0;
     fake_heap_capacity = 0;
 }
@@ -534,6 +679,49 @@ static void independent_check(void) {
 }
 
 static void expect_child_panic(void (*action)(void)) {
+#ifdef _WIN32
+    u32 control = ++panic_control_current;
+    if (panic_replay_child) {
+        if (control < panic_control_target) return;
+        assert(control == panic_control_target);
+        panic_child_exit = true;
+        HANDLE timeout = CreateThread(NULL, 0U, panic_child_timeout, NULL,
+                                      0U, NULL);
+        assert(timeout != NULL);
+        action();
+        ExitProcess(0U);
+    }
+
+    wchar_t executable[32768];
+    DWORD length = GetModuleFileNameW(
+        NULL, executable,
+        (DWORD)(sizeof(executable) / sizeof(executable[0])));
+    assert(length > 0U && length < sizeof(executable) / sizeof(executable[0]));
+    wchar_t command_line[33000];
+    int command_length = swprintf(command_line,
+        sizeof(command_line) / sizeof(command_line[0]),
+        L"\"%ls\" --panic-child %u", executable, control);
+    assert(command_length > 0 &&
+           (size_t)command_length < sizeof(command_line) / sizeof(command_line[0]));
+
+    STARTUPINFOW startup = {0};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process = {0};
+    BOOL created = CreateProcessW(executable, command_line, NULL, NULL, FALSE,
+        CREATE_NO_WINDOW, NULL, NULL, &startup, &process);
+    assert(created);
+    DWORD wait = WaitForSingleObject(process.hProcess, 120000U);
+    if (wait == WAIT_TIMEOUT) {
+        assert(TerminateProcess(process.hProcess, 124U));
+        wait = WaitForSingleObject(process.hProcess, 5000U);
+    }
+    assert(wait == WAIT_OBJECT_0);
+    DWORD status = 0U;
+    assert(GetExitCodeProcess(process.hProcess, &status));
+    assert(CloseHandle(process.hThread));
+    assert(CloseHandle(process.hProcess));
+    assert(status == 86U);
+#else
     pid_t child = fork();
     assert(child >= 0);
     if (child == 0) {
@@ -545,6 +733,7 @@ static void expect_child_panic(void (*action)(void)) {
     int status = 0;
     assert(waitpid(child, &status, 0) == child);
     assert(WIFEXITED(status) && WEXITSTATUS(status) == 86);
+#endif
 }
 
 static heap_page_extent_t extent_under_test;
@@ -981,7 +1170,8 @@ static void spinlock_context_growth_test(void) {
 static void initial_mapping_ownership_test(void) {
     /* Initial PMM failure returns every frame already reserved. */
     void *memory = NULL;
-    assert(posix_memalign(&memory, PAGE_SIZE, 8U * PAGE_SIZE) == 0 && memory);
+    assert(fixture_aligned_allocate(&memory, PAGE_SIZE,
+                                    8U * PAGE_SIZE) == 0 && memory);
     fake_heap_base = (uintptr_t)memory;
     fake_heap_capacity = 8U * PAGE_SIZE;
     assert(pthread_mutex_init(&heap_lock.native, NULL) == 0);
@@ -1002,14 +1192,15 @@ static void initial_mapping_ownership_test(void) {
            pmm_freed_frames[1] == PAGE_SIZE);
     assert(pthread_mutex_destroy(&heap_growth_lock.native) == 0);
     assert(pthread_mutex_destroy(&heap_lock.native) == 0);
-    free(memory);
+    fixture_aligned_release(memory);
 
     /* On each failed leaf map, the mapped prefix remains owned by the kernel
      * root, while the failed frame and all later reserved frames are released. */
     for (int failed_page = 0; failed_page < (int)HEAP_INITIAL_PAGES;
          failed_page++) {
         memory = NULL;
-        assert(posix_memalign(&memory, PAGE_SIZE, 8U * PAGE_SIZE) == 0 && memory);
+        assert(fixture_aligned_allocate(&memory, PAGE_SIZE,
+                                        8U * PAGE_SIZE) == 0 && memory);
         fake_heap_base = (uintptr_t)memory;
         fake_heap_capacity = 8U * PAGE_SIZE;
         assert(pthread_mutex_init(&heap_lock.native, NULL) == 0);
@@ -1033,7 +1224,7 @@ static void initial_mapping_ownership_test(void) {
                    ((u64)failed_page + frame + 1U) * PAGE_SIZE);
         assert(pthread_mutex_destroy(&heap_growth_lock.native) == 0);
         assert(pthread_mutex_destroy(&heap_lock.native) == 0);
-        free(memory);
+        fixture_aligned_release(memory);
     }
     fake_heap_base = 0;
     fake_heap_capacity = 0;
@@ -1694,7 +1885,21 @@ static void exhaustion_recovery_test(void) {
     fixture_destroy();
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+#ifdef _WIN32
+    if (argc == 3 && strcmp(argv[1], "--panic-child") == 0) {
+        char *end = NULL;
+        unsigned long target = strtoul(argv[2], &end, 10);
+        assert(end && *end == '\0' && target > 0U && target <= UINT32_MAX);
+        panic_replay_child = true;
+        panic_control_target = (u32)target;
+    } else {
+        assert(argc == 1);
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
     basic_and_failure_test();
     page_extent_contract_test();
     page_extent_alignment_test();
@@ -1723,12 +1928,20 @@ def build(binary, production, sanitizers):
         source_path = Path(directory) / "heap.c"
         source_path.write_text(COMMON + production + HARNESS)
         command = [CC, "-std=c11", "-O0", "-Wall", "-Wextra", "-Werror",
-                   "-pthread", str(source_path), "-o", str(binary)]
+                   *([] if os.name == "nt" else ["-pthread"]),
+                   str(source_path), "-o", str(binary)]
         if sanitizers:
             command[1:1] = ["-fsanitize=address,undefined"]
         subprocess.run(command, check=True)
-        subprocess.run([str(binary)], check=True)
+        result = run_without_error_dialogs(
+            [str(binary)], capture_output=True, text=True)
+        if result.stdout:
+            print(result.stdout, end="")
+        if result.stderr:
+            print(result.stderr, end="", file=sys.stderr)
+        result.check_returncode()
 
 
 with tempfile.TemporaryDirectory(prefix="mangrove-heap-bin-") as directory:
-    build(Path(directory) / "heap-sanitized", PRODUCTION_TEST, True)
+    suffix = ".exe" if os.name == "nt" else ""
+    build(Path(directory) / ("heap-sanitized" + suffix), PRODUCTION_TEST, True)

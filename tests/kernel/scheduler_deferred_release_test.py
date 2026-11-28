@@ -47,9 +47,55 @@ def fixture_prefix():
         'static void process_cleanup_worker_request_session_collection_retry(void){}\n',
         '')
 
+    host_thread_headers = r'''#include "host_barrier.h"
+#include "host_condition.h"
+#include "host_mutex.h"
+#include "host_thread.h"
+#include <stdatomic.h>
+#ifdef _WIN32
+typedef host_mutex_t pthread_mutex_t;
+typedef host_condition_t pthread_cond_t;
+typedef host_thread_t pthread_t;
+typedef host_barrier_t pthread_barrier_t;
+#define PTHREAD_MUTEX_INITIALIZER HOST_MUTEX_INITIALIZER
+#define PTHREAD_COND_INITIALIZER HOST_CONDITION_INITIALIZER
+#define PTHREAD_BARRIER_SERIAL_THREAD HOST_BARRIER_SERIAL_THREAD
+static inline int fixture_pthread_mutex_init(pthread_mutex_t *mutex,
+                                              const void *attributes)
+{ return attributes ? EINVAL : host_mutex_init(mutex); }
+static inline int fixture_pthread_cond_init(pthread_cond_t *condition,
+                                             const void *attributes)
+{ return attributes ? EINVAL : host_condition_init(condition); }
+static inline int fixture_pthread_barrier_init(pthread_barrier_t *barrier,
+                                                const void *attributes,
+                                                unsigned count)
+{ return host_barrier_init(barrier, attributes, count); }
+static inline int fixture_pthread_create(pthread_t *thread,
+    const void *attributes, void *(*entry)(void *), void *argument)
+{ return attributes ? EINVAL : host_thread_create(thread, entry, argument); }
+static inline int fixture_pthread_join(pthread_t *thread, void **result)
+{ return result ? EINVAL : host_thread_join(thread); }
+#define pthread_mutex_init fixture_pthread_mutex_init
+#define pthread_mutex_destroy host_mutex_destroy
+#define pthread_mutex_lock host_mutex_lock
+#define pthread_mutex_unlock host_mutex_unlock
+#define pthread_cond_init fixture_pthread_cond_init
+#define pthread_cond_destroy host_condition_destroy
+#define pthread_cond_wait host_condition_wait
+#define pthread_cond_broadcast host_condition_broadcast
+#define pthread_create fixture_pthread_create
+#define pthread_join(thread, result) fixture_pthread_join(&(thread), result)
+#define pthread_barrier_init fixture_pthread_barrier_init
+#define pthread_barrier_destroy host_barrier_destroy
+#define pthread_barrier_wait host_barrier_wait
+#define sched_yield host_thread_yield
+#else
+#include <pthread.h>
+#include <sched.h>
+#endif
+'''
     prefix = prefix.replace('#include <setjmp.h>',
-                            '#include <setjmp.h>\n#include <pthread.h>\n'
-                            '#include <stdatomic.h>\n#include <sched.h>')
+                            '#include <setjmp.h>\n' + host_thread_headers)
     prefix = prefix.replace('#define PROCESS_NO_SESSION 0',
                             '#define PROCESS_NO_SESSION 0\n'
                             '#define PROCESS_HANDOFF_RELEASE_BATCH 16U\n'
@@ -1276,6 +1322,8 @@ with HostFixture("scheduler-deferred-release") as workspace:
     workspace.run([
         CC, '-std=gnu17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
         '-Wno-unused-function', '-Wno-unused-variable',
-        '-fsanitize=address,undefined', '-pthread', str(source), '-o',
+        '-fsanitize=address,undefined',
+        *([] if os.name == 'nt' else ['-pthread']),
+        '-I', str(ROOT / 'tests/shared'), str(source), '-o',
         str(binary)], check=True, env=env)
     workspace.run([str(binary)], check=True, env=env, timeout=30)

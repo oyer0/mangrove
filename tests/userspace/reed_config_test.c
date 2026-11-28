@@ -68,6 +68,14 @@ mg_result_t path_info(const char *path, mg_path_info_t *out_info)
     return MG_OK;
 }
 
+mg_result_t directory_create(const char *path)
+{
+    (void)path;
+    fputs("unexpected directory creation in Reed config path fixture\n",
+          stderr);
+    abort();
+}
+
 mg_result_t file_open(const char *path, u32 flags)
 {
     (void)path;

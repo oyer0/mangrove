@@ -180,7 +180,7 @@ static void removal_and_discovery(void)
 }
 static void *worker(void *arg)
 {
-    kernel_thread_t thread={.state=THREAD_STATE_RUNNING,.condition=PTHREAD_COND_INITIALIZER};self=&thread;
+    kernel_thread_t thread={.state=THREAD_STATE_RUNNING,.condition=HOST_CONDITION_INITIALIZER};self=&thread;
     block_device_t *child=arg;u8 patch[512],out[512];
     for(unsigned i=0;i<1000;i++) {
         assert(block_io_acquire());memset(patch,(u8)i,512);
@@ -191,15 +191,15 @@ static void *worker(void *arg)
 }
 static void concurrent(void)
 {
-    setup_parent();block_device_t *child=add_child(200,219);pthread_t threads[4];
-    for(unsigned i=0;i<4;i++)assert(!pthread_create(&threads[i],NULL,worker,child));
-    for(unsigned i=0;i<4;i++)assert(!pthread_join(threads[i],NULL));
+    setup_parent();block_device_t *child=add_child(200,219);host_thread_t threads[4];
+    for(unsigned i=0;i<4;i++)assert(!host_thread_create(&threads[i],worker,child));
+    for(unsigned i=0;i<4;i++)assert(!host_thread_join(&threads[i]));
     teardown();puts("physical cache: 4,000 concurrent parent/child write/read handoffs passed");
 }
 #endif
 int main(void)
 {
-    kernel_thread_t main_thread={.state=THREAD_STATE_RUNNING,.condition=PTHREAD_COND_INITIALIZER};self=&main_thread;
+    kernel_thread_t main_thread={.state=THREAD_STATE_RUNNING,.condition=HOST_CONDITION_INITIALIZER};self=&main_thread;
     failed_initialization();
 #ifndef COHERENCY_BASELINE
     aliases();gpt_plans();removal_and_discovery();concurrent();

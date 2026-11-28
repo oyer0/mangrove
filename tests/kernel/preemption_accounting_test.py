@@ -9,6 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 CC = sys.argv[1] if len(sys.argv) > 1 else "cc"
+THREAD_FLAGS = [] if os.name == "nt" else ["-pthread"]
 
 timer = (ROOT / "kernel/src/timer.c").read_text()
 scheduler = (ROOT / "kernel/src/scheduler.c").read_text()
@@ -25,7 +26,7 @@ with tempfile.TemporaryDirectory(
         dir=os.environ.get("TMPDIR") or None) as temporary:
     binary = Path(temporary) / "test"
     subprocess.run(
-        [CC, "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread",
+        [CC, "-std=c11", "-Wall", "-Wextra", "-Werror", *THREAD_FLAGS,
          "-fsanitize=address,undefined", "-Ikernel/include", "-Iinclude",
          "tests/kernel/preemption_accounting_test.c", "-o", str(binary)],
         cwd=ROOT, check=True)

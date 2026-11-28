@@ -11,6 +11,7 @@ import sys
 import tempfile
 ROOT=Path(__file__).resolve().parents[2]
 compiler=sys.argv[1] if len(sys.argv)>1 else 'gcc'
+thread_flags=[] if os.name=='nt' else ['-pthread']
 with tempfile.TemporaryDirectory(prefix='mangrove-device-snapshot-') as temp:
     folder=Path(temp)
     mutex=(ROOT/'kernel/src/mutex.c').read_text()
@@ -25,14 +26,15 @@ with tempfile.TemporaryDirectory(prefix='mangrove-device-snapshot-') as temp:
     source=source.replace('/* scheduler_mutex_wake() is compiled from the production scheduler by the runner. */',wake)
     (folder/'test.c').write_text(source.replace('"../../kernel/src/device.c"','"'+str(ROOT/'kernel/src/device.c')+'"'))
     command=[compiler,'-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function',
-        '-pthread','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+        *thread_flags,'-fsanitize=address,undefined','-fno-sanitize-recover=all',
         '-I'+str(ROOT/'kernel/include'),'-I'+str(ROOT/'kernel/include/pci'),
         '-I'+str(ROOT/'kernel/include/usb'),'-I'+str(ROOT/'include'),'-idirafter',str(ROOT/'libc/include'),
+        '-I'+str(ROOT/'tests/shared'),
         str(folder/'test.c'),str(folder/'mutex.c'),'-o',str(folder/'test')]
     subprocess.run(command,check=True)
     subprocess.run([str(folder/'test')],env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'},check=True,timeout=30)
 
-    historical=subprocess.check_output(['git','show','32c4d70d05eee9fdeb74a3f3916e15c38c396be8:kernel/src/device.c'],cwd=ROOT).decode()
+    historical=subprocess.check_output(['git','show','3400a082bff1ad996328758bfb3a22196cc40e37:kernel/src/device.c'],cwd=ROOT).decode()
     (folder/'historical-device.c').write_text(historical)
     control=(folder/'test.c').read_text().replace('"'+str(ROOT/'kernel/src/device.c')+'"','"'+str(folder/'historical-device.c')+'"')
     (folder/'control.c').write_text(control)

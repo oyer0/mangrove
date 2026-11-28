@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compare the production password implementation with hashlib and HMAC."""
 import ctypes
+import gc
 import hashlib
 import hmac
 from pathlib import Path
@@ -121,3 +122,12 @@ typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64; typedef size_t u
     lib.test_pbkdf2(b'benchmark', bytes(16), 16, 120000, out)
     elapsed = time.perf_counter() - started
     print(f'password reference tests passed; native 120000 rounds: {elapsed:.3f}s')
+    if sys.platform == 'win32':
+        free_library = ctypes.WinDLL('kernel32', use_last_error=True).FreeLibrary
+        free_library.argtypes = [ctypes.c_void_p]
+        free_library.restype = ctypes.c_int
+        if not free_library(lib._handle):
+            raise ctypes.WinError(ctypes.get_last_error())
+        lib._handle = 0
+    del lib
+    gc.collect()

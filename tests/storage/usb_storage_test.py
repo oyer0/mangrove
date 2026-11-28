@@ -19,13 +19,14 @@ pre=r'''
 #include <string.h>
 #include <assert.h>
 #include <stdio.h>
+#include "host_aligned_alloc.h"
 typedef uint8_t u8;typedef uint16_t u16;typedef uint32_t u32;typedef uint64_t u64;typedef size_t usize;
 typedef struct {void*driver_data;u64 id;u32 sector_size;} block_device_t;
 typedef struct {bool active;block_device_t block;u64 block_count;} usb_mass_storage_device_t;
 typedef struct {void*virt;u64 phys;} dma_buffer_t;
 static void *large;static u64 large_phys;static unsigned mode,calls,frees,allocs;static bool fail_command,remove_during_read;
-static dma_buffer_t dma_alloc(usize size,usize alignment){if(mode==3)return(dma_buffer_t){0};large=aligned_alloc(alignment,size);assert(large);allocs++;large_phys=mode==2?0x19000:0x18000;return(dma_buffer_t){large,large_phys};}
-static void dma_free(dma_buffer_t d){if(d.virt){frees++;free(d.virt);large=NULL;}}
+static dma_buffer_t dma_alloc(usize size,usize alignment){if(mode==3)return(dma_buffer_t){0};large=host_aligned_alloc(alignment,size);assert(large);allocs++;large_phys=mode==2?0x19000:0x18000;return(dma_buffer_t){large,large_phys};}
+static void dma_free(dma_buffer_t d){if(d.virt){frees++;host_aligned_free(d.virt);large=NULL;}}
 static uintptr_t virt_to_phys(void *p){usize off=(u8*)p-(u8*)large;return large_phys+off+((mode==1&&off>=4096)?4096:0);}
 static void*xhci_dma_alloc(usize size,uintptr_t*phys){*phys=4096;allocs++;return malloc(size);}
 static void xhci_dma_free(void*p,usize size){(void)size;frees++;free(p);}
@@ -44,5 +45,7 @@ fail_command=false;dev.active=true;remove_during_read=true;calls=frees=allocs=0;
 puts("PASS: USB batch sizing, bytes, fragmented-memory fallback, boundary fallback, allocation failure, transfer failure cleanup, device removal");}
 '''
 (TMP / 'mangrove_usb_batch_test.c').write_text(pre+s[start:end]+post)
-subprocess.run([CC,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',str(TMP / 'mangrove_usb_batch_test.c'),'-o',str(TMP / 'mangrove_usb_batch_test')],check=True)
+subprocess.run([CC,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+                '-I',str(ROOT/'tests/shared'),
+                str(TMP / 'mangrove_usb_batch_test.c'),'-o',str(TMP / 'mangrove_usb_batch_test')],check=True)
 subprocess.run([str(TMP / 'mangrove_usb_batch_test')],check=True)

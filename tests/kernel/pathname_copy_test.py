@@ -133,6 +133,6 @@ with tempfile.TemporaryDirectory(prefix="mangrove-path-copy-") as work:
     subprocess.run([sys.argv[1] if len(sys.argv)>1 else "gcc", "-std=gnu11",
         "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
         "-I"+str(root/"kernel/include"), "-I"+str(root/"include"),
-        "-I"+str(root/"libc/include"),
+        "-idirafter", str(root/"libc/include"),
         str(c_file), str(root/"libc/src/utf8.c"), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

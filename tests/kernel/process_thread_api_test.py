@@ -4,11 +4,11 @@
 from pathlib import Path
 import os
 import re
-import resource
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 CC = sys.argv[1] if len(sys.argv) > 1 else "cc"
 sys.path.insert(0, str(ROOT / "tests/shared"))
 from host_fixture import HostFixture
@@ -32,7 +32,10 @@ def function(path, name):
 prefix = r'''
 #include <assert.h>
 #include <errno.h>
-#include <pthread.h>
+#include "host_mutex.h"
+#include "host_condition.h"
+#include "host_thread.h"
+#include "host_barrier.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -46,7 +49,7 @@ typedef int32_t i32;
 typedef int64_t i64;
 typedef size_t usize;
 typedef uintptr_t phys_addr_t;
-typedef pthread_mutex_t spinlock_t;
+typedef host_mutex_t spinlock_t;
 typedef struct kernel_mutex mutex_t;
 typedef u32 process_handle_t;
 typedef i64 mg_result_t;
@@ -164,11 +167,11 @@ struct process {
     spinlock_t handle_lock;
     mutex_t handle_growth_mutex,memory_lock;
 };
-static spinlock_t process_registry_lock=PTHREAD_MUTEX_INITIALIZER;
-static spinlock_t scheduler_lock=PTHREAD_MUTEX_INITIALIZER;
+static spinlock_t process_registry_lock=HOST_MUTEX_INITIALIZER;
+static spinlock_t scheduler_lock=HOST_MUTEX_INITIALIZER;
 static _Thread_local kernel_thread_t *local_thread;
-static pthread_mutex_t event_lock=PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t event_changed=PTHREAD_COND_INITIALIZER;
+static host_mutex_t event_lock=HOST_MUTEX_INITIALIZER;
+static host_condition_t event_changed=HOST_CONDITION_INITIALIZER;
 static bool block_entered;
 static bool reap_race_armed,reap_race_paused,reap_race_done;
 static bool lost_race_armed,lost_race_paused,lost_race_done;
@@ -218,30 +221,30 @@ static void panic(const char *message)
 static u64 spin_lock_irqsave(spinlock_t *lock)
 { if(lock==&process_registry_lock&&registry_attempt_watch&&
       local_thread==registry_attempt_watch){
-    pthread_mutex_lock(&event_lock);registry_attempt_seen=true;
-    pthread_cond_broadcast(&event_changed);pthread_mutex_unlock(&event_lock);
+    host_mutex_lock(&event_lock);registry_attempt_seen=true;
+    host_condition_broadcast(&event_changed);host_mutex_unlock(&event_lock);
   }
-  assert(pthread_mutex_lock(lock)==0); return 0; }
+  assert(host_mutex_lock(lock)==0); return 0; }
 static void spin_unlock_irqrestore(spinlock_t *lock,u64 flags)
-{ (void)flags; assert(pthread_mutex_unlock(lock)==0);
+{ (void)flags; assert(host_mutex_unlock(lock)==0);
   if(lock==&scheduler_lock){
-   pthread_mutex_lock(&event_lock);pthread_cond_broadcast(&event_changed);
+   host_mutex_lock(&event_lock);host_condition_broadcast(&event_changed);
    if(wake_delivery_pause_armed){wake_delivery_pause_armed=false;
-    wake_delivery_paused=true;pthread_cond_broadcast(&event_changed);
+    wake_delivery_paused=true;host_condition_broadcast(&event_changed);
     while(!wake_delivery_resume)
-     pthread_cond_wait(&event_changed,&event_lock);
+     host_condition_wait(&event_changed,&event_lock);
    }
-   pthread_mutex_unlock(&event_lock);
+   host_mutex_unlock(&event_lock);
   }
   if(lock==&process_registry_lock&&reap_race_armed&&test_process&&
      test_process->thread_records){
    process_thread_record_t*r=test_process->thread_records;
    if(r->reclaiming&&!r->detached&&!r->joined&&r->kernel_stack_released&&
       !r->stack_region&&!r->tls_region&&r->execution){
-    pthread_mutex_lock(&event_lock);reap_race_armed=false;
-    reap_race_paused=true;pthread_cond_broadcast(&event_changed);
-    while(!reap_race_done)pthread_cond_wait(&event_changed,&event_lock);
-    pthread_mutex_unlock(&event_lock);
+    host_mutex_lock(&event_lock);reap_race_armed=false;
+    reap_race_paused=true;host_condition_broadcast(&event_changed);
+    while(!reap_race_done)host_condition_wait(&event_changed,&event_lock);
+    host_mutex_unlock(&event_lock);
    }
   }
   if(lock==&process_registry_lock&&lost_race_armed&&test_process&&
@@ -250,19 +253,19 @@ static void spin_unlock_irqrestore(spinlock_t *lock,u64 flags)
    if(r->listed&&r->completed&&!r->reclaiming&&!r->execution&&
       r->kernel_stack_released&&!r->stack_region&&!r->tls_region&&
       !r->joined&&!r->detached&&!test_process->worker_reapers){
-    pthread_mutex_lock(&event_lock);lost_race_armed=false;
-    lost_race_paused=true;pthread_cond_broadcast(&event_changed);
-    while(!lost_race_done)pthread_cond_wait(&event_changed,&event_lock);
-    pthread_mutex_unlock(&event_lock);
+    host_mutex_lock(&event_lock);lost_race_armed=false;
+    lost_race_paused=true;host_condition_broadcast(&event_changed);
+    while(!lost_race_done)host_condition_wait(&event_changed,&event_lock);
+    host_mutex_unlock(&event_lock);
    }
   }
  }
 static void spinlock_init(spinlock_t *lock)
-{assert(pthread_mutex_init(lock,NULL)==0);}
+{assert(host_mutex_init(lock)==0);}
 static void spin_lock(spinlock_t *lock)
-{assert(pthread_mutex_lock(lock)==0);}
+{assert(host_mutex_lock(lock)==0);}
 static void spin_unlock(spinlock_t *lock)
-{assert(pthread_mutex_unlock(lock)==0);}
+{assert(host_mutex_unlock(lock)==0);}
 static void *kmalloc(usize size)
 { allocation_count++; if(fail_allocation_at==allocation_count)return NULL;
   return malloc(size); }
@@ -333,10 +336,10 @@ static bool scheduler_enqueue(kernel_thread_t *t)
 {if(fail_enqueue)return false;t->queued=true;return true;}
 static bool process_user_context_prepare_worker(process_t *p,kernel_thread_t*t,
                                                 uintptr_t entry,uintptr_t arg)
-{if(pause_prepare){pthread_mutex_lock(&event_lock);prepare_entered=true;
- pthread_cond_broadcast(&event_changed);
- while(!allow_prepare) pthread_cond_wait(&event_changed,&event_lock);
- pthread_mutex_unlock(&event_lock);}
+{if(pause_prepare){host_mutex_lock(&event_lock);prepare_entered=true;
+ host_condition_broadcast(&event_changed);
+ while(!allow_prepare) host_condition_wait(&event_changed,&event_lock);
+ host_mutex_unlock(&event_lock);}
  if(fail_prepare)return false;
  process_user_region_t *s=calloc(1,sizeof(*s)),*tls=calloc(1,sizeof(*tls));
  if(!s||!tls){free(s);free(tls);return false;}
@@ -362,17 +365,17 @@ static bool scheduler_mutex_wake(kernel_thread_t*t)
 {if(!t)return false;
  __atomic_store_n(&t->mutex_wake_pending,true,__ATOMIC_RELEASE);
  if(t->state==THREAD_STATE_BLOCKED)t->state=THREAD_STATE_READY;
- pthread_mutex_lock(&event_lock);pthread_cond_broadcast(&event_changed);
- pthread_mutex_unlock(&event_lock);return true;}
+ host_mutex_lock(&event_lock);host_condition_broadcast(&event_changed);
+ host_mutex_unlock(&event_lock);return true;}
 static bool scheduler_block(void)
 {kernel_thread_t*t=local_thread;if(refuse_scheduler_block)return false;
- pthread_mutex_lock(&event_lock);
- block_entered=true;pthread_cond_broadcast(&event_changed);
+ host_mutex_lock(&event_lock);
+ block_entered=true;host_condition_broadcast(&event_changed);
  while(!__atomic_load_n(&t->event_wake_pending,__ATOMIC_ACQUIRE)&&
        !__atomic_load_n(&t->mutex_wake_pending,__ATOMIC_ACQUIRE))
- pthread_cond_wait(&event_changed,&event_lock);
+ host_condition_wait(&event_changed,&event_lock);
  (void)__atomic_exchange_n(&t->event_wake_pending,false,__ATOMIC_ACQ_REL);
- pthread_mutex_unlock(&event_lock);return true;}
+ host_mutex_unlock(&event_lock);return true;}
 static void scheduler_clear_event_wake(kernel_thread_t*t)
 {if(t)__atomic_store_n(&t->event_wake_pending,false,__ATOMIC_RELEASE);}
 static bool process_take_interrupt(process_t*p){(void)p;return
@@ -483,7 +486,7 @@ static void init(process_t*p,kernel_thread_t*main_thread)
  p->state=PROCESS_STATE_ACTIVE;p->launch_ready=true;p->image_loaded=true;
  p->address_space=p;p->tls_present=true;p->handle_capacity=8;
  p->handle_table=calloc(p->handle_capacity,sizeof(process_handle_slot_t));
- assert(p->handle_table);p->handle_lock=(pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
+ assert(p->handle_table);p->handle_lock=(host_mutex_t)HOST_MUTEX_INITIALIZER;
  mutex_init(&p->handle_growth_mutex);
  mutex_init(&p->memory_lock);
  p->main_thread=main_thread;p->threads=main_thread;p->thread_count=1;
@@ -503,9 +506,9 @@ static bool fixture_sleep_consumes_event(kernel_thread_t *thread)
 static void clear(process_t*p)
 {assert(!p->threads||p->threads==p->main_thread);
  free(p->handle_table);
- pthread_mutex_destroy(&p->handle_growth_mutex.state_lock);
- pthread_mutex_destroy(&p->memory_lock.state_lock);
- pthread_mutex_destroy(&p->handle_lock);}
+ host_mutex_destroy(&p->handle_growth_mutex.state_lock);
+ host_mutex_destroy(&p->memory_lock.state_lock);
+ host_mutex_destroy(&p->handle_lock);}
 typedef struct {process_t*p;process_handle_t h;mg_thread_result_t result;
                 kernel_thread_t *caller;mg_result_t status;} join_call_t;
 typedef struct {process_t*p;process_handle_t h;mg_result_t status;}
@@ -528,14 +531,14 @@ static void *complete_host(void *raw)
 static void *detach_host(void *raw)
 {detach_call_t*c=raw;local_thread=test_process->main_thread;
  c->status=process_thread_detach(c->p,c->h);
- pthread_mutex_lock(&event_lock);reap_race_done=true;
- pthread_cond_broadcast(&event_changed);pthread_mutex_unlock(&event_lock);
+ host_mutex_lock(&event_lock);reap_race_done=true;
+ host_condition_broadcast(&event_changed);host_mutex_unlock(&event_lock);
  return NULL;}
 static void *lost_detach_host(void *raw)
 {detach_call_t*c=raw;local_thread=test_process->main_thread;
  c->status=process_thread_detach(c->p,c->h);
- pthread_mutex_lock(&event_lock);lost_race_done=true;
- pthread_cond_broadcast(&event_changed);pthread_mutex_unlock(&event_lock);
+ host_mutex_lock(&event_lock);lost_race_done=true;
+ host_condition_broadcast(&event_changed);host_mutex_unlock(&event_lock);
  return NULL;}
 static void test_after_created_handle_is_visible(void)
 {
@@ -705,7 +708,7 @@ int main(int argc,char **argv)
         !p.worker_reap_pending&&!p.user_region_reap_pending&&
         region_releases==handoff_releases_before+2U&&
         stack_releases>0);
- pthread_mutex_destroy(&handoff_mutex.state_lock);
+ host_mutex_destroy(&handoff_mutex.state_lock);
 
  fail_thread_create=true;
  assert(process_thread_create(&p,0x400100,7,&made.handle,&made.id)==MG_ERR_NO_MEMORY);
@@ -814,17 +817,17 @@ int main(int argc,char **argv)
  assert(process_thread_create(&p,0x400100,9,&made.handle,&made.id)==MG_OK);
  r=p.thread_records;
  join_call_t a={.p=&p,.h=made.handle},b={.p=&p,.h=made.handle};
- pthread_t ta,tb;assert(pthread_create(&ta,NULL,join_host,&a)==0);
- pthread_mutex_lock(&event_lock);
- while(!block_entered)pthread_cond_wait(&event_changed,&event_lock);
+ host_thread_t ta,tb;assert(host_thread_create(&ta, join_host,&a)==0);
+ host_mutex_lock(&event_lock);
+ while(!block_entered)host_condition_wait(&event_changed,&event_lock);
  block_entered=false;
- pthread_mutex_unlock(&event_lock);
+ host_mutex_unlock(&event_lock);
  assert(process_thread_detach(&p,made.handle)==MG_ERR_BUSY);
  assert(!process_handle_close(&p,made.handle));
- assert(pthread_create(&tb,NULL,join_host,&b)==0);
- assert(pthread_join(tb,NULL)==0&&b.status==MG_ERR_BUSY);
+ assert(host_thread_create(&tb, join_host,&b)==0);
+ assert(host_thread_join(&tb)==0&&b.status==MG_ERR_BUSY);
  worker_complete(r,77);
- assert(pthread_join(ta,NULL)==0&&a.status==MG_OK&&a.result==77);
+ assert(host_thread_join(&ta)==0&&a.status==MG_OK&&a.result==77);
  process_worker_reclaim_pending(&p);assert(!p.thread_records&&p.thread_count==1);
 
  /* An interrupted join releases its sole-join claim without consuming the
@@ -832,14 +835,14 @@ int main(int argc,char **argv)
  assert(process_thread_create(&p,0x400100,10,&made.handle,&made.id)==MG_OK);
  r=p.thread_records;
  join_call_t interrupted={.p=&p,.h=made.handle};
- assert(pthread_create(&ta,NULL,join_host,&interrupted)==0);
- pthread_mutex_lock(&event_lock);
- while(!block_entered)pthread_cond_wait(&event_changed,&event_lock);
+ assert(host_thread_create(&ta, join_host,&interrupted)==0);
+ host_mutex_lock(&event_lock);
+ while(!block_entered)host_condition_wait(&event_changed,&event_lock);
  block_entered=false;
- pthread_mutex_unlock(&event_lock);
+ host_mutex_unlock(&event_lock);
  __atomic_store_n(&interrupt_pending,true,__ATOMIC_RELEASE);
  assert(scheduler_wake_waiter(&main_thread));
- assert(pthread_join(ta,NULL)==0&&interrupted.status==MG_ERR_INTERRUPTED);
+ assert(host_thread_join(&ta)==0&&interrupted.status==MG_ERR_INTERRUPTED);
  assert(!r->join_claimed&&!r->joined&&!r->detached);
  worker_complete(r,88);
  assert(process_thread_join(&p,made.handle,&result)==MG_OK&&result==88);
@@ -863,30 +866,30 @@ int main(int argc,char **argv)
  join_call_t detached_join={.p=&p,.h=target_handle,
                             .caller=joining_thread};
  block_entered=false;
- assert(pthread_create(&ta,NULL,join_host,&detached_join)==0);
- pthread_mutex_lock(&event_lock);
- while(!block_entered)pthread_cond_wait(&event_changed,&event_lock);
+ assert(host_thread_create(&ta, join_host,&detached_join)==0);
+ host_mutex_lock(&event_lock);
+ while(!block_entered)host_condition_wait(&event_changed,&event_lock);
  block_entered=false;
- pthread_mutex_unlock(&event_lock);
+ host_mutex_unlock(&event_lock);
  wake_delivery_pause_armed=true;wake_delivery_paused=false;
  wake_delivery_resume=false;registry_attempt_watch=joining_thread;
  registry_attempt_seen=false;
- assert(pthread_create(&tb,NULL,complete_host,target_record)==0);
- pthread_mutex_lock(&event_lock);
- while(!wake_delivery_paused)pthread_cond_wait(&event_changed,&event_lock);
- pthread_mutex_unlock(&event_lock);
+ assert(host_thread_create(&tb, complete_host,target_record)==0);
+ host_mutex_lock(&event_lock);
+ while(!wake_delivery_paused)host_condition_wait(&event_changed,&event_lock);
+ host_mutex_unlock(&event_lock);
  assert(target_record->completed&&
         target_record->join_waiter==joining_thread);
- pthread_mutex_lock(&event_lock);
- while(!registry_attempt_seen)pthread_cond_wait(&event_changed,&event_lock);
- pthread_mutex_unlock(&event_lock);
- assert(pthread_mutex_trylock(&process_registry_lock)==EBUSY);
+ host_mutex_lock(&event_lock);
+ while(!registry_attempt_seen)host_condition_wait(&event_changed,&event_lock);
+ host_mutex_unlock(&event_lock);
+ assert(host_mutex_trylock(&process_registry_lock)==EBUSY);
  assert(detached_join.status==0&&target_record->join_claimed&&
         target_record->join_waiter==joining_thread);
- pthread_mutex_lock(&event_lock);wake_delivery_resume=true;
- pthread_cond_broadcast(&event_changed);pthread_mutex_unlock(&event_lock);
- assert(pthread_join(tb,NULL)==0);
- assert(pthread_join(ta,NULL)==0&&detached_join.status==MG_OK&&
+ host_mutex_lock(&event_lock);wake_delivery_resume=true;
+ host_condition_broadcast(&event_changed);host_mutex_unlock(&event_lock);
+ assert(host_thread_join(&tb)==0);
+ assert(host_thread_join(&ta)==0&&detached_join.status==MG_OK&&
         detached_join.result==0x7788U);
  registry_attempt_watch=NULL;
  assert(!target_record->join_claimed&&!target_record->join_waiter&&
@@ -926,14 +929,14 @@ int main(int argc,char **argv)
  join_call_t canceled_join={.p=&p,.h=made.handle,
                              .caller=&main_thread,.status=1};
  block_entered=false;
- assert(pthread_create(&ta,NULL,join_host,&canceled_join)==0);
- pthread_mutex_lock(&event_lock);
- while(!block_entered)pthread_cond_wait(&event_changed,&event_lock);
+ assert(host_thread_create(&ta, join_host,&canceled_join)==0);
+ host_mutex_lock(&event_lock);
+ while(!block_entered)host_condition_wait(&event_changed,&event_lock);
  block_entered=false;
- pthread_mutex_unlock(&event_lock);
+ host_mutex_unlock(&event_lock);
  __atomic_store_n(&interrupt_pending,true,__ATOMIC_RELEASE);
  assert(scheduler_wake_waiter(&main_thread));
- assert(pthread_join(ta,NULL)==0&&
+ assert(host_thread_join(&ta)==0&&
         canceled_join.status==MG_ERR_INTERRUPTED);
  assert(!r->join_claimed&&!r->join_waiter&&
         !main_thread.event_wake_pending);
@@ -969,14 +972,14 @@ int main(int argc,char **argv)
  r=p.thread_records;worker_complete(r,0x77);
  reap_race_armed=true;reap_race_paused=false;reap_race_done=false;
  detach_call_t raced_detach={.p=&p,.h=made.handle};
- pthread_t reaper,detacher;
- assert(pthread_create(&reaper,NULL,reap_host,&p)==0);
- pthread_mutex_lock(&event_lock);
- while(!reap_race_paused)pthread_cond_wait(&event_changed,&event_lock);
- pthread_mutex_unlock(&event_lock);
- assert(pthread_create(&detacher,NULL,detach_host,&raced_detach)==0);
- assert(pthread_join(detacher,NULL)==0&&raced_detach.status==MG_OK);
- assert(pthread_join(reaper,NULL)==0);
+ host_thread_t reaper,detacher;
+ assert(host_thread_create(&reaper, reap_host,&p)==0);
+ host_mutex_lock(&event_lock);
+ while(!reap_race_paused)host_condition_wait(&event_changed,&event_lock);
+ host_mutex_unlock(&event_lock);
+ assert(host_thread_create(&detacher, detach_host,&raced_detach)==0);
+ assert(host_thread_join(&detacher)==0&&raced_detach.status==MG_OK);
+ assert(host_thread_join(&reaper)==0);
  assert(!p.thread_records&&p.thread_count==1&&p.live_thread_count==1&&
         !p.worker_reap_pending);
 
@@ -987,13 +990,13 @@ int main(int argc,char **argv)
  r=p.thread_records;worker_complete(r,0x141);
  lost_race_armed=true;lost_race_paused=false;lost_race_done=false;
  detach_call_t lost_detach={.p=&p,.h=made.handle};
- assert(pthread_create(&reaper,NULL,reap_host,&p)==0);
- pthread_mutex_lock(&event_lock);
- while(!lost_race_paused)pthread_cond_wait(&event_changed,&event_lock);
- pthread_mutex_unlock(&event_lock);
- assert(pthread_create(&detacher,NULL,lost_detach_host,&lost_detach)==0);
- assert(pthread_join(detacher,NULL)==0&&lost_detach.status==MG_OK);
- assert(pthread_join(reaper,NULL)==0&&p.thread_records==r&&
+ assert(host_thread_create(&reaper, reap_host,&p)==0);
+ host_mutex_lock(&event_lock);
+ while(!lost_race_paused)host_condition_wait(&event_changed,&event_lock);
+ host_mutex_unlock(&event_lock);
+ assert(host_thread_create(&detacher, lost_detach_host,&lost_detach)==0);
+ assert(host_thread_join(&detacher)==0&&lost_detach.status==MG_OK);
+ assert(host_thread_join(&reaper)==0&&p.thread_records==r&&
         r->detached&&p.worker_reap_pending);
  process_worker_reclaim_pending(&p);
  assert(!p.thread_records&&p.thread_count==1&&!p.worker_reap_pending);
@@ -1020,20 +1023,20 @@ int main(int argc,char **argv)
   * The constructor rolls back and never publishes a runnable thread. */
  pause_prepare=true;prepare_entered=false;allow_prepare=false;
  create_call_t cc={.p=&p};
- pthread_t tc;assert(pthread_create(&tc,NULL,create_host,&cc)==0);
- pthread_mutex_lock(&event_lock);
- while(!prepare_entered)pthread_cond_wait(&event_changed,&event_lock);
- pthread_mutex_unlock(&event_lock);
+ host_thread_t tc;assert(host_thread_create(&tc, create_host,&cc)==0);
+ host_mutex_lock(&event_lock);
+ while(!prepare_entered)host_condition_wait(&event_changed,&event_lock);
+ host_mutex_unlock(&event_lock);
  u64 f=spin_lock_irqsave(&process_registry_lock);
  p.state=PROCESS_STATE_EXITING;p.exit_requested=true;
  spin_unlock_irqrestore(&process_registry_lock,f);
- pthread_mutex_lock(&event_lock);allow_prepare=true;
- pthread_cond_broadcast(&event_changed);pthread_mutex_unlock(&event_lock);
- assert(pthread_join(tc,NULL)==0&&cc.status==MG_ERR_SHUTDOWN);
+ host_mutex_lock(&event_lock);allow_prepare=true;
+ host_condition_broadcast(&event_changed);host_mutex_unlock(&event_lock);
+ assert(host_thread_join(&tc)==0&&cc.status==MG_ERR_SHUTDOWN);
  assert(p.thread_count==1&&p.live_thread_count==1&&!p.thread_records&&
         !p.user_regions);
  clear(&p);
- pthread_mutex_destroy(&vmm_operation_mutex.state_lock);
+ host_mutex_destroy(&vmm_operation_mutex.state_lock);
  puts("thread API: transactional creation, serialized join completion/cancellation, wake outcomes, detach, handoff- and lease-deferred stack/TLS reap, and exit admission passed");
  return 0;
 }
@@ -1069,13 +1072,16 @@ with HostFixture("thread-api") as fixture:
     binary = Path(directory) / "process_thread_api"
     path.write_text('#include "' + str(ROOT / "tests/kernel/process_cleanup_fixture.h") + '"\n' + code)
     fixture.run([CC, "-std=gnu17", "-Wall", "-Wextra", "-Werror",
-                    "-fsanitize=address,undefined", "-pthread", str(path),
+                    "-fsanitize=address,undefined", *THREAD_FLAGS, str(path),
+                    "-I", str(ROOT / "tests/shared"),
                     "-o", str(binary)], check=True)
     env = os.environ.copy()
     env["ASAN_OPTIONS"] = "detect_leaks=0"
     print(fixture.run([str(binary)], env=env).stdout, end="")
 
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if os.name != "nt":
+        import resource
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
     for mode, expected in (
         ("--bad-join-pair", "inconsistent worker join registration"),

@@ -6,6 +6,15 @@
 #include <memory.h>
 #include <address_layout.h>
 
+#if defined(_WIN32)
+#include <malloc.h>
+#define test_aligned_allocate(alignment, size) _aligned_malloc((size), (alignment))
+#define test_aligned_release(pointer) _aligned_free(pointer)
+#else
+#define test_aligned_allocate(alignment, size) aligned_alloc((alignment), (size))
+#define test_aligned_release(pointer) free(pointer)
+#endif
+
 static unsigned allocation_calls;
 static unsigned seek_calls;
 static unsigned read_calls;
@@ -34,8 +43,8 @@ EFI_STATUS memory_allocate_pages(EFI_ALLOCATE_TYPE type,
     assert(pages == 3U);
     allocated_pages = pages;
     if (fail_allocation) return EFI_NOT_FOUND;
-    allocated_image = aligned_alloc(EFI_PAGE_SIZE,
-                                    pages * EFI_PAGE_SIZE);
+    allocated_image = test_aligned_allocate(EFI_PAGE_SIZE,
+                                            pages * EFI_PAGE_SIZE);
     assert(allocated_image);
     memset(allocated_image, 0xCC, pages * EFI_PAGE_SIZE);
     *address = (EFI_PHYSICAL_ADDRESS)(uintptr_t)allocated_image;
@@ -113,7 +122,7 @@ int main(void)
     assert(kernel_image_virt_to_phys(
                KERNEL_IMAGE_VIRT_BASE + 0x2000U, image_base) ==
            image_base + 0x2000U);
-    free(allocated_image);
+    test_aligned_release(allocated_image);
     allocated_image = NULL;
 
     allocation_calls = seek_calls = read_calls = 0;

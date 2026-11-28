@@ -24,12 +24,15 @@ void spin_unlock_irqrestore(spinlock_t *,u64);
     (temp / 'irq_path.h').write_text(idt[idt.index('void irq_handler('):
                                          idt.index('static void idt_set_gate(')])
     command = [sys.argv[1] if len(sys.argv)>1 else 'cc', '-std=gnu17',
-               '-Wall', '-Wextra', '-Werror', '-pthread',
+               '-Wall', '-Wextra', '-Werror',
                '-fsanitize=address,undefined', '-ffunction-sections', '-fdata-sections',
                '-I', str(temp), '-I', str(ROOT / 'kernel/include'),
-               '-I', str(ROOT / 'include'), '-idirafter', str(ROOT / 'libc/include'),
+               '-I', str(ROOT / 'include'), '-I', str(ROOT / 'tests/shared'),
+               '-idirafter', str(ROOT / 'libc/include'),
                str(ROOT / 'tests/terminal/ps2_keyboard_test.c'), '-Wl,--gc-sections',
                '-o', str(binary)]
+    if sys.platform != 'win32':
+        command.insert(5, '-pthread')
     for diagnostics in (0, 1):
         subprocess.run(command + [f'-DPS2_INPUT_DIAGNOSTICS={diagnostics}',
                                   str(ROOT / 'kernel/src/input_diagnostics.c')], check=True)

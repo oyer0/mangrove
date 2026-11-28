@@ -6,10 +6,10 @@
 #include <entropy_platform.h>
 
 #include <assert.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../shared/host_thread.h"
 
 static bool rdseed_supported;
 static bool rdrand_supported;
@@ -148,7 +148,7 @@ static void test_generator_lifecycle(void)
     const usize large_length = 2U * 1024U * 1024U;
     const usize failure_length = 256U * 10000U;
     u8 *large = malloc(failure_length);
-    pthread_t threads[8];
+    host_thread_t threads[8];
     u8 *thread_buffers[8];
 
     assert(large);
@@ -182,11 +182,11 @@ static void test_generator_lifecycle(void)
     for (unsigned index = 0; index < 8U; index++) {
         thread_buffers[index] = malloc(65536U);
         assert(thread_buffers[index]);
-        assert(pthread_create(&threads[index], NULL, thread_fill,
-                              thread_buffers[index]) == 0);
+        assert(host_thread_create(&threads[index], thread_fill,
+                                  thread_buffers[index]) == 0);
     }
     for (unsigned index = 0; index < 8U; index++) {
-        assert(pthread_join(threads[index], NULL) == 0);
+        assert(host_thread_join(&threads[index]) == 0);
         assert(!all_zero(thread_buffers[index], 65536U));
         for (unsigned other = 0; other < index; other++)
             assert(memcmp(thread_buffers[index], thread_buffers[other],

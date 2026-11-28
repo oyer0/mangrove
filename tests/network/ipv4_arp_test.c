@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
-#include <pthread.h>
 #include <stdio.h>
+#include "../shared/host_mutex.h"
+#include "../shared/host_thread.h"
 
 #include <net/arp.h>
 #include <net/checksum.h>
@@ -12,6 +13,39 @@
 #include "../../kernel/src/net/arp.c"
 #include "../../kernel/src/net/ipv4.c"
 
+#ifdef _WIN32
+/* The COFF linker retains IPv4 receive dispatch, which is outside this ARP
+ * cache/send fixture. Keep those untested protocol paths fail-closed. */
+#include <stdlib.h>
+
+static _Noreturn void unexpected_ipv4_arp_service(const char *name)
+{
+    fprintf(stderr, "unexpected IPv4/ARP fixture service: %s\n", name);
+    abort();
+}
+
+void icmp_receive(net_device_t *device, net_ipv4_t source,
+                  net_ipv4_t destination, const u8 *packet, usize length)
+{
+    (void)device; (void)source; (void)destination; (void)packet; (void)length;
+    unexpected_ipv4_arp_service("icmp_receive");
+}
+
+void udp_receive(net_device_t *device, net_ipv4_t source,
+                 net_ipv4_t destination, const u8 *packet, usize length)
+{
+    (void)device; (void)source; (void)destination; (void)packet; (void)length;
+    unexpected_ipv4_arp_service("udp_receive");
+}
+
+void tcp_receive(net_device_t *device, net_ipv4_t source,
+                 net_ipv4_t destination, const u8 *packet, usize length)
+{
+    (void)device; (void)source; (void)destination; (void)packet; (void)length;
+    unexpected_ipv4_arp_service("tcp_receive");
+}
+#endif
+
 static const net_ipv4_t local_address = {{10, 0, 2, 15}};
 static const net_ipv4_t subnet_mask = {{255, 255, 255, 0}};
 static const net_ipv4_t default_gateway = {{10, 0, 2, 2}};
@@ -19,7 +53,7 @@ static bool configured = true;
 static bool gateway_present = true;
 static bool ethernet_succeeds = true;
 static const u8 gateway_mac[6] = {0x52, 0x54, 0x00, 0xaa, 0xbb, 0xcc};
-static pthread_mutex_t arp_cache_mutex = PTHREAD_MUTEX_INITIALIZER;
+static host_mutex_t arp_cache_mutex = HOST_MUTEX_INITIALIZER;
 static u8 ethernet_destination[6];
 static u8 ethernet_payload[NET_ETHERNET_MAX_FRAME];
 static usize ethernet_payload_length;
@@ -29,7 +63,7 @@ static u32 ethernet_transmit_count;
 u64 spin_lock_irqsave(spinlock_t *lock)
 {
     assert(lock != NULL);
-    assert(pthread_mutex_lock(&arp_cache_mutex) == 0);
+    assert(host_mutex_lock(&arp_cache_mutex) == 0);
     return 0;
 }
 
@@ -37,7 +71,7 @@ void spin_unlock_irqrestore(spinlock_t *lock, u64 flags)
 {
     assert(lock != NULL);
     (void)flags;
-    assert(pthread_mutex_unlock(&arp_cache_mutex) == 0);
+    assert(host_mutex_unlock(&arp_cache_mutex) == 0);
 }
 
 const net_ipv4_t *net_local_ipv4(void) { return &local_address; }
@@ -138,7 +172,7 @@ int main(void)
     net_ipv4_t external = {{198, 51, 100, 8}};
     u8 payload[] = {0x08, 0x00, 0x12, 0x34};
     arp_thread_context_t context = {&device, gateway_echo};
-    pthread_t publisher, reader;
+    host_thread_t publisher, reader;
 
     /* An unknown next hop is a transmitted ARP request, not a failed IPv4
        submission. The pending ICMP datagram itself is never transmitted. */
@@ -214,12 +248,12 @@ int main(void)
 
     /* ARP reply publication runs from the device receive context while
        process-context route checks read the same cache on another CPU. */
-    assert(pthread_create(&publisher, NULL, publish_gateway_replies,
-                          &context) == 0);
-    assert(pthread_create(&reader, NULL, read_gateway_neighbors,
-                          &context) == 0);
-    assert(pthread_join(publisher, NULL) == 0);
-    assert(pthread_join(reader, NULL) == 0);
+    assert(host_thread_create(&publisher, publish_gateway_replies,
+                              &context) == 0);
+    assert(host_thread_create(&reader, read_gateway_neighbors,
+                              &context) == 0);
+    assert(host_thread_join(&publisher) == 0);
+    assert(host_thread_join(&reader) == 0);
     assert(ipv4_neighbor_resolved(gateway_echo));
     puts("IPv4 route selection and ARP-pending submission tests passed");
     return 0;

@@ -169,6 +169,22 @@ mg_result_t account_list(mg_account_info_t *accounts, usize capacity,
     return MG_OK;
 }
 
+/* The fixture lists explicit virtual paths and does not consult host identity
+ * or cwd. Keep those native services unavailable, as in a restricted process. */
+mg_result_t process_get_identity(mg_identity_t *identity)
+{
+    (void)identity;
+    return MG_ERR_UNSUPPORTED;
+}
+
+mg_result_t process_getcwd(char *buffer, usize capacity, usize *out_size)
+{
+    (void)buffer;
+    (void)capacity;
+    if (out_size) *out_size = 0U;
+    return MG_ERR_UNSUPPORTED;
+}
+
 static void set_entry(usize index, const char *name, usize length)
 {
     assert(index < TEST_ENTRY_COUNT && length < sizeof(directory_entries[index].name));

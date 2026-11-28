@@ -4,7 +4,17 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#ifdef _WIN32
+#include "../../shared/host_condition.h"
+#include "../../shared/host_mutex.h"
+#ifndef MANGROVE_USER_SYNC_HOST_TYPES
+typedef host_mutex_t pthread_mutex_t;
+typedef host_condition_t pthread_cond_t;
+#define MANGROVE_USER_SYNC_HOST_TYPES 1
+#endif
+#else
 #include <pthread.h>
+#endif
 #include <types.h>
 #include <mg/types.h>
 #include <mangrove_errors.h>

@@ -5,12 +5,88 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <io.h>
+#define STDOUT_FILENO 1
+#define dup _dup
+#define dup2 _dup2
+#define close _close
+#define fileno _fileno
+#else
 #include <unistd.h>
+#endif
 
 #include <mg/terminal.h>
 #include "../../userspace/common/help.c"
 
+#ifdef _WIN32
+/* MinGW retains these help.c sections when linking the host fixture. They are
+ * deliberately unavailable here because the test exercises record parsing
+ * and formatting only; reaching one indicates unexpected test behavior. */
+mg_result_t file_open(const char *path, u32 flags)
+{
+    (void)path; (void)flags; ExitProcess(125U); return MG_ERR_IO;
+}
+mg_result_t handle_close(mg_handle_t handle)
+{
+    (void)handle; ExitProcess(125U); return MG_ERR_IO;
+}
+mg_result_t object_read(mg_handle_t handle, void *buffer, usize length)
+{
+    (void)handle; (void)buffer; (void)length;
+    ExitProcess(125U); return MG_ERR_IO;
+}
+mg_result_t path_info(const char *path, mg_path_info_t *out_info)
+{
+    (void)path; (void)out_info; ExitProcess(125U); return MG_ERR_IO;
+}
+mg_result_t directory_open(const char *path)
+{
+    (void)path; ExitProcess(125U); return MG_ERR_IO;
+}
+mg_result_t directory_read_batch(mg_handle_t handle,
+                                 mg_directory_entry_t *out_entries,
+                                 usize capacity, usize *out_count)
+{
+    (void)handle; (void)out_entries; (void)capacity; (void)out_count;
+    ExitProcess(125U); return MG_ERR_IO;
+}
+mg_result_t console_write_literal(const void *buffer, usize length)
+{
+    (void)buffer; (void)length; ExitProcess(125U); return MG_ERR_IO;
+}
+#endif
+
 static u32 terminal_columns = 80U;
+#ifdef _WIN32
+static char capture_path[MAX_PATH];
+#endif
+
+static FILE *open_capture_file(void)
+{
+#ifdef _WIN32
+    char directory[MAX_PATH];
+    DWORD length = GetTempPathA((DWORD)sizeof(directory), directory);
+    if (!length || length >= sizeof(directory) ||
+        !GetTempFileNameA(directory, "mgh", 0U, capture_path)) return NULL;
+    FILE *file = fopen(capture_path, "w+b");
+    if (!file) (void)DeleteFileA(capture_path);
+    return file;
+#else
+    return tmpfile();
+#endif
+}
+
+static void close_capture_file(FILE *file)
+{
+    assert(fclose(file) == 0);
+#ifdef _WIN32
+    assert(DeleteFileA(capture_path));
+    capture_path[0] = '\0';
+#endif
+}
 
 mg_result_t terminal_get_size(mg_terminal_size_t *out_size)
 {
@@ -61,7 +137,7 @@ static void test_legacy_and_empty_sections(void)
     assert(parse_record(source, "oldtool", &record));
     assert(record.keybinding_count == 0U && record.command_count == 0U &&
            record.note_count == 0U);
-    capture = tmpfile();
+    capture = open_capture_file();
     assert(capture != NULL);
     fflush(stdout);
     saved_stdout = dup(STDOUT_FILENO);
@@ -76,7 +152,7 @@ static void test_legacy_and_empty_sections(void)
     output[length] = '\0';
     assert(dup2(saved_stdout, STDOUT_FILENO) >= 0);
     close(saved_stdout);
-    fclose(capture);
+    close_capture_file(capture);
 
     assert(strstr(output, "Usage:\n  oldtool\n") != NULL);
     assert(strstr(output, "Options:\n  -h, --help") != NULL);
@@ -104,7 +180,7 @@ static void test_wrapping_and_all_sections(void)
 
     assert(parse_record(source, "demo", &record));
     terminal_columns = 18U;
-    capture = tmpfile();
+    capture = open_capture_file();
     assert(capture != NULL);
     fflush(stdout);
     saved_stdout = dup(STDOUT_FILENO);
@@ -119,7 +195,7 @@ static void test_wrapping_and_all_sections(void)
     output[length] = '\0';
     assert(dup2(saved_stdout, STDOUT_FILENO) >= 0);
     close(saved_stdout);
-    fclose(capture);
+    close_capture_file(capture);
     terminal_columns = 80U;
 
     assert(strstr(output, "destination") != NULL);

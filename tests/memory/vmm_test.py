@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise production launch-path functions with host memory/filesystem stubs."""
 from pathlib import Path
+import os
 import re
 import sys
 
@@ -9,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/shared"))
 from host_fixture import HostFixture
 CC = sys.argv[1] if len(sys.argv) > 1 else 'cc'
+THREAD_FLAGS = [] if os.name == 'nt' else ['-pthread']
 
 
 def function(path, name):
@@ -52,10 +54,15 @@ COMMON = r'''
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
 #include <string.h>
 #include <assert.h>
 #include <stdio.h>
-#include <pthread.h>
+#include "host_barrier.h"
+#include "host_mutex.h"
+#include "host_thread.h"
 typedef unsigned long long u64; typedef unsigned int u32; typedef unsigned char u8;
 typedef long long i64; typedef size_t usize; typedef long isize;
 #define MG_FILE_LINES_MAX 4096U
@@ -69,6 +76,20 @@ typedef long long i64; typedef size_t usize; typedef long isize;
 #define VFS_ERR_DEVICE_GONE -11
 #define VFS_ERR_UNSUPPORTED -6
 #define VFS_OPEN_RDWR 3U
+static inline void *host_page_alloc(size_t size) {
+#ifdef _WIN32
+    return _aligned_malloc(size, 4096U);
+#else
+    return aligned_alloc(4096U, size);
+#endif
+}
+static inline void host_page_free(void *allocation) {
+#ifdef _WIN32
+    _aligned_free(allocation);
+#else
+    free(allocation);
+#endif
+}
 '''
 
 
@@ -78,8 +99,10 @@ def run(name, source):
         path = Path(directory) / (name + '.c')
         binary = path.with_suffix('')
         path.write_text(COMMON + '#include "' + str(ROOT / "tests/kernel/process_cleanup_fixture.h") + '"\n' + source)
-        workspace.run([CC, '-std=c11', '-Wall', '-Wextra', '-Werror', '-pthread',
-                        '-fsanitize=address,undefined', str(path), '-o', str(binary)], check=True)
+        workspace.run([CC, '-std=c11', '-Wall', '-Wextra', '-Werror', *THREAD_FLAGS,
+                        '-fsanitize=address,undefined',
+                        '-I' + str(ROOT / "tests/shared"),
+                        str(path), '-o', str(binary)], check=True)
         workspace.run([str(binary)], check=True)
 
 
@@ -97,8 +120,8 @@ vmm = r'''
 typedef u64 phys_addr_t;
 typedef struct {u64 entries[512];} page_table_t;
 typedef struct {phys_addr_t physical;u64 generation;u32 slot;} pmm_owned_frame_t;
-typedef pthread_mutex_t mutex_t;
-typedef pthread_mutex_t spinlock_t;
+typedef host_mutex_t mutex_t;
+typedef host_mutex_t spinlock_t;
 typedef struct {mutex_t *waiting_mutex;} kernel_thread_t;
 static kernel_thread_t test_current_thread;
 static kernel_thread_t *thread_current(void){return &test_current_thread;}
@@ -108,25 +131,25 @@ typedef struct {page_table_t *address_space;uintptr_t first_page;usize page_coun
 typedef enum {VMM_USER_RANGE_REVOKE_INVALID=0,
  VMM_USER_RANGE_REVOKE_RETRY,VMM_USER_RANGE_REVOKED}
  vmm_user_range_revoke_result_t;
-static page_table_t *kernel_pml4,*active_pml4;static spinlock_t vmm_metadata_lock=PTHREAD_MUTEX_INITIALIZER,vmm_kernel_lock=PTHREAD_MUTEX_INITIALIZER;
+static page_table_t *kernel_pml4,*active_pml4;static spinlock_t vmm_metadata_lock=HOST_MUTEX_INITIALIZER,vmm_kernel_lock=HOST_MUTEX_INITIALIZER;
 static phys_addr_t framebuffer_first,framebuffer_limit;
 static phys_addr_t owned_frame_physical;
 static vmm_address_space_metadata_t meta;
 static mutex_t *refused_mutex;
 static unsigned mutex_lock_calls;
 static unsigned table_allocations,table_frees;static int fail_after=-1;
-static bool mutex_lock(mutex_t*m){mutex_lock_calls++;if(m==refused_mutex)return false;return pthread_mutex_lock(m)==0;}
-static void mutex_unlock(mutex_t*m){assert(pthread_mutex_unlock(m)==0);}
-static void assert_mutex_unlocked(mutex_t*m){assert(pthread_mutex_trylock(m)==0);assert(pthread_mutex_unlock(m)==0);}
-static u64 spin_lock_irqsave(spinlock_t*l){assert(pthread_mutex_lock(l)==0);return 0;}
-static void spin_unlock_irqrestore(spinlock_t*l,u64 flags){(void)flags;assert(pthread_mutex_unlock(l)==0);}
+static bool mutex_lock(mutex_t*m){mutex_lock_calls++;if(m==refused_mutex)return false;return host_mutex_lock(m)==0;}
+static void mutex_unlock(mutex_t*m){assert(host_mutex_unlock(m)==0);}
+static void assert_mutex_unlocked(mutex_t*m){assert(host_mutex_trylock(m)==0);assert(host_mutex_unlock(m)==0);}
+static u64 spin_lock_irqsave(spinlock_t*l){assert(host_mutex_lock(l)==0);return 0;}
+static void spin_unlock_irqrestore(spinlock_t*l,u64 flags){(void)flags;assert(host_mutex_unlock(l)==0);}
 static bool phys_map_contains(u64 p){return p!=0;}
 static bool pmm_owned_frame_mapping_begin_physical(phys_addr_t physical,
                                                     bool leased) {
     return leased || physical != owned_frame_physical;
 }
-static page_table_t *vmm_alloc_table(void){if(fail_after==0)return NULL;if(fail_after>0)fail_after--;table_allocations++;page_table_t*p=aligned_alloc(4096,4096);assert(p);memset(p,0,4096);return p;}
-static void pmm_free_frame(u64 p){table_frees++;free((void*)(uintptr_t)p);}
+static page_table_t *vmm_alloc_table(void){if(fail_after==0)return NULL;if(fail_after>0)fail_after--;table_allocations++;page_table_t*p=host_page_alloc(4096);assert(p);memset(p,0,4096);return p;}
+static void pmm_free_frame(u64 p){table_frees++;host_page_free((void*)(uintptr_t)p);}
 static phys_addr_t vmm_table_phys(page_table_t*t){return (u64)(uintptr_t)t;}
 static page_table_t *vmm_table_from_phys(u64 p){return (page_table_t*)(uintptr_t)(p&PTE_FRAME_MASK);}
 static void *kmalloc(usize n){return malloc(n);}
@@ -157,19 +180,19 @@ for name in ['vmm_framebuffer_page','vmm_user_child_reserved','vmm_user_path_ava
     code = re.sub(r'__asm__ volatile\("invlpg.*?;', 'invalidate_page(virtual_addr);', code, flags=re.S)
     vmm += code
 vmm += r'''
-typedef struct {pthread_barrier_t held,release;vmm_user_range_lease_t lease;bool acquired;} lease_race_t;
-static void *lease_worker(void *opaque){lease_race_t*r=opaque;r->acquired=vmm_user_range_lease(meta.root,(void*)0x800000,8192,true,&r->lease);int x=pthread_barrier_wait(&r->held);assert(x==0||x==PTHREAD_BARRIER_SERIAL_THREAD);x=pthread_barrier_wait(&r->release);assert(x==0||x==PTHREAD_BARRIER_SERIAL_THREAD);if(r->acquired)vmm_user_range_release(&r->lease);return NULL;}
-static u64 map(u64 address){u64 frame=(u64)(uintptr_t)aligned_alloc(4096,4096);assert(frame);assert(vmm_map_user_page(meta.root,(void*)(uintptr_t)address,frame,PTE_USER|PTE_READWRITE));assert_mutex_unlocked(&meta.operation_lock);return frame;}
+typedef struct {host_barrier_t held,release;vmm_user_range_lease_t lease;bool acquired;} lease_race_t;
+static void *lease_worker(void *opaque){lease_race_t*r=opaque;r->acquired=vmm_user_range_lease(meta.root,(void*)0x800000,8192,true,&r->lease);int x=host_barrier_wait(&r->held);assert(x==0||x==HOST_BARRIER_SERIAL_THREAD);x=host_barrier_wait(&r->release);assert(x==0||x==HOST_BARRIER_SERIAL_THREAD);if(r->acquired)vmm_user_range_release(&r->lease);return NULL;}
+static u64 map(u64 address){u64 frame=(u64)(uintptr_t)host_page_alloc(4096);assert(frame);assert(vmm_map_user_page(meta.root,(void*)(uintptr_t)address,frame,PTE_USER|PTE_READWRITE));assert_mutex_unlocked(&meta.operation_lock);return frame;}
 int main(void){
- kernel_pml4=aligned_alloc(4096,4096);memset(kernel_pml4,0,4096);meta.root=aligned_alloc(4096,4096);memset(meta.root,0,4096);
- assert(pthread_mutex_init(&meta.operation_lock,NULL)==0);
+ kernel_pml4=host_page_alloc(4096);memset(kernel_pml4,0,4096);meta.root=host_page_alloc(4096);memset(meta.root,0,4096);
+ assert(host_mutex_init(&meta.operation_lock)==0);
  active_pml4=meta.root;
  framebuffer_first=0x80000000ULL;framebuffer_limit=framebuffer_first+4096;
  assert(!vmm_map_user_page(meta.root,(void*)0x700000,framebuffer_first,PTE_USER));
  assert(table_allocations==0);framebuffer_limit=0;
- owned_frame_physical=(u64)(uintptr_t)aligned_alloc(4096,4096);assert(owned_frame_physical);
+ owned_frame_physical=(u64)(uintptr_t)host_page_alloc(4096);assert(owned_frame_physical);
  assert(!vmm_map_user_page(meta.root,(void*)0x700000,owned_frame_physical,PTE_USER));
- assert(table_allocations==0&&!meta.leaves);free((void*)(uintptr_t)owned_frame_physical);owned_frame_physical=0;
+ assert(table_allocations==0&&!meta.leaves);host_page_free((void*)(uintptr_t)owned_frame_physical);owned_frame_physical=0;
  u64 first=map(0x400000);assert(table_allocations==3&&table_frees==0);map(0x401000);assert(table_allocations==3);map(0x600000);assert(table_allocations==4);map(0x40000000);assert(table_allocations==6);map(1ULL<<39);assert(table_allocations==9);
  assert(vmm_user_range_writable((void*)0x400000,4096));
  assert(vmm_user_range_executable(meta.root,0x400000,4096));
@@ -179,11 +202,11 @@ int main(void){
  assert(!vmm_user_range_writable((void*)(uintptr_t)(0x100000000000000ULL+0x400000ULL),4));
  assert(!vmm_user_range_writable((void*)(uintptr_t)(VMM_USER_ADDRESS_LIMIT-2),4));
  assert(!vmm_user_range_writable((void*)0x400000,8192+1));
- u64 read_only=(u64)(uintptr_t)aligned_alloc(4096,4096);assert(read_only);
+ u64 read_only=(u64)(uintptr_t)host_page_alloc(4096);assert(read_only);
  assert(vmm_map_user_page(meta.root,(void*)0x402000,read_only,PTE_USER));
  assert(vmm_user_range_valid((void*)0x402000,4));
  assert(!vmm_user_range_writable((void*)0x402000,4));
- u64 nx=(u64)(uintptr_t)aligned_alloc(4096,4096);assert(nx);
+ u64 nx=(u64)(uintptr_t)host_page_alloc(4096);assert(nx);
  assert(vmm_map_user_page(meta.root,(void*)0x403000,nx,PTE_USER|PTE_NX));
  assert(!vmm_user_range_executable(meta.root,0x403000,1));
  assert(!vmm_user_range_executable(meta.root,VMM_USER_ADDRESS_LIMIT-1,2));
@@ -195,10 +218,10 @@ int main(void){
  u64 leased_first=map(0x800000),leased_second=map(0x801000);
  unsigned range_frame_frees=table_frees;
  lease_race_t race={0};
- assert(pthread_barrier_init(&race.held,NULL,2)==0);
- assert(pthread_barrier_init(&race.release,NULL,2)==0);
- pthread_t lease_thread;assert(pthread_create(&lease_thread,NULL,lease_worker,&race)==0);
- int sync_result=pthread_barrier_wait(&race.held);assert(sync_result==0||sync_result==PTHREAD_BARRIER_SERIAL_THREAD);
+ assert(host_barrier_init(&race.held,NULL,2)==0);
+ assert(host_barrier_init(&race.release,NULL,2)==0);
+ host_thread_t lease_thread;assert(host_thread_create(&lease_thread,lease_worker,&race)==0);
+ int sync_result=host_barrier_wait(&race.held);assert(sync_result==0||sync_result==HOST_BARRIER_SERIAL_THREAD);
  assert(race.acquired&&race.lease.page_count==2&&meta.active_user_leases==2);
  assert(!vmm_unmap_user_page(meta.root,(void*)0x800000,&leased_first));
  assert(!vmm_unmap_user_range(meta.root,(void*)0x800000,2));
@@ -228,10 +251,10 @@ int main(void){
                               &(vmm_user_range_lease_t){0}));
  assert(!vmm_user_range_valid((void*)0x800000,1));
  assert(!vmm_unmap_user_range(meta.root,(void*)0x800000,2));
- sync_result=pthread_barrier_wait(&race.release);assert(sync_result==0||sync_result==PTHREAD_BARRIER_SERIAL_THREAD);
- assert(pthread_join(lease_thread,NULL)==0&&meta.active_user_leases==0);
+ sync_result=host_barrier_wait(&race.release);assert(sync_result==0||sync_result==HOST_BARRIER_SERIAL_THREAD);
+ assert(host_thread_join(&lease_thread)==0&&meta.active_user_leases==0);
  assert(process_cleanup_fixture_work & PROCESS_CLEANUP_WORKER_REAP);
- assert(pthread_barrier_destroy(&race.held)==0&&pthread_barrier_destroy(&race.release)==0);
+ assert(host_barrier_destroy(&race.held)==0&&host_barrier_destroy(&race.release)==0);
  assert(vmm_unmap_user_range(meta.root,(void*)0x800000,2));
  assert(table_frees==range_frame_frees+2U);
  (void)leased_second;
@@ -247,11 +270,11 @@ int main(void){
  (void)intact_first;(void)intact_second;(void)intact_third;
  assert(!vmm_map_user_page(meta.root,(void*)0x400000,first,PTE_USER));assert(table_allocations==10);assert_mutex_unlocked(&meta.operation_lock);
  assert(!vmm_map_user_page(meta.root,(void*)0x402000,first,PTE_USER));assert_mutex_unlocked(&meta.operation_lock);
- fail_after=1;u64 frame=(u64)(uintptr_t)aligned_alloc(4096,4096);assert(!vmm_map_user_page(meta.root,(void*)(2ULL<<39),frame,PTE_USER));assert(table_allocations==11&&table_frees==range_frame_frees+6U);assert_mutex_unlocked(&meta.operation_lock);free((void*)(uintptr_t)frame);fail_after=-1;
- meta.root->entries[3]=vmm_table_phys(kernel_pml4)|PTE_PRESENT;frame=(u64)(uintptr_t)aligned_alloc(4096,4096);assert(!vmm_map_user_page(meta.root,(void*)(3ULL<<39),frame,PTE_USER));free((void*)(uintptr_t)frame);assert(table_allocations==11);
+ fail_after=1;u64 frame=(u64)(uintptr_t)host_page_alloc(4096);assert(!vmm_map_user_page(meta.root,(void*)(2ULL<<39),frame,PTE_USER));assert(table_allocations==11&&table_frees==range_frame_frees+6U);assert_mutex_unlocked(&meta.operation_lock);host_page_free((void*)(uintptr_t)frame);fail_after=-1;
+ meta.root->entries[3]=vmm_table_phys(kernel_pml4)|PTE_PRESENT;frame=(u64)(uintptr_t)host_page_alloc(4096);assert(!vmm_map_user_page(meta.root,(void*)(3ULL<<39),frame,PTE_USER));host_page_free((void*)(uintptr_t)frame);assert(table_allocations==11);
  for(unsigned i=0;i<512;i++)assert(kernel_pml4->entries[i]==0);
- while(meta.leaves){vmm_owned_frame_t*n=meta.leaves;meta.leaves=n->next;free((void*)(uintptr_t)n->physical);free(n);}
- while(meta.tables){vmm_owned_frame_t*n=meta.tables;meta.tables=n->next;free((void*)(uintptr_t)n->physical);free(n);}free(meta.root);free(kernel_pml4);
+ while(meta.leaves){vmm_owned_frame_t*n=meta.leaves;meta.leaves=n->next;host_page_free((void*)(uintptr_t)n->physical);free(n);}
+ while(meta.tables){vmm_owned_frame_t*n=meta.tables;meta.tables=n->next;host_page_free((void*)(uintptr_t)n->physical);free(n);}host_page_free(meta.root);host_page_free(kernel_pml4);
  puts("page tables: allocations 3/0/1/2/3, duplicate/unowned rejection, failure cleanup, kernel isolation passed");
 }
 '''
@@ -340,7 +363,7 @@ static page_table_t *vmm_alloc_table(void) {
     table_attempts++;
     if (fail_after == 0) return NULL;
     if (fail_after > 0) fail_after--;
-    page_table_t *table = aligned_alloc(4096U, 4096U);
+    page_table_t *table = host_page_alloc(4096U);
     assert(table && table_slots < 32U);
     memset(table, 0, 4096U);
     allocated_tables[table_slots] = table;
@@ -354,7 +377,7 @@ static void pmm_free_frame(phys_addr_t physical) {
         if (allocated_tables[i] == table && table_live[i]) {
             table_live[i] = false;
             table_frees++;
-            free(table);
+            host_page_free(table);
             return;
         }
     }
@@ -391,7 +414,7 @@ kernel_map += function('kernel/src/vmm.c', 'vmm_map_kernel_one_internal')
 kernel_map += r'''
 static u64 base = 0xffffc00000000000ULL;
 static void reset_root(void) {
-    kernel_pml4 = aligned_alloc(4096U, 4096U);
+    kernel_pml4 = host_page_alloc(4096U);
     assert(kernel_pml4);
     memset(kernel_pml4, 0, 4096U);
     active_pml4 = NULL;
@@ -407,7 +430,7 @@ static void release_tables_and_root(void) {
     for (unsigned i = 0; i < table_slots; i++) {
         if (table_live[i]) pmm_free_frame(vmm_table_phys(allocated_tables[i]));
     }
-    free(kernel_pml4);
+    host_page_free(kernel_pml4);
     kernel_pml4 = NULL;
 }
 int main(void) {
@@ -682,12 +705,12 @@ static void reset_observations(void) {
     invalidated_address = 0;
 }
 int main(void) {
-    page_table_t *pdpt = aligned_alloc(VMM_PAGE_SIZE, VMM_PAGE_SIZE);
-    page_table_t *pd = aligned_alloc(VMM_PAGE_SIZE, VMM_PAGE_SIZE);
-    page_table_t *pt = aligned_alloc(VMM_PAGE_SIZE, VMM_PAGE_SIZE);
+    page_table_t *pdpt = host_page_alloc(VMM_PAGE_SIZE);
+    page_table_t *pd = host_page_alloc(VMM_PAGE_SIZE);
+    page_table_t *pt = host_page_alloc(VMM_PAGE_SIZE);
     const phys_addr_t trampoline = 0x9f000U;
     assert(pdpt && pd && pt);
-    kernel_pml4 = aligned_alloc(VMM_PAGE_SIZE, VMM_PAGE_SIZE);
+    kernel_pml4 = host_page_alloc(VMM_PAGE_SIZE);
     assert(kernel_pml4);
     memset(kernel_pml4, 0, VMM_PAGE_SIZE);
     memset(pdpt, 0, VMM_PAGE_SIZE);
@@ -728,7 +751,7 @@ int main(void) {
            bootstrap_mapping_active && kernel_pml4->entries[0] != 0 &&
            (pt->entries[trampoline / VMM_PAGE_SIZE] & PTE_FRAME_MASK) ==
                0x8f000U);
-    free(pt); free(pd); free(pdpt); free(kernel_pml4);
+    host_page_free(pt); host_page_free(pd); host_page_free(pdpt); host_page_free(kernel_pml4);
     puts("bootstrap unmap: reserved leaf preserved, empty table hierarchy reclaimed, mismatched leaf rejected");
 }
 '''
@@ -736,7 +759,9 @@ run('vmm-bootstrap-unmap', bootstrap_unmap)
 
 
 kernel_range = r'''
-#include <pthread.h>
+#include "host_barrier.h"
+#include "host_mutex.h"
+#include "host_thread.h"
 #include <stdatomic.h>
 #include <setjmp.h>
 #define VMM_PAGE_SIZE 4096ULL
@@ -774,7 +799,7 @@ typedef struct {
 #define VMM_KERNEL_RANGE_RESERVATION_CAPACITY 128U
 #define VMM_KERNEL_RANGE_PML4_INDEX \
     ((KERNEL_VMM_RANGE_BASE >> 39) & 0x1ffU)
-typedef pthread_mutex_t spinlock_t;
+typedef host_mutex_t spinlock_t;
 typedef struct {
     virt_addr_t base;
     u64 page_count;
@@ -785,9 +810,9 @@ typedef struct {
     u32 state;
 } vmm_kernel_range_record_t;
 static page_table_t *kernel_pml4;
-static spinlock_t vmm_kernel_lock = PTHREAD_MUTEX_INITIALIZER;
-static spinlock_t vmm_kernel_range_lock = PTHREAD_MUTEX_INITIALIZER;
-static spinlock_t vmm_shootdown_lock = PTHREAD_MUTEX_INITIALIZER;
+static spinlock_t vmm_kernel_lock = HOST_MUTEX_INITIALIZER;
+static spinlock_t vmm_kernel_range_lock = HOST_MUTEX_INITIALIZER;
+static spinlock_t vmm_shootdown_lock = HOST_MUTEX_INITIALIZER;
 static vmm_kernel_range_record_t vmm_kernel_ranges[
     VMM_KERNEL_RANGE_RESERVATION_CAPACITY];
 static u64 vmm_kernel_range_next_generation = 1U;
@@ -803,12 +828,12 @@ static jmp_buf panic_env;
 static u64 local_invalidations;
 static virt_addr_t last_invalidated_start;
 static u64 last_invalidated_pages;
-static pthread_barrier_t *shootdown_barrier;
+static host_barrier_t *shootdown_barrier;
 static u64 spin_lock_irqsave(spinlock_t *lock) {
-    assert(pthread_mutex_lock(lock) == 0); return 0;
+    assert(host_mutex_lock(lock) == 0); return 0;
 }
 static void spin_unlock_irqrestore(spinlock_t *lock, u64 flags) {
-    assert(pthread_mutex_unlock(lock) == 0);
+    assert(host_mutex_unlock(lock) == 0);
     if (lock == &vmm_shootdown_lock)
         interrupts_enabled = (flags & (1ULL << 9)) != 0;
 }
@@ -838,7 +863,7 @@ static bool pmm_owned_frame_mapping_end(phys_addr_t frame) {
 }
 static bool vmm_shootdown_gate_acquire(u64 *saved_flags) {
     if (!interrupts_enabled) return false;
-    assert(pthread_mutex_lock(&vmm_shootdown_lock) == 0);
+    assert(host_mutex_lock(&vmm_shootdown_lock) == 0);
     *saved_flags = 1ULL << 9;
     interrupts_enabled = false;
     return true;
@@ -860,10 +885,10 @@ static void vmm_tlb_shootdown_locked(const u64 *targets,
     if (shootdown_failure)
         panic("injected missing shootdown acknowledgment");
     if (shootdown_barrier) {
-        int result = pthread_barrier_wait(shootdown_barrier);
-        assert(result == 0 || result == PTHREAD_BARRIER_SERIAL_THREAD);
-        result = pthread_barrier_wait(shootdown_barrier);
-        assert(result == 0 || result == PTHREAD_BARRIER_SERIAL_THREAD);
+        int result = host_barrier_wait(shootdown_barrier);
+        assert(result == 0 || result == HOST_BARRIER_SERIAL_THREAD);
+        result = host_barrier_wait(shootdown_barrier);
+        assert(result == 0 || result == HOST_BARRIER_SERIAL_THREAD);
     }
 }
 '''
@@ -999,9 +1024,9 @@ static void test_live_mapping_blocks_release(void) {
     assert(vmm_kernel_range_reserve(3, &range));
     first = range.base + VMM_PAGE_SIZE;
     second = range.base + 2U * VMM_PAGE_SIZE;
-    pdpt = aligned_alloc(VMM_PAGE_SIZE, VMM_PAGE_SIZE);
-    pd = aligned_alloc(VMM_PAGE_SIZE, VMM_PAGE_SIZE);
-    pt = aligned_alloc(VMM_PAGE_SIZE, VMM_PAGE_SIZE);
+    pdpt = host_page_alloc(VMM_PAGE_SIZE);
+    pd = host_page_alloc(VMM_PAGE_SIZE);
+    pt = host_page_alloc(VMM_PAGE_SIZE);
     assert(pdpt && pd && pt);
     memset(pdpt, 0, VMM_PAGE_SIZE);
     memset(pd, 0, VMM_PAGE_SIZE);
@@ -1038,7 +1063,7 @@ static void test_live_mapping_blocks_release(void) {
     assert(vmm_kernel_range_release(&range));
     assert(!vmm_kernel_range_release(&stale));
     kernel_pml4->entries[VMM_KERNEL_RANGE_PML4_INDEX] = 0;
-    free(pdpt); free(pd); free(pt);
+    host_page_free(pdpt); host_page_free(pd); host_page_free(pt);
 }
 typedef struct {
     vmm_kernel_range_t *range;
@@ -1052,14 +1077,14 @@ static void *unmap_worker(void *opaque) {
 static void test_unmapping_state_blocks_owners(void) {
     vmm_kernel_range_t range = {0};
     page_table_t *pdpt, *pd, *pt;
-    pthread_barrier_t barrier;
-    pthread_t thread;
+    host_barrier_t barrier;
+    host_thread_t thread;
     unmap_arg_t arg = {&range, false};
     u32 owner = ~(u32)0;
     assert(vmm_kernel_range_reserve(1, &range));
-    pdpt = aligned_alloc(VMM_PAGE_SIZE, VMM_PAGE_SIZE);
-    pd = aligned_alloc(VMM_PAGE_SIZE, VMM_PAGE_SIZE);
-    pt = aligned_alloc(VMM_PAGE_SIZE, VMM_PAGE_SIZE);
+    pdpt = host_page_alloc(VMM_PAGE_SIZE);
+    pd = host_page_alloc(VMM_PAGE_SIZE);
+    pt = host_page_alloc(VMM_PAGE_SIZE);
     assert(pdpt && pd && pt);
     memset(pdpt, 0, VMM_PAGE_SIZE);
     memset(pd, 0, VMM_PAGE_SIZE);
@@ -1074,35 +1099,35 @@ static void test_unmapping_state_blocks_owners(void) {
     assert(vmm_kernel_range_authorizes_mapping_locked(range.base, &owner));
     vmm_kernel_range_mapping_committed_locked(owner);
 
-    assert(pthread_barrier_init(&barrier, NULL, 2) == 0);
+    assert(host_barrier_init(&barrier, NULL, 2) == 0);
     shootdown_barrier = &barrier;
-    assert(pthread_create(&thread, NULL, unmap_worker, &arg) == 0);
-    int result = pthread_barrier_wait(&barrier);
-    assert(result == 0 || result == PTHREAD_BARRIER_SERIAL_THREAD);
+    assert(host_thread_create(&thread, unmap_worker, &arg) == 0);
+    int result = host_barrier_wait(&barrier);
+    assert(result == 0 || result == HOST_BARRIER_SERIAL_THREAD);
     assert(vmm_kernel_ranges[owner].state == VMM_KERNEL_RANGE_UNMAPPING);
     assert(owned_mapping_live && owned_mapping_end_calls == 0U);
     assert(!vmm_kernel_range_authorizes_mapping_locked(range.base, &owner));
     assert(!vmm_kernel_range_release(&range));
-    result = pthread_barrier_wait(&barrier);
-    assert(result == 0 || result == PTHREAD_BARRIER_SERIAL_THREAD);
-    assert(pthread_join(thread, NULL) == 0);
+    result = host_barrier_wait(&barrier);
+    assert(result == 0 || result == HOST_BARRIER_SERIAL_THREAD);
+    assert(host_thread_join(&thread) == 0);
     shootdown_barrier = NULL;
     assert(arg.result);
     assert(vmm_kernel_ranges[owner].state == VMM_KERNEL_RANGE_ACTIVE);
     assert(!owned_mapping_live && owned_mapping_end_calls == 1U);
     assert(vmm_kernel_range_release(&range));
-    assert(pthread_barrier_destroy(&barrier) == 0);
+    assert(host_barrier_destroy(&barrier) == 0);
     kernel_pml4->entries[VMM_KERNEL_RANGE_PML4_INDEX] = 0;
-    free(pdpt); free(pd); free(pt);
+    host_page_free(pdpt); host_page_free(pd); host_page_free(pt);
 }
 static void test_irq_disabled_remote_unmap_is_rejected(void) {
     vmm_kernel_range_t range = {0};
     page_table_t *pdpt, *pd, *pt;
     u32 owner = ~(u32)0;
     assert(vmm_kernel_range_reserve(1, &range));
-    pdpt = aligned_alloc(VMM_PAGE_SIZE, VMM_PAGE_SIZE);
-    pd = aligned_alloc(VMM_PAGE_SIZE, VMM_PAGE_SIZE);
-    pt = aligned_alloc(VMM_PAGE_SIZE, VMM_PAGE_SIZE);
+    pdpt = host_page_alloc(VMM_PAGE_SIZE);
+    pd = host_page_alloc(VMM_PAGE_SIZE);
+    pt = host_page_alloc(VMM_PAGE_SIZE);
     assert(pdpt && pd && pt);
     memset(pdpt, 0, VMM_PAGE_SIZE);
     memset(pd, 0, VMM_PAGE_SIZE);
@@ -1125,7 +1150,7 @@ static void test_irq_disabled_remote_unmap_is_rejected(void) {
     assert(vmm_kernel_range_unmap(&range, 0, 1));
     assert(vmm_kernel_range_release(&range));
     kernel_pml4->entries[VMM_KERNEL_RANGE_PML4_INDEX] = 0;
-    free(pdpt); free(pd); free(pt);
+    host_page_free(pdpt); host_page_free(pd); host_page_free(pt);
 }
 static void test_corrupt_lease_records_fail_closed(void) {
     vmm_kernel_range_t range = {0}, other = {0};
@@ -1151,9 +1176,9 @@ static void test_missing_shootdown_keeps_owned_frame_pinned(void) {
     u32 owner = ~(u32)0;
 
     assert(vmm_kernel_range_reserve(1, &range));
-    pdpt = aligned_alloc(VMM_PAGE_SIZE, VMM_PAGE_SIZE);
-    pd = aligned_alloc(VMM_PAGE_SIZE, VMM_PAGE_SIZE);
-    pt = aligned_alloc(VMM_PAGE_SIZE, VMM_PAGE_SIZE);
+    pdpt = host_page_alloc(VMM_PAGE_SIZE);
+    pd = host_page_alloc(VMM_PAGE_SIZE);
+    pt = host_page_alloc(VMM_PAGE_SIZE);
     assert(pdpt && pd && pt);
     memset(pdpt, 0, VMM_PAGE_SIZE);
     memset(pd, 0, VMM_PAGE_SIZE);
@@ -1176,7 +1201,7 @@ static void test_missing_shootdown_keeps_owned_frame_pinned(void) {
     catch_panic = false;
     shootdown_failure = false;
     /* The mocked panic unwinds only for the test; production is fail-stop. */
-    assert(pthread_mutex_unlock(&vmm_shootdown_lock) == 0);
+    assert(host_mutex_unlock(&vmm_shootdown_lock) == 0);
     interrupts_enabled = true;
     assert(pt->entries[(range.base >> 12) & 0x1ffU] == 0);
     assert(vmm_kernel_ranges[owner].state == VMM_KERNEL_RANGE_UNMAPPING);
@@ -1184,10 +1209,10 @@ static void test_missing_shootdown_keeps_owned_frame_pinned(void) {
     assert(!vmm_kernel_range_release(&range));
     vmm_kernel_ranges[owner] = (vmm_kernel_range_record_t){0};
     kernel_pml4->entries[VMM_KERNEL_RANGE_PML4_INDEX] = 0;
-    free(pdpt); free(pd); free(pt);
+    host_page_free(pdpt); host_page_free(pd); host_page_free(pt);
 }
 typedef struct {
-    pthread_barrier_t *barrier;
+    host_barrier_t *barrier;
     vmm_kernel_range_t *ranges;
     u32 index;
 } worker_arg_t;
@@ -1196,34 +1221,34 @@ static void *reservation_worker(void *opaque) {
     for (u32 round = 0; round < 40; round++) {
         vmm_kernel_range_t *range = &arg->ranges[arg->index];
         assert(vmm_kernel_range_reserve(3, range));
-        int barrier_result = pthread_barrier_wait(arg->barrier);
+        int barrier_result = host_barrier_wait(arg->barrier);
         assert(barrier_result == 0 ||
-               barrier_result == PTHREAD_BARRIER_SERIAL_THREAD);
+               barrier_result == HOST_BARRIER_SERIAL_THREAD);
         for (u32 other = 0; other < 4; other++) {
             if (other == arg->index) continue;
             vmm_kernel_range_t *peer = &arg->ranges[other];
             assert(range->base + range->page_count * VMM_PAGE_SIZE <= peer->base ||
                    peer->base + peer->page_count * VMM_PAGE_SIZE <= range->base);
         }
-        (void)pthread_barrier_wait(arg->barrier);
+        (void)host_barrier_wait(arg->barrier);
         assert(vmm_kernel_range_release(range));
-        (void)pthread_barrier_wait(arg->barrier);
+        (void)host_barrier_wait(arg->barrier);
     }
     return NULL;
 }
 static void test_concurrent_reservations(void) {
-    pthread_t threads[4];
-    pthread_barrier_t barrier;
+    host_thread_t threads[4];
+    host_barrier_t barrier;
     vmm_kernel_range_t ranges[4] = {{0}};
     worker_arg_t args[4];
-    assert(pthread_barrier_init(&barrier, NULL, 4) == 0);
+    assert(host_barrier_init(&barrier, NULL, 4) == 0);
     for (u32 i = 0; i < 4; i++) {
         args[i] = (worker_arg_t){&barrier, ranges, i};
-        assert(pthread_create(&threads[i], NULL, reservation_worker,
-                              &args[i]) == 0);
+        assert(host_thread_create(&threads[i], reservation_worker,
+                                  &args[i]) == 0);
     }
-    for (u32 i = 0; i < 4; i++) assert(pthread_join(threads[i], NULL) == 0);
-    assert(pthread_barrier_destroy(&barrier) == 0);
+    for (u32 i = 0; i < 4; i++) assert(host_thread_join(&threads[i]) == 0);
+    assert(host_barrier_destroy(&barrier) == 0);
 }
 static void test_generation_exhaustion(void) {
     vmm_kernel_range_t last = {0}, rejected = {0};
@@ -1234,7 +1259,7 @@ static void test_generation_exhaustion(void) {
     assert(!vmm_kernel_range_reserve(1, &rejected));
 }
 int main(void) {
-    kernel_pml4 = aligned_alloc(VMM_PAGE_SIZE, VMM_PAGE_SIZE);
+    kernel_pml4 = host_page_alloc(VMM_PAGE_SIZE);
     assert(kernel_pml4);
     memset(kernel_pml4, 0, VMM_PAGE_SIZE);
     assert(vmm_kernel_shared_pml4_index(VMM_KERNEL_RANGE_PML4_INDEX));
@@ -1248,7 +1273,7 @@ int main(void) {
     test_missing_shootdown_keeps_owned_frame_pinned();
     test_concurrent_reservations();
     test_generation_exhaustion();
-    free(kernel_pml4);
+    host_page_free(kernel_pml4);
     puts("kernel virtual ranges: lease ownership, bounded unmap, validation, pending state, IRQ/spinlock context, and concurrency passed");
 }
 '''

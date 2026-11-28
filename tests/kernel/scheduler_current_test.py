@@ -7,6 +7,7 @@ then resumes the caller on CPU 1 while CPU 0 runs a different thread. No host
 threads or timing assumptions are used. Hardware switching is tested natively.
 An optional scheduler.c argument runs the same assertions against old source.
 """
+import argparse
 from pathlib import Path
 import re
 import subprocess
@@ -14,7 +15,19 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-source = Path(sys.argv[1]).read_text() if len(sys.argv) > 1 else (ROOT / 'kernel/src/scheduler.c').read_text()
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("compiler", nargs="?", default="gcc")
+parser.add_argument("source", nargs="?", type=Path)
+parser.add_argument("--elf-cc", default="x86_64-elf-gcc")
+parser.add_argument("--elf-objdump", default="x86_64-elf-objdump")
+args = parser.parse_args()
+if args.source is None and args.compiler.endswith('.c'):
+    CC = 'gcc'
+    source_path = Path(args.compiler)
+else:
+    CC = args.compiler
+    source_path = args.source or ROOT / 'kernel/src/scheduler.c'
+source = source_path.read_text()
 
 
 def function(name):
@@ -76,6 +89,11 @@ static u64 scheduler_tick_count;
 static u64 uptime_ms;
 static bool interrupts_enabled, migrate_armed;
 static jmp_buf entry_return;
+#ifndef __linux__
+static char mangrove_test_stack_image[4097];
+#define __stack_guard_bottom mangrove_test_stack_image
+#define __stack_bottom (mangrove_test_stack_image + 4096)
+#else
 extern char __stack_guard_bottom[], __stack_bottom[];
 __asm__(".pushsection .rodata\n"
         ".globl __stack_guard_bottom\n"
@@ -85,6 +103,7 @@ __asm__(".pushsection .rodata\n"
         "__stack_bottom:\n"
         ".space 1\n"
         ".popsection\n");
+#endif
 static unsigned stack_samples;
 static unsigned process_completion_calls;
 static int process_completion_status;
@@ -187,7 +206,6 @@ int main(int argc,char **argv) {
  assert(syscall(SYS_arch_prctl,ARCH_GET_GS,&original_gs)==0);
 #endif
  if(!strcmp(argv[1],"snapshot")) {
-#ifdef __linux__
   reset(false);
   assert(scheduler_current_thread()==&caller);
   assert(interrupts_enabled && !scheduler_lock);
@@ -197,9 +215,6 @@ int main(int argc,char **argv) {
   assert(scheduler_current_thread()==NULL);
   assert(scheduler_current_stack_guard_fault(
       (uintptr_t)__stack_guard_bottom + 1U));
-#else
-  puts("GS snapshot runtime check requires Linux x86-64; target build checks ABI");
-#endif
  } else if(!strcmp(argv[1],"entry")) {
   reset(false);caller.entry=entered;caller.entry_argument=&caller;
   caller.kernel_stack.active=true;
@@ -252,12 +267,44 @@ int main(int argc,char **argv) {
 '''
 with tempfile.TemporaryDirectory(prefix='mangrove-scheduler-current-') as tmp:
     path = Path(tmp) / 'test.c'
-    path.write_text(prefix + function('scheduler_cpu_local') + macros + ''.join(function(name) for name in (
-        'scheduler_prepare_dispatch_locked', 'scheduler_block', 'scheduler_terminate', 'scheduler_sleep',
-        'scheduler_current_thread', 'scheduler_current_stack_guard_fault',
-        'scheduler_global_tick', 'thread_entry_trampoline')) + suffix)
+    current_thread_function = function('scheduler_current_thread')
+    if sys.platform != 'linux':
+        # The native host retains its segment registers. Check the real
+        # kernel load in an ELF object and model its result in the fixture.
+        asm_path = Path(tmp) / "gs_lookup.c"
+        obj_path = asm_path.with_suffix(".o")
+        asm_path.write_text('#include <cpu.h>\n'
+                            'typedef struct kernel_thread kernel_thread_t;\n' +
+                            current_thread_function)
+        subprocess.run([args.elf_cc, '-std=c11', '-O2', '-ffreestanding',
+                        '-fno-pie', '-fno-pic', '-nostdinc', '-Wall', '-Werror',
+                        '-I' + str(ROOT / "kernel/include"),
+                        '-I' + str(ROOT / "include"),
+                        '-I' + str(ROOT / "libc/include"),
+                        '-c', str(asm_path), '-o', str(obj_path)], check=True)
+        assembly = subprocess.check_output(
+            [args.elf_objdump, '-d', '--no-show-raw-insn', str(obj_path)], text=True)
+        instructions = re.findall(r"^\s*[0-9a-f]+:\s+(.+)$", assembly, re.M)
+        assert len(instructions) == 2 and instructions[1] == "ret", assembly
+        assert re.fullmatch(r"movq?\s+%gs:0x[0-9a-f]+,\s*%rax", instructions[0]), assembly
+        assert re.search(r"__builtin_offsetof\(cpu_local_t,\s*scheduler_current_thread\)",
+                         current_thread_function), current_thread_function
+        print("Native x86-64 current-thread lookup is a single GS-relative pointer load")
+        current_thread_function = '''
+kernel_thread_t *scheduler_current_thread(void)
+{ return cpus[active_cpu].scheduler_current_thread; }
+'''
+    production = ''.join(function(name) for name in (
+        'scheduler_prepare_dispatch_locked', 'scheduler_block',
+        'scheduler_terminate', 'scheduler_sleep'))
+    production += current_thread_function
+    production += ''.join(function(name) for name in (
+        'scheduler_current_stack_guard_fault', 'scheduler_global_tick',
+        'thread_entry_trampoline'))
+    path.write_text(prefix + function('scheduler_cpu_local') + macros +
+                    production + suffix)
     binary = Path(tmp) / 'test'
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', str(path), '-o', str(binary)], check=True)
+    subprocess.run([CC, '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', str(path), '-o', str(binary)], check=True)
     results = [subprocess.run([str(binary), case]).returncode
                for case in ('block', 'sleep', 'terminate', 'snapshot', 'entry',
                             'entry-completion', 'deadline')]
