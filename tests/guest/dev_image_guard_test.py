@@ -112,8 +112,8 @@ with tempfile.TemporaryDirectory(prefix='mangrove-image-guard-',
         assert disk.read_bytes() == b'preserve disk'
     else:
         first_guard = assert_preserved(update(), b'preserve disk', b'preserve root')
-        assert 'lsof is unavailable' in first_guard, first_guard
-        lsof = tools / 'lsof'; lsof.write_text('#!/bin/sh\nexit 0\n'); lsof.chmod(0o755)
+        assert 'lsof is required to check an existing image' in first_guard, first_guard
+        lsof = tools / 'lsof'; lsof.write_text('#!/bin/sh\nprintf "123\\n"\n'); lsof.chmod(0o755)
         assert 'disk is in use' in assert_preserved(update(), b'preserve disk', b'preserve root')
         lsof.write_text('#!/bin/sh\nexit 1\n')
     root.unlink()

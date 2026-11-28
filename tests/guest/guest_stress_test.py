@@ -265,7 +265,7 @@ def main():
     p.add_argument('--ovmf-code',type=Path,default=default_path('code'));p.add_argument('--ovmf-vars',type=Path,default=default_path('vars'))
     a=p.parse_args()
     if a.accel is None:
-        a.accel = guest.default_accel(a.qemu)
+        a.accel = guest.qemu_accel.default_accel()
     a.build_dir=a.build_dir.resolve();a.host=a.host.resolve()
     for path in (a.output,a.ovmf_code,a.ovmf_vars):
         if path is None:continue

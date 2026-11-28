@@ -29,6 +29,13 @@ def make_directory_junction(link, target):
             f"could not create temporary directory junction: {result.stderr or result.stdout}")
 
 
+def remove_directory_junction(link):
+    if os.name == "nt":
+        link.rmdir()
+    else:
+        link.unlink()
+
+
 class ArtifactLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="mangrove-artifact-test-")
@@ -165,7 +172,7 @@ class ArtifactLifecycleTests(unittest.TestCase):
                 }, verified=True)
             self.assertEqual(sentinel.read_bytes(), b"outside data")
         finally:
-            junction.rmdir()
+            remove_directory_junction(junction)
             workspace.finish({"status": "INCOMPLETE", "error": "fixture complete"})
 
     def test_reparse_point_is_not_traversed_by_failure_copy_or_cleanup(self):
@@ -208,7 +215,7 @@ class ArtifactLifecycleTests(unittest.TestCase):
                              b"must not be deleted or retained\n")
         finally:
             if junction.exists() or junction.is_symlink():
-                junction.rmdir()
+                remove_directory_junction(junction)
             if not workspace._finished:
                 workspace.finish({"status": "INCOMPLETE",
                                   "error": "junction traversal fixture cleanup"})
