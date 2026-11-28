@@ -51,12 +51,11 @@ make usb-image
 make run
 ```
 
-`make run` prefers KVM and checks whether QEMU can initialize it using
-`/dev/kvm`. The automatic selection reports and uses TCG if KVM is unavailable.
-Use `make run QEMU_ACCEL=kvm` to require KVM or `QEMU_ACCEL=tcg` to request
-software emulation. Add your account to the host's `kvm` group if required,
-then start a new login session. Image creation and host-side tests do not
-require KVM.
+`make run` defaults to KVM and checks QEMU initialization and `/dev/kvm` access.
+If KVM is unavailable, the command fails with an actionable diagnostic; select
+`QEMU_ACCEL=tcg` explicitly to request software emulation. Add your account to
+the host's `kvm` group if required, then start a new login session. Image
+creation and host-side tests do not require KVM.
 
 The Makefile discovers installed OVMF code and variable-store files on Linux.
 It recognizes both the Arch package layout under `edk2/x64` and the Debian

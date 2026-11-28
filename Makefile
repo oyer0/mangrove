@@ -164,8 +164,8 @@ USER_LIBGCC := $(shell $(ELF_CC) -print-libgcc-file-name)
 QEMU        := qemu-system-x86_64
 QEMU_SMP    ?= 2
 
-# Linux defaults to KVM and fails preflight when it is unavailable. Other hosts
-# retain their native-accelerator preference and may select TCG when unavailable.
+# Linux defaults to KVM and fails preflight when it is unavailable. Windows and
+# supported Intel macOS hosts prefer WHPX and HVF, with TCG as the fallback.
 NATIVE_GUEST_ACCEL ?= $(word 3,$(shell python3 tests/guest/qemu_accel.py --default --qemu "$(QEMU)"))
 QEMU_ACCEL ?= $(NATIVE_GUEST_ACCEL)
 QEMU_CPU ?= $(if $(filter tcg,$(QEMU_ACCEL)),max,host)

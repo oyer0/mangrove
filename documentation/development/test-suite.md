@@ -75,10 +75,11 @@ filesystem tools and, for the math oracle, compatible MPFR and MPC libraries.
 All aggregate groups run serially, including their QEMU campaigns. A guest
 build uses `-B -j4`, `RTC_UTC_TRUST=1` and existing `binaries fstest fsstress
 fsstress-host mkmgfs mgfsck` targets. Guests explicitly use a UTC RTC. No
-canonical image target is invoked. Guest profiles prefer KVM on Linux, WHPX on
-Windows and HVF on Intel macOS when QEMU can initialize the backend. Automatic
-selection reports a TCG fallback when hardware acceleration is unavailable.
-An explicitly selected backend must pass preflight before guest setup.
+canonical image target is invoked. Linux guest profiles require KVM by default
+and fail with an actionable diagnostic if it is unavailable. Windows defaults
+to WHPX and supported Intel macOS hosts to HVF, with TCG selected when those
+accelerators are unavailable. An explicitly selected backend must pass
+preflight before guest setup.
 Use `MTS_ACCEL` for MTS, the corresponding `*_ACCEL` variable for individual
 Make targets, or `--accel` for direct Python runners.
 

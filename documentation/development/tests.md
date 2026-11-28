@@ -106,7 +106,8 @@ and `test-all` explicitly select additional guest qualification.
 
 Linux guest tests default to KVM. Select TCG explicitly with `MTS_ACCEL=tcg`
 for MTS, the relevant `*_ACCEL=tcg` Make variable, or a direct runner's
-`--accel tcg` option; non-Linux hosts retain their existing TCG default. KVM
+`--accel tcg` option. Windows defaults to WHPX and supported Intel macOS hosts
+to HVF, with TCG selected when those accelerators are unavailable. Linux KVM
 requests fail with an actionable diagnostic if QEMU lacks KVM support or
 `/dev/kvm` is absent or inaccessible; there is no TCG fallback.
 
