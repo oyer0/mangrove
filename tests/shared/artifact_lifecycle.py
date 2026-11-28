@@ -3,9 +3,13 @@
 """Ownership-safe lifecycle for generated QEMU test artifacts."""
 from datetime import datetime, timezone
 import atexit
-import fcntl
-import json
 import os
+import stat
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+import json
 from pathlib import Path
 import shutil
 import signal
@@ -32,6 +36,62 @@ ORPHAN_REPORT = "orphaned-workspace.json"
 
 _ACTIVE_WORKSPACES = set()
 _PREVIOUS_SIGTERM = None
+_PREVIOUS_SIGBREAK = None
+
+
+def _is_reparse_point(path):
+    """Return whether a path itself is a symlink or Windows reparse point."""
+    candidate = Path(path)
+    if candidate.is_symlink():
+        return True
+    is_junction = getattr(candidate, "is_junction", None)
+    if is_junction is not None and is_junction():
+        return True
+    if os.name == "nt":
+        try:
+            attributes = getattr(candidate.lstat(), "st_file_attributes", 0)
+        except FileNotFoundError:
+            return False
+        return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT",
+                                         0x400))
+    return False
+
+
+def _crosses_reparse_point(path, root):
+    candidate = Path(path)
+    boundary = Path(root)
+    if _is_reparse_point(boundary):
+        return True
+    try:
+        relative = candidate.relative_to(boundary)
+    except ValueError:
+        return True
+    current = boundary
+    for part in relative.parts:
+        current = current / part
+        if _is_reparse_point(current):
+            return True
+    return False
+
+
+def _lock_exclusive(stream):
+    if os.name == "nt":
+        stream.seek(0, os.SEEK_END)
+        if stream.tell() == 0:
+            stream.write("\0")
+            stream.flush()
+        stream.seek(0)
+        msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+    else:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+
+
+def _unlock(stream):
+    if os.name == "nt":
+        stream.seek(0)
+        msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        fcntl.flock(stream, fcntl.LOCK_UN)
 
 
 class InsufficientArtifactSpace(RuntimeError):
@@ -157,8 +217,8 @@ class ArtifactWorkspace:
         current = self.path
         for part in relative.parts:
             current = current / part
-            if current.is_symlink():
-                raise ValueError("artifact path may not cross a workspace symlink")
+            if _crosses_reparse_point(current, self.path):
+                raise ValueError("artifact path may not cross a workspace reparse point")
         try:
             resolved = candidate.resolve(strict=False)
             resolved.relative_to(self.path)
@@ -167,7 +227,8 @@ class ArtifactWorkspace:
         return resolved
 
     def _verify_owner(self):
-        if self.path.is_symlink() or not self.path.is_dir() or self.marker.is_symlink():
+        if (_is_reparse_point(self.path) or not self.path.is_dir() or
+                _is_reparse_point(self.marker)):
             raise RuntimeError("test output ownership marker is missing or unsafe")
         try:
             owner = json.loads(self.marker.read_text())
@@ -188,11 +249,11 @@ class ArtifactWorkspace:
         # Serialize publication and rotation so one runner cannot prune a
         # bundle another runner is still writing.
         with (base / ".retention.lock").open("a+") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            _lock_exclusive(lock)
             try:
                 return self._copy_failure_evidence_locked(base, report, keep)
             finally:
-                fcntl.flock(lock, fcntl.LOCK_UN)
+                _unlock(lock)
 
     def _copy_failure_evidence_locked(self, base, report, keep):
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -205,7 +266,9 @@ class ArtifactWorkspace:
         total = 0
         omitted = []
         for source in sorted(self.path.rglob("*")):
-            if source == self.marker or source.is_symlink() or not source.is_file():
+            if (source == self.marker or
+                    _crosses_reparse_point(source, self.path) or
+                    not source.is_file()):
                 continue
             if source.name == "report.json" or source.suffix.lower() in SMALL_EVIDENCE_SUFFIXES:
                 size = source.stat().st_size
@@ -224,12 +287,14 @@ class ArtifactWorkspace:
         # screenshots are bounded by the guest runner; larger media remains
         # opt-in through set_failure_media().
         for screenshot in sorted(self.path.rglob("*.ppm")):
-            if (screenshot.is_file() and not screenshot.is_symlink() and
+            if (screenshot.is_file() and
+                    not _crosses_reparse_point(screenshot, self.path) and
                     screenshot.stat().st_size <= MAX_FAILURE_SCREENSHOT_BYTES and
                     screenshot not in media_candidates):
                 media_candidates.append(screenshot)
         for source in media_candidates:
-            if not source.is_file() or source.is_symlink():
+            if (not source.is_file() or
+                    _crosses_reparse_point(source, self.path)):
                 continue
             size = source.stat().st_size
             if (kept_media >= MAX_FAILURE_MEDIA or
@@ -257,10 +322,10 @@ class ArtifactWorkspace:
         """Bound only bundles carrying this helper's ownership marker."""
         owned = []
         for path in base.iterdir():
-            if not path.is_dir() or path.is_symlink():
+            if not path.is_dir() or _is_reparse_point(path):
                 continue
             marker = path / FAILURE_MARKER
-            if marker.is_symlink():
+            if _is_reparse_point(marker):
                 continue
             try:
                 metadata = json.loads(marker.read_text())
@@ -268,7 +333,7 @@ class ArtifactWorkspace:
                         not metadata.get("name")):
                     continue
                 size = sum(item.stat().st_size for item in path.rglob("*")
-                           if item.is_file() and not item.is_symlink())
+                           if item.is_file() and not _is_reparse_point(item))
             except (OSError, ValueError):
                 continue
             owned.append((path.stat().st_mtime_ns, path, size))
@@ -291,7 +356,7 @@ class ArtifactWorkspace:
         if completed and not verified:
             raise RuntimeError("successful artifact cleanup requires completed verification")
         before = sum(p.stat().st_size for p in self.path.rglob("*")
-                     if p.is_file() and not p.is_symlink())
+                     if p.is_file() and not _is_reparse_point(p))
         keep = list(self._failure_media) if not completed else []
         retained_names = set(report.get("retained_artifacts", []))
         for name in retained_names:
@@ -300,14 +365,16 @@ class ArtifactWorkspace:
                 keep.append(candidate)
         if not completed:
             for screenshot in sorted(self.path.rglob("*.ppm")):
-                if (screenshot.is_file() and not screenshot.is_symlink() and
+                if (screenshot.is_file() and
+                        not _crosses_reparse_point(screenshot, self.path) and
                         screenshot.stat().st_size <= MAX_FAILURE_SCREENSHOT_BYTES and
                         screenshot not in keep):
                     keep.append(screenshot)
         # Parent orchestrators own nested child workspaces. Honor child
         # reports that identify exact media needed to diagnose uncertainty.
         for child_report in self.path.rglob("report.json"):
-            if child_report == self.path / "report.json" or child_report.is_symlink():
+            if (child_report == self.path / "report.json" or
+                    _is_reparse_point(child_report)):
                 continue
             try:
                 child_data = json.loads(child_report.read_text())
@@ -332,7 +399,8 @@ class ArtifactWorkspace:
             kept_paths = []
             for source in keep:
                 source = source.resolve(strict=False)
-                if (not source.is_file() or source.is_symlink() or
+                if (not source.is_file() or
+                        _crosses_reparse_point(source, self.path) or
                         source == self.marker or
                         self._is_disposable(source) is False):
                     continue
@@ -350,7 +418,9 @@ class ArtifactWorkspace:
         if not self.retain:
             keep_set = {path.absolute() for path in keep}
             for path in sorted(self.path.rglob("*"), reverse=True):
-                if path == self.marker or path.is_symlink() or not path.is_file():
+                if (path == self.marker or
+                        _crosses_reparse_point(path, self.path) or
+                        not path.is_file()):
                     continue
                 if not self._is_disposable(path) or path.absolute() in keep_set:
                     if self._is_disposable(path) and path.absolute() in keep_set:
@@ -379,7 +449,7 @@ class ArtifactWorkspace:
             keep = list(self._failure_media)
         report["artifact_bytes_before_cleanup"] = before
         report["artifact_bytes"] = sum(p.stat().st_size for p in self.path.rglob("*")
-                                       if p.is_file() and not p.is_symlink())
+                                       if p.is_file() and not _is_reparse_point(p))
         destination = None
         if self.temporary and self.retain:
             base = ROOT / "build" / "test-retained"
@@ -411,7 +481,7 @@ class ArtifactWorkspace:
 
 
 def _register_workspace(workspace):
-    global _PREVIOUS_SIGTERM
+    global _PREVIOUS_SIGTERM, _PREVIOUS_SIGBREAK
     _ACTIVE_WORKSPACES.add(workspace)
     atexit.register(workspace._record_unfinished)
     # Only the main Python thread may install signal handlers. A workspace
@@ -420,10 +490,13 @@ def _register_workspace(workspace):
         if _PREVIOUS_SIGTERM is None:
             _PREVIOUS_SIGTERM = signal.getsignal(signal.SIGTERM)
             signal.signal(signal.SIGTERM, _workspace_sigterm)
+        if os.name == "nt" and hasattr(signal, "SIGBREAK") and _PREVIOUS_SIGBREAK is None:
+            _PREVIOUS_SIGBREAK = signal.getsignal(signal.SIGBREAK)
+            signal.signal(signal.SIGBREAK, _workspace_sigterm)
 
 
 def _unregister_workspace(workspace):
-    global _PREVIOUS_SIGTERM
+    global _PREVIOUS_SIGTERM, _PREVIOUS_SIGBREAK
     if workspace not in _ACTIVE_WORKSPACES:
         return
     _ACTIVE_WORKSPACES.remove(workspace)
@@ -433,3 +506,8 @@ def _unregister_workspace(workspace):
                 signal.getsignal(signal.SIGTERM) is _workspace_sigterm):
             signal.signal(signal.SIGTERM, _PREVIOUS_SIGTERM)
         _PREVIOUS_SIGTERM = None
+        if _PREVIOUS_SIGBREAK is not None:
+            if (threading.current_thread() is threading.main_thread() and
+                    signal.getsignal(signal.SIGBREAK) is _workspace_sigterm):
+                signal.signal(signal.SIGBREAK, _PREVIOUS_SIGBREAK)
+            _PREVIOUS_SIGBREAK = None

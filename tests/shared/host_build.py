@@ -1,7 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Native host-only linker selection; target builds never import this module."""
 import platform
+from pathlib import Path
 import sys
+
+from windows_process import install_test_process_policy
+
+install_test_process_policy(Path(__file__).resolve().parent)
 
 
 def dead_strip_flags():

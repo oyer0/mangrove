@@ -18,6 +18,17 @@ _test_sys.path.insert(0, str(_TestPath(__file__).resolve().parents[1] / "shared"
 import artifact_lifecycle as lifecycle
 
 
+def make_directory_junction(link, target):
+    if os.name != "nt":
+        link.symlink_to(target, target_is_directory=True)
+        return
+    command = f'mklink /J "{link}" "{target}"'
+    result = subprocess.run(command, shell=True, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise AssertionError(
+            f"could not create temporary directory junction: {result.stderr or result.stdout}")
+
+
 class ArtifactLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="mangrove-artifact-test-")
@@ -134,18 +145,73 @@ class ArtifactLifecycleTests(unittest.TestCase):
             lifecycle.ArtifactWorkspace(output=existing, name="unsafe")
         self.assertEqual(sentinel.read_text(), "user file")
 
-    def test_retained_paths_cannot_cross_workspace_symlinks(self):
+    def test_retained_paths_cannot_escape_workspace(self):
         workspace = self.workspace("symlink")
-        outside = self.root / "outside.img"
-        outside.write_bytes(b"outside data")
-        (workspace.path / "alias.img").symlink_to(outside)
-        with self.assertRaisesRegex(ValueError, "symlink"):
-            workspace.set_failure_media(workspace.path / "alias.img")
-        with self.assertRaisesRegex(ValueError, "symlink"):
-            workspace.finish({
-                "status": "PASS", "retained_artifacts": ["alias.img"],
-            }, verified=True)
-        self.assertEqual(outside.read_bytes(), b"outside data")
+        outside = self.root / "outside"
+        outside.mkdir()
+        sentinel = outside / "outside.img"
+        sentinel.write_bytes(b"outside data")
+        junction = workspace.path / "outside-link"
+        make_directory_junction(junction, outside)
+        try:
+            self.assertTrue(lifecycle._is_reparse_point(junction))
+            alias = junction / sentinel.name
+            with self.assertRaisesRegex(ValueError, "reparse point"):
+                workspace.set_failure_media(alias)
+            with self.assertRaisesRegex(ValueError, "reparse point"):
+                workspace.finish({
+                    "status": "PASS",
+                    "retained_artifacts": ["outside-link/outside.img"],
+                }, verified=True)
+            self.assertEqual(sentinel.read_bytes(), b"outside data")
+        finally:
+            junction.rmdir()
+            workspace.finish({"status": "INCOMPLETE", "error": "fixture complete"})
+
+    def test_reparse_point_is_not_traversed_by_failure_copy_or_cleanup(self):
+        workspace = self.workspace("junction-traversal")
+        outside = self.root / "outside-data"
+        outside.mkdir()
+        sentinel = outside / "sentinel.txt"
+        external_log = outside / "external.log"
+        external_image = outside / "external.img"
+        sentinel.write_text("external data must remain untouched\n")
+        external_log.write_text("must not enter failure evidence\n")
+        external_image.write_bytes(b"must not be deleted or retained\n")
+
+        nested = workspace.path / "nested"
+        nested.mkdir()
+        junction = nested / "external"
+        make_directory_junction(junction, outside)
+        own_log = nested / "runner.log"
+        own_image = nested / "owned.img"
+        own_log.write_text("owned diagnostic\n")
+        own_image.write_bytes(b"owned disposable media\n")
+
+        try:
+            self.assertTrue(lifecycle._is_reparse_point(junction))
+            report = workspace.finish({
+                "status": "FAIL", "error": "junction traversal control",
+            })
+
+            evidence = self.root / report["failure_evidence"]
+            self.assertEqual((evidence / "nested/runner.log").read_text(),
+                             "owned diagnostic\n")
+            self.assertFalse((evidence / "nested/external/external.log").exists())
+            self.assertFalse((evidence / "nested/external/external.img").exists())
+            self.assertFalse(workspace.path.exists())
+            self.assertEqual(sentinel.read_text(),
+                             "external data must remain untouched\n")
+            self.assertEqual(external_log.read_text(),
+                             "must not enter failure evidence\n")
+            self.assertEqual(external_image.read_bytes(),
+                             b"must not be deleted or retained\n")
+        finally:
+            if junction.exists() or junction.is_symlink():
+                junction.rmdir()
+            if not workspace._finished:
+                workspace.finish({"status": "INCOMPLETE",
+                                  "error": "junction traversal fixture cleanup"})
 
     def test_failure_bundle_retention_is_bounded_and_owned(self):
         failures = self.root / "build/test-failures"
@@ -187,7 +253,8 @@ class ArtifactLifecycleTests(unittest.TestCase):
             workspace = self.workspace("tmpdir")
             self.assertEqual(workspace.path.parent, selected.resolve())
             workspace.finish({"status": "PASS"}, verified=True)
-            self.assertEqual(list(selected.iterdir()), [sentinel])
+            self.assertEqual({path.name for path in selected.iterdir()},
+                             {sentinel.name})
             self.assertEqual(sentinel.read_text(), "leave the TMPDIR root alone\n")
 
         with mock.patch.dict(os.environ):
@@ -223,13 +290,15 @@ class ArtifactLifecycleTests(unittest.TestCase):
             finally:
                 workspace.finish({'status': 'INCOMPLETE', 'error': 'interrupted'})
         """)
+        process_options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+                           if os.name == "nt" else {})
         child = subprocess.Popen(
             [sys.executable, "-c", script,
              str(Path(lifecycle.__file__).resolve().parent), str(self.root)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **process_options)
         path = Path(child.stdout.readline().strip())
         self.assertTrue((path / lifecycle.MARKER).is_file())
-        child.send_signal(signal.SIGTERM)
+        child.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGTERM)
         child.communicate(timeout=10)
         self.assertNotEqual(child.returncode, 0)
         self.assertFalse(path.exists())
@@ -252,12 +321,14 @@ class ArtifactLifecycleTests(unittest.TestCase):
             while True:
                 time.sleep(1)
         """)
+        process_options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+                           if os.name == "nt" else {})
         child = subprocess.Popen(
             [sys.executable, "-c", script,
              str(Path(lifecycle.__file__).resolve().parent), str(self.root)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **process_options)
         path = Path(child.stdout.readline().strip())
-        child.send_signal(signal.SIGTERM)
+        child.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGTERM)
         child.communicate(timeout=10)
         self.assertNotEqual(child.returncode, 0)
         self.assertTrue((path / lifecycle.MARKER).is_file())

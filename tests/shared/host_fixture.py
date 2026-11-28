@@ -4,8 +4,12 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 
 from artifact_lifecycle import ArtifactWorkspace
+from windows_process import install_test_process_policy
+
+install_test_process_policy(Path(__file__).resolve().parent)
 
 
 class HostFixture:
@@ -33,25 +37,38 @@ class HostFixture:
                 # Resolve relative caller paths before switching the child cwd.
                 # A missing compiler temp root must never fall back to /tmp.
                 child_env["TMPDIR"] = str(temporary)
-                process = subprocess.Popen(command, cwd=self.path,
-                    env=child_env, stdout=stream, stderr=subprocess.STDOUT,
-                    start_new_session=True)
+                if os.name == "nt":
+                    guest_helpers = Path(__file__).resolve().parents[1] / "guest"
+                    if str(guest_helpers) not in sys.path:
+                        sys.path.insert(0, str(guest_helpers))
+                    import windows_job
+                    process = windows_job.start(command, cwd=self.path,
+                        env=child_env, stdout=stream, stderr=subprocess.STDOUT)
+                else:
+                    process = subprocess.Popen(command, cwd=self.path,
+                        env=child_env, stdout=stream, stderr=subprocess.STDOUT,
+                        start_new_session=True)
                 result = process.wait(timeout=timeout)
             except BaseException:
                 if process is not None:
-                    # This group was created by this invocation, never borrowed.
-                    try:
-                        os.killpg(process.pid, signal.SIGTERM)
-                    except ProcessLookupError:
-                        pass
-                    try:
-                        process.wait(timeout=2)
-                    except subprocess.TimeoutExpired:
+                    if os.name == "nt":
+                        # The helper owns a kill-on-close job assigned before
+                        # the child starts, so every descendant is terminated.
+                        windows_job.terminate(process)
+                    else:
+                        # This process group was created by this invocation.
                         try:
-                            os.killpg(process.pid, signal.SIGKILL)
+                            os.killpg(process.pid, signal.SIGTERM)
                         except ProcessLookupError:
                             pass
-                        process.wait(timeout=2)
+                        try:
+                            process.wait(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            try:
+                                os.killpg(process.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                            process.wait(timeout=2)
                 raise
         output = log.read_text(errors="replace")[-1024 * 1024:]
         completed = subprocess.CompletedProcess(command, result, output, output)
