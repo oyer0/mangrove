@@ -3,6 +3,9 @@
 
 #include <float.h>
 #include <limits.h>
+#if defined(MANGROVE_HOST_LP64_TEST)
+#include <stdint.h>
+#endif
 
 /* Classification values are distinct; their numeric values are Mangrove's
  * implementation choice, as permitted by C17. */
@@ -118,9 +121,21 @@ long double nearbyintl(long double);
 long lrintf(float);
 long lrint(double);
 long lrintl(long double);
+#if defined(MANGROVE_HOST_LP64_TEST)
+/* Test-only fixed-width entry points model Mangrove's LP64 long result on
+ * LLP64 hosts without changing the standard public declarations. */
+int64_t __mg_host_lrintf(float);
+int64_t __mg_host_lrint(double);
+int64_t __mg_host_lrintl(long double);
+#endif
 long long llrintf(float);
 long long llrint(double);
 long long llrintl(long double);
+#if defined(MANGROVE_HOST_LP64_TEST)
+int64_t __mg_host_lroundf(float);
+int64_t __mg_host_lround(double);
+int64_t __mg_host_lroundl(long double);
+#endif
 long lroundf(float);
 long lround(double);
 long lroundl(long double);
@@ -248,6 +263,12 @@ long double scalbnl(long double, int);
 float scalblnf(float, long);
 double scalbln(double, long);
 long double scalblnl(long double, long);
+#if defined(MANGROVE_HOST_LP64_TEST)
+/* Test-only fixed-width entry points exercise the LP64 exponent range. */
+float __mg_host_scalblnf(float, int64_t);
+double __mg_host_scalbln(double, int64_t);
+long double __mg_host_scalblnl(long double, int64_t);
+#endif
 
 float fmodf(float, float);
 double fmod(double, double);

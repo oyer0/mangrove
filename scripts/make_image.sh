@@ -49,10 +49,6 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 
-case "$BUILD_DIR" in
-    /*) ;;
-    *) BUILD_DIR="$ROOT/$BUILD_DIR" ;;
-esac
 if [ -z "$ROOT_IMAGE" ]; then
     ROOT_IMAGE="$BUILD_DIR/Mangrove/Mangrove.img"
 fi

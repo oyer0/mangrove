@@ -5,6 +5,7 @@ Optional repository path and --expect-failure verify the committed baseline.
 IRQ/gate/notification decisions are controlled fixtures, not hardware tests.
 """
 from pathlib import Path
+import os
 import re
 import subprocess
 import sys
@@ -95,7 +96,8 @@ with tempfile.TemporaryDirectory(prefix='mangrove-lifecycle-races-') as d:
     for name,source in [('unregister-drain',unregister),('gpt-retained-backing',gpt),('mutation-check-set',mutation)]:
         c=Path(d)/(name+'.c');c.write_text(source);exe=c.with_suffix('')
         # Fixtures differ across revisions; unused fixture symbols are allowed.
-        subprocess.run(['cc','-std=c11','-fsanitize=address,undefined',str(c),'-o',str(exe)],check=True)
+        compiler = os.environ.get('MANGROVE_HOST_CC') or os.environ.get('MANGROVE_SANITIZER_CC', 'gcc')
+        subprocess.run([compiler,'-std=c11','-fsanitize=address,undefined',str(c),'-o',str(exe)],check=True)
         result=subprocess.run([str(exe)],capture_output=True,text=True,timeout=5)
         failed=result.returncode!=0
         if failed:failures+=1

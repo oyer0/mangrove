@@ -5,6 +5,25 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "x87_hex.h"
+
+#if defined(MANGROVE_HOST_LP64_TEST)
+#define MG_LRINTF __mg_host_lrintf
+#define MG_LRINT __mg_host_lrint
+#define MG_LRINTL __mg_host_lrintl
+#define MG_LROUND __mg_host_lround
+#define MG_SCALBLNF __mg_host_scalblnf
+#define MG_SCALBLN __mg_host_scalbln
+#define MG_SCALBLNL __mg_host_scalblnl
+#else
+#define MG_LRINTF lrintf
+#define MG_LRINT lrint
+#define MG_LRINTL lrintl
+#define MG_LROUND lround
+#define MG_SCALBLNF scalblnf
+#define MG_SCALBLN scalbln
+#define MG_SCALBLNL scalblnl
+#endif
 
 static uint64_t random_state = UINT64_C(0x4d414e47524f5645);
 static uint64_t pow_random_state = UINT64_C(0x706f772d4d414e47);
@@ -177,93 +196,104 @@ static long double random_hyperbolic_l(void)
 }
 
 #define RECORD_D(name, input, output) \
-    do { printf("D %s %a %a\n", #name, (input), (output)); ++records; } while (0)
+    do { printf("D %s %.13a %.13a\n", #name, (input), (output)); ++records; } while (0)
 #define RECORD_F(name, input, output) \
-    do { printf("F %s %a %a\n", #name, (double)(input), (double)(output)); ++records; } while (0)
+    do { printf("F %s %.13a %.13a\n", #name, (double)(input), (double)(output)); ++records; } while (0)
 #define RECORD_L(name, input, output) \
-    do { printf("L %s %La %La\n", #name, (input), (output)); ++records; } while (0)
+    do { printf("L %s %s %s\n", #name, mg_test_x87_hex(input), \
+                mg_test_x87_hex(output)); ++records; } while (0)
 #define RECORD_BINARY_D(name, x, y, output) \
-    do { printf("D %s %a %a %a\n", #name, (x), (y), (output)); ++records; } while (0)
+    do { printf("D %s %.13a %.13a %.13a\n", #name, (x), (y), (output)); ++records; } while (0)
 #define RECORD_BINARY_F(name, x, y, output) \
-    do { printf("F %s %a %a %a\n", #name, (double)(x), (double)(y), \
+    do { printf("F %s %.13a %.13a %.13a\n", #name, (double)(x), (double)(y), \
                 (double)(output)); ++records; } while (0)
 #define RECORD_BINARY_L(name, x, y, output) \
-    do { printf("L %s %La %La %La\n", #name, (x), (y), (output)); ++records; } while (0)
+    do { printf("L %s %s %s %s\n", #name, mg_test_x87_hex(x), \
+                mg_test_x87_hex(y), mg_test_x87_hex(output)); ++records; } while (0)
 #define RECORD_QUO_D(name, x, y, output, quotient) \
-    do { printf("D %s %a %a %a %d\n", #name, (x), (y), (output), \
+    do { printf("D %s %.13a %.13a %.13a %d\n", #name, (x), (y), (output), \
                 (quotient)); ++records; } while (0)
 #define RECORD_QUO_F(name, x, y, output, quotient) \
-    do { printf("F %s %a %a %a %d\n", #name, (double)(x), (double)(y), \
+    do { printf("F %s %.13a %.13a %.13a %d\n", #name, (double)(x), (double)(y), \
                 (double)(output), (quotient)); ++records; } while (0)
 #define RECORD_QUO_L(name, x, y, output, quotient) \
-    do { printf("L %s %La %La %La %d\n", #name, (x), (y), (output), \
-                (quotient)); ++records; } while (0)
+    do { printf("L %s %s %s %s %d\n", #name, mg_test_x87_hex(x), \
+                mg_test_x87_hex(y), mg_test_x87_hex(output), (quotient)); \
+         ++records; } while (0)
 #define RECORD_SCALE_D(name, x, n, output) \
-    do { printf("D %s %a %d %a\n", #name, (x), (n), (output)); ++records; } while (0)
+    do { printf("D %s %.13a %d %.13a\n", #name, (x), (n), (output)); ++records; } while (0)
 #define RECORD_SCALE_F(name, x, n, output) \
-    do { printf("F %s %a %d %a\n", #name, (double)(x), (n), \
+    do { printf("F %s %.13a %d %.13a\n", #name, (double)(x), (n), \
                 (double)(output)); ++records; } while (0)
 #define RECORD_SCALE_L(name, x, n, output) \
-    do { printf("L %s %La %d %La\n", #name, (x), (n), (output)); ++records; } while (0)
+    do { printf("L %s %s %d %s\n", #name, mg_test_x87_hex(x), (n), \
+                mg_test_x87_hex(output)); ++records; } while (0)
 #define RECORD_CUBERT_D(kind, name, x, output) \
-    do { printf("%s %s %a %a\n", kind, #name, (x), (output)); ++records; } while (0)
+    do { printf("%s %s %.13a %.13a\n", kind, #name, (x), (output)); ++records; } while (0)
 #define RECORD_CUBERT_F(x, output) \
-    do { printf("F cbrt %a %a\n", (double)(x), (double)(output)); ++records; } while (0)
+    do { printf("F cbrt %.13a %.13a\n", (double)(x), (double)(output)); ++records; } while (0)
 #define RECORD_CUBERT_L(x, output) \
-    do { printf("L cbrt %La %La\n", (x), (output)); ++records; } while (0)
+    do { printf("L cbrt %s %s\n", mg_test_x87_hex(x), \
+                mg_test_x87_hex(output)); ++records; } while (0)
 #define RECORD_HYPOT_D(kind, name, x, y, output) \
-    do { printf("%s %s %a %a %a\n", kind, #name, (x), (y), (output)); ++records; } while (0)
+    do { printf("%s %s %.13a %.13a %.13a\n", kind, #name, (x), (y), (output)); ++records; } while (0)
 #define RECORD_HYPOT_F(x, y, output) \
-    do { printf("F hypot %a %a %a\n", (double)(x), (double)(y), \
+    do { printf("F hypot %.13a %.13a %.13a\n", (double)(x), (double)(y), \
                 (double)(output)); ++records; } while (0)
 #define RECORD_HYPOT_L(x, y, output) \
-    do { printf("L hypot %La %La %La\n", (x), (y), (output)); ++records; } while (0)
+    do { printf("L hypot %s %s %s\n", mg_test_x87_hex(x), \
+                mg_test_x87_hex(y), mg_test_x87_hex(output)); ++records; } while (0)
 #define RECORD_CUBERT_ROUND_F(mode, output) \
-    do { printf("F cbrt-round -0x1p+1 %d %a\n", (mode), \
+    do { printf("F cbrt-round -0x1p+1 %d %.13a\n", (mode), \
                 (double)(output)); ++records; } while (0)
 #define RECORD_CUBERT_ROUND_D(mode, output) \
-    do { printf("D cbrt-round -0x1p+1 %d %a\n", (mode), (output)); ++records; } while (0)
+    do { printf("D cbrt-round -0x1p+1 %d %.13a\n", (mode), (output)); ++records; } while (0)
 #define RECORD_CUBERT_ROUND_L(mode, output) \
-    do { printf("L cbrt-round -0x1p+1 %d %La\n", (mode), (output)); ++records; } while (0)
+    do { printf("L cbrt-round -0x1p+1 %d %s\n", (mode), \
+                mg_test_x87_hex(output)); ++records; } while (0)
 #define RECORD_UNARY_F(name, input, output) \
-    do { printf("F %s %a %a\n", #name, (double)(input), (double)(output)); ++records; } while (0)
+    do { printf("F %s %.13a %.13a\n", #name, (double)(input), (double)(output)); ++records; } while (0)
 #define RECORD_UNARY_D(name, input, output) \
-    do { printf("D %s %a %a\n", #name, (input), (output)); ++records; } while (0)
+    do { printf("D %s %.13a %.13a\n", #name, (input), (output)); ++records; } while (0)
 #define RECORD_UNARY_L(name, input, output) \
-    do { printf("L %s %La %La\n", #name, (input), (output)); ++records; } while (0)
+    do { printf("L %s %s %s\n", #name, mg_test_x87_hex(input), \
+                mg_test_x87_hex(output)); ++records; } while (0)
 #define RECORD_DIRECTED_F(name, input, mode, output) \
-    do { printf("F %s-round %a %d %a\n", #name, (double)(input), (mode), \
+    do { printf("F %s-round %.13a %d %.13a\n", #name, (double)(input), (mode), \
                 (double)(output)); ++records; } while (0)
 #define RECORD_DIRECTED_D(name, input, mode, output) \
-    do { printf("D %s-round %a %d %a\n", #name, (input), (mode), \
+    do { printf("D %s-round %.13a %d %.13a\n", #name, (input), (mode), \
                 (output)); ++records; } while (0)
 #define RECORD_DIRECTED_L(name, input, mode, output) \
-    do { printf("L %s-round %La %d %La\n", #name, (input), (mode), \
-                (output)); ++records; } while (0)
+    do { printf("L %s-round %s %d %s\n", #name, mg_test_x87_hex(input), \
+                (mode), mg_test_x87_hex(output)); ++records; } while (0)
 #define RECORD_POWER_ROUND_F(input, exponent, mode, output) \
-    do { printf("F pow-round %a %a %d %a\n", (double)(input), \
+    do { printf("F pow-round %.13a %.13a %d %.13a\n", (double)(input), \
                 (double)(exponent), (mode), (double)(output)); ++records; } while (0)
 #define RECORD_POWER_ROUND_D(input, exponent, mode, output) \
-    do { printf("D pow-round %a %a %d %a\n", (input), (exponent), \
+    do { printf("D pow-round %.13a %.13a %d %.13a\n", (input), (exponent), \
                 (mode), (output)); ++records; } while (0)
 #define RECORD_POWER_ROUND_L(input, exponent, mode, output) \
-    do { printf("L pow-round %La %La %d %La\n", (input), (exponent), \
-                (mode), (output)); ++records; } while (0)
+    do { printf("L pow-round %s %s %d %s\n", mg_test_x87_hex(input), \
+                mg_test_x87_hex(exponent), (mode), mg_test_x87_hex(output)); \
+         ++records; } while (0)
 #define RECORD_POWER_NEGATIVE_ROUND_F(input, exponent, mode, output) \
-    do { printf("F pow-negative-round %a %a %d %a\n", (double)(input), \
+    do { printf("F pow-negative-round %.13a %.13a %d %.13a\n", (double)(input), \
                 (double)(exponent), (mode), (double)(output)); ++records; } while (0)
 #define RECORD_POWER_NEGATIVE_ROUND_D(input, exponent, mode, output) \
-    do { printf("D pow-negative-round %a %a %d %a\n", (input), (exponent), \
+    do { printf("D pow-negative-round %.13a %.13a %d %.13a\n", (input), (exponent), \
                 (mode), (output)); ++records; } while (0)
 #define RECORD_POWER_NEGATIVE_ROUND_L(input, exponent, mode, output) \
-    do { printf("L pow-negative-round %La %La %d %La\n", (input), (exponent), \
-                (mode), (output)); ++records; } while (0)
+    do { printf("L pow-negative-round %s %s %d %s\n", \
+                mg_test_x87_hex(input), mg_test_x87_hex(exponent), (mode), \
+                mg_test_x87_hex(output)); ++records; } while (0)
 #define RECORD_POWER_LARGE_ROUND_D(input, exponent, mode, output) \
-    do { printf("D pow-negative-large-round %a %a %d %a\n", (input), \
+    do { printf("D pow-negative-large-round %.13a %.13a %d %.13a\n", (input), \
                 (exponent), (mode), (output)); ++records; } while (0)
 #define RECORD_POWER_LARGE_ROUND_L(input, exponent, mode, output) \
-    do { printf("L pow-negative-large-round %La %La %d %La\n", (input), \
-                (exponent), (mode), (output)); ++records; } while (0)
+    do { printf("L pow-negative-large-round %s %s %d %s\n", \
+                mg_test_x87_hex(input), mg_test_x87_hex(exponent), (mode), \
+                mg_test_x87_hex(output)); ++records; } while (0)
 
 static int edge_checks(void)
 {
@@ -406,7 +436,7 @@ static int edge_checks(void)
     if (scalbn(0.0, INT_MAX) != 0.0 ||
         scalbn(1.0, -1074) != DBL_TRUE_MIN ||
         ldexpf(FLT_TRUE_MIN, 1) != FLT_TRUE_MIN * 2.0f ||
-        scalblnl(1.0L, 1000) != 0x1p1000L ||
+        MG_SCALBLNL(1.0L, 1000) != 0x1p1000L ||
         fmod(7.0, 3.0) != 1.0 || fmod(-7.0, 3.0) != -1.0 ||
         fmod(7.0, -3.0) != 1.0 ||
         remainder(7.0, 2.0) != -1.0 || remainder(5.0, 2.0) != 1.0 ||
@@ -429,6 +459,18 @@ static int edge_checks(void)
         !signbit(remainderl(-0.0L, 3.0L)) ||
         fmod(2.0, INFINITY) != 2.0 || remainder(-2.0, INFINITY) != -2.0)
         return 17;
+#if defined(MANGROVE_HOST_LP64_TEST)
+    if (MG_SCALBLN(1.0, INT64_MAX) != HUGE_VAL ||
+        MG_SCALBLN(1.0, INT64_MIN) != 0.0 ||
+        MG_LRINT(0x1p62) != (int64_t)0x1p62 ||
+        MG_LRINT(-0x1p62) != -(int64_t)0x1p62 ||
+        MG_LROUND(0x1p62) != (int64_t)0x1p62 ||
+        MG_LROUND(-0x1p62) != -(int64_t)0x1p62)
+        return 19;
+    if (feclearexcept(FE_ALL_EXCEPT) || MG_LROUND(0x1p63) != 0 ||
+        !(fetestexcept(FE_INVALID) & FE_INVALID))
+        return 20;
+#endif
     if (feclearexcept(FE_ALL_EXCEPT) || !isnan(fmod(1.0, 0.0)) ||
         !(fetestexcept(FE_INVALID) & FE_INVALID))
         return 18;
@@ -587,13 +629,13 @@ static int edge_checks(void)
         return 37;
 
     fenv_t integer_round_environment;
-    if (lround(0.5) != 1 || lround(-0.5) != -1 ||
-        llroundl(-2.5L) != -3 || lrint(2.5) != 2 ||
+    if (MG_LROUND(0.5) != 1 || MG_LROUND(-0.5) != -1 ||
+        llroundl(-2.5L) != -3 || MG_LRINT(2.5) != 2 ||
         llrint(-1.5) != -2 || llround(-0x1p63) != LLONG_MIN ||
         llround(0x1.fffffffffffffp+62) != LLONG_MAX - 1023 ||
         fegetenv(&integer_round_environment) || fesetround(FE_DOWNWARD) ||
-        lrint(2.5) != 2 || lrint(-2.5) != -3 || lround(2.5) != 3 ||
-        fesetround(FE_UPWARD) || lrint(2.5) != 3 || lrint(-2.5) != -2 ||
+        MG_LRINT(2.5) != 2 || MG_LRINT(-2.5) != -3 || MG_LROUND(2.5) != 3 ||
+        fesetround(FE_UPWARD) || MG_LRINT(2.5) != 3 || MG_LRINT(-2.5) != -2 ||
         fesetenv(&integer_round_environment))
         return 38;
     if (feclearexcept(FE_ALL_EXCEPT) || llround(0x1p63) != 0 ||
@@ -768,9 +810,9 @@ int main(void)
         RECORD_SCALE_D(ldexp, scale_d, scale_n, ldexp(scale_d, scale_n));
         RECORD_SCALE_F(ldexp, scale_f, scale_n, ldexpf(scale_f, scale_n));
         RECORD_SCALE_L(ldexp, scale_l, scale_n, ldexpl(scale_l, scale_n));
-        RECORD_SCALE_D(scalbln, scale_d, scale_n, scalbln(scale_d, scale_n));
-        RECORD_SCALE_F(scalbln, scale_f, scale_n, scalblnf(scale_f, scale_n));
-        RECORD_SCALE_L(scalbln, scale_l, scale_n, scalblnl(scale_l, scale_n));
+        RECORD_SCALE_D(scalbln, scale_d, scale_n, MG_SCALBLN(scale_d, scale_n));
+        RECORD_SCALE_F(scalbln, scale_f, scale_n, MG_SCALBLNF(scale_f, scale_n));
+        RECORD_SCALE_L(scalbln, scale_l, scale_n, MG_SCALBLNL(scale_l, scale_n));
         RECORD_CUBERT_F(fx, cbrtf(fx));
         RECORD_CUBERT_D("D", cbrt, dx, cbrt(dx));
         RECORD_CUBERT_L(lx, cbrtl(lx));

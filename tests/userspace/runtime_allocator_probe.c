@@ -4,7 +4,12 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <sys/mman.h>
+#endif
 
 typedef long long mg_result_t;
 typedef unsigned long long usize;
@@ -23,15 +28,25 @@ mg_result_t memory_map(usize size, void **result)
         fail_mapping = 0;
         return -6;
     }
+#ifdef _WIN32
+    *result = VirtualAlloc(NULL, (SIZE_T)size, MEM_RESERVE | MEM_COMMIT,
+                           PAGE_READWRITE);
+    return *result ? 0 : -6;
+#else
     *result = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return *result == MAP_FAILED ? -6 : 0;
+#endif
 }
 
 mg_result_t memory_unmap(void *address)
 {
+#ifdef _WIN32
+    return VirtualFree(address, 0, MEM_RELEASE) ? 0 : -6;
+#else
     (void)address;
     return 0;
+#endif
 }
 
 int main(void)

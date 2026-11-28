@@ -7,7 +7,6 @@ the core functions; no CLI switch bypasses device admission or confirmation.
 """
 import argparse
 from dataclasses import dataclass
-import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -18,6 +17,11 @@ import subprocess
 import sys
 import tempfile
 import zlib
+try:
+    import fcntl
+except ImportError:  # Windows can inspect virtual images but cannot flash disks.
+    fcntl = None
+from copy_partition import pread, pwrite
 
 SECTOR = 512
 COMPACT_SECTORS = 264225
@@ -41,7 +45,7 @@ def require(condition, message):
 def read_exact(fd, offset, size):
     data = bytearray()
     while len(data) < size:
-        part = os.pread(fd, size - len(data), offset + len(data))
+        part = pread(fd, size - len(data), offset + len(data))
         require(part, f'short read at byte {offset + len(data)}')
         data.extend(part)
     return bytes(data)
@@ -50,7 +54,7 @@ def read_exact(fd, offset, size):
 def write_exact(fd, offset, data):
     done = 0
     while done < len(data):
-        count = os.pwrite(fd, data[done:], offset + done)
+        count = pwrite(fd, data[done:], offset + done)
         require(count > 0, f'zero-length write at byte {offset + done}')
         done += count
 
@@ -225,18 +229,84 @@ def flash_snapshot(source_fd, target, gpt, plan, recheck, confirm, progress=prin
     return target.written, target.read_bytes
 
 
+def _open_windows_snapshot(path):
+    """Open a regular image without following Windows reparse points."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    class FileAttributeTagInfo(ctypes.Structure):
+        _fields_ = [('attributes', wintypes.DWORD), ('reparse_tag', wintypes.DWORD)]
+
+    class FileStandardInfo(ctypes.Structure):
+        _fields_ = [('allocation_size', ctypes.c_longlong),
+                    ('end_of_file', ctypes.c_longlong),
+                    ('links', wintypes.DWORD), ('delete_pending', ctypes.c_byte),
+                    ('directory', ctypes.c_byte)]
+
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    create_file = kernel32.CreateFileW
+    create_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                            wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                            wintypes.HANDLE)
+    create_file.restype = wintypes.HANDLE
+    query_info = kernel32.GetFileInformationByHandleEx
+    query_info.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+                           wintypes.DWORD)
+    query_info.restype = wintypes.BOOL
+    get_type = kernel32.GetFileType
+    get_type.argtypes = (wintypes.HANDLE,)
+    get_type.restype = wintypes.DWORD
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = (wintypes.HANDLE,)
+    close_handle.restype = wintypes.BOOL
+
+    open_reparse_point = 0x00200000
+    handle = create_file(str(path), 0x80000000, 0x1, None, 3,
+                         open_reparse_point, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        attributes = FileAttributeTagInfo()
+        standard = FileStandardInfo()
+        if not query_info(handle, 9, ctypes.byref(attributes),
+                          ctypes.sizeof(attributes)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not query_info(handle, 1, ctypes.byref(standard),
+                          ctypes.sizeof(standard)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        file_type = get_type(handle)
+        if (attributes.attributes & (0x400 | 0x40) or standard.directory or
+                file_type != 1):
+            raise FlashError('image must be a regular file, not a reparse point or device')
+        descriptor_flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0)
+        descriptor_flags |= getattr(os, 'O_NOINHERIT', 0)
+        fd = msvcrt.open_osfhandle(handle, descriptor_flags)
+        handle = None
+        return fd
+    finally:
+        if handle is not None and not close_handle(handle):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
 def snapshot_image(path, folder, checker):
     require(stat.S_ISREG(path.lstat().st_mode), 'image must be a regular file, not a symlink/device')
     require(checker.is_file() and os.access(checker, os.X_OK),
             f'MGFS checker missing: build it without sudo, or pass --mgfsck ({checker})')
     snapshot = folder/'image.img'
     digest = hashlib.sha256()
-    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    if os.name == 'nt':
+        fd = _open_windows_snapshot(path)
+    else:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
     try:
         before = os.fstat(fd)
         require(stat.S_ISREG(before.st_mode) and before.st_size == COMPACT_BYTES,
                 'input must be the compact 135283200-byte Mangrove image')
-        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        if fcntl is not None:
+            # Windows opens the source with FILE_SHARE_READ only, preventing
+            # concurrent writes and deletion while this descriptor is held.
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         with snapshot.open('xb') as output:
             for offset in range(0, COMPACT_BYTES, CHUNK):
                 data = read_exact(fd, offset, min(CHUNK, COMPACT_BYTES-offset))
@@ -257,8 +327,10 @@ def snapshot_image(path, folder, checker):
                                 stderr=subprocess.STDOUT, timeout=120, check=False)
         log.seek(0)
         summary = log.read(65536).decode(errors='replace')
-    require(result.returncode == 0 and 'Errors: 0\n' in summary and
-            'Warnings: 0\n' in summary, f'MGFS root validation failed:\n{summary}')
+    counters = [line for line in summary.splitlines()
+                if line.startswith(('Errors:', 'Warnings:'))]
+    require(result.returncode == 0 and counters == ['Errors: 0', 'Warnings: 0'],
+            f'MGFS root validation failed:\n{summary}')
     return snapshot, gpt, digest.hexdigest()
 
 
@@ -420,7 +492,10 @@ def main(argv=None):
                 os.close(fd)
         return 0
     except (OSError, FlashError, ValueError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
-        print(f'flash-usb: FAILED: {error}\n'
+        detail = 'interrupted by user' if isinstance(error, KeyboardInterrupt) else str(error)
+        if not detail:
+            detail = type(error).__name__
+        print(f'flash-usb: FAILED: {detail}\n'
               'No success is implied. If writing began, the USB may be incomplete; rerun after resolving the error.',
               file=sys.stderr)
         return 1

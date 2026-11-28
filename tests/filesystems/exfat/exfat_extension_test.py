@@ -16,7 +16,7 @@ from host_build import dead_strip_flags
 root = Path(__file__).resolve().parents[3]
 compiler = next((a for a in sys.argv[1:] if not a.startswith('--')), 'gcc')
 baseline = '--baseline' in sys.argv
-ref = 'cb29138da7d20f1b0ea3cd96f86e6682d7752311'
+ref = 'a38a15f4cd040461d7560ac187aa461e977e02f3'
 def checksum(data):
     value = 0
     for index, byte in enumerate(data):
@@ -107,7 +107,12 @@ with tempfile.TemporaryDirectory(prefix='mangrove-exfat-extension-') as temp:
         driver = directory/'exfat.c'
         driver.write_bytes(subprocess.check_output(['git', 'show', ref+':kernel/src/storage/exfat.c'],cwd=root))
         (directory/'exfat_upcase.inc').write_bytes((root/'kernel/src/storage/exfat_upcase.inc').read_bytes())
-        fixture = (root/'tests/filesystems/exfat/exfat_mount_identity_test.c').read_text().replace('"../../../kernel/src/storage/exfat.c"','"'+str(driver)+'"').replace('"../../../libc/src/time_convert.c"','"'+str(root/'libc/src/time_convert.c')+'"')
+        fixture = (root/'tests/filesystems/exfat/exfat_mount_identity_test.c').read_text()
+        for old, new in (("../../../kernel/src/storage/exfat.c", driver),
+                         ("../../../libc/src/time_convert.c", root/'libc/src/time_convert.c'),
+                         ("../../shared/fs_management_unexercised.h",
+                          root/'tests/shared/fs_management_unexercised.h')):
+            fixture = fixture.replace(f'"{old}"', f'"{new.as_posix()}"')
         (directory/'exfat_mount_identity_test.c').write_text(fixture)
         source = directory/'extension.c'
         source.write_text((root/'tests/filesystems/exfat/exfat_extension_test.c').read_text())

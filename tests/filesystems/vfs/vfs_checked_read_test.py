@@ -33,7 +33,8 @@ with tempfile.TemporaryDirectory(prefix='mangrove-checked-read-') as work:
             '-I' + str(ROOT / 'kernel/include'), '-I' + str(ROOT / 'kernel/src'),
             '-I' + str(ROOT / 'include'), '-idirafter', str(ROOT / 'libc/include'),
             '-I' + str(ROOT / 'tests/filesystems'), str(ROOT / 'tests/filesystems/vfs/vfs_checked_read_test.c'),
-            str(ROOT / 'tests/filesystems/mfqs/host.c'), str(ROOT / 'kernel/src/vfs.c'),
+            str(ROOT / 'tests/filesystems/mfqs/host.c'),
+            str(ROOT / 'tests/filesystems/mfqs/host_media.c'), str(ROOT / 'kernel/src/vfs.c'),
             str(ROOT / 'libc/src/utf8.c'),
             *([str(ROOT / 'libc/src/time_convert.c')] if backend == 'exfat' else []),
             *dead_strip_flags(), '-o', str(binary)], check=True)

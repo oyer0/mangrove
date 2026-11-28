@@ -734,7 +734,7 @@ void setbuf(FILE *restrict stream, char *restrict buffer)
                   buffer ? BUFSIZ : 0U);
 }
 
-int fseek(FILE *stream, long offset, int origin)
+int fseek(FILE *stream, __mg_stdio_long_t offset, int origin)
 {
     if (!valid_stream(stream)) return fail_errno(EBADF);
     if (stream->standard && !stream->owns_handle) return fail_errno(ESPIPE);
@@ -756,7 +756,7 @@ int fseek(FILE *stream, long offset, int origin)
     u64 position;
     result = file_position(stream->handle, &position);
     if (result < 0) { stream_error(stream, result); return EOF; }
-    if (position > (u64)LONG_MAX) return fail_errno(EOVERFLOW);
+    if (position > (u64)__MG_STDIO_LONG_MAX) return fail_errno(EOVERFLOW);
     stream->length = stream->cursor = 0;
     stream->input_buffered = false;
     stream->has_pushed = false;
@@ -765,7 +765,7 @@ int fseek(FILE *stream, long offset, int origin)
     return 0;
 }
 
-long ftell(FILE *stream)
+__mg_stdio_long_t ftell(FILE *stream)
 {
     if (!valid_stream(stream)) { errno = EBADF; return -1L; }
     if (stream->standard) { errno = ESPIPE; return -1L; }
@@ -779,8 +779,8 @@ long ftell(FILE *stream)
         if (position < unread) { errno = EIO; return -1L; }
         position -= unread;
     }
-    if (position > (u64)LONG_MAX) { errno = EOVERFLOW; return -1L; }
-    return (long)position;
+    if (position > (u64)__MG_STDIO_LONG_MAX) { errno = EOVERFLOW; return -1L; }
+    return (__mg_stdio_long_t)position;
 }
 
 void rewind(FILE *stream)
@@ -792,7 +792,7 @@ void rewind(FILE *stream)
 int fgetpos(FILE *restrict stream, fpos_t *restrict position)
 {
     if (!position) return fail_errno(EINVAL);
-    long current = ftell(stream);
+    __mg_stdio_long_t current = ftell(stream);
     if (current < 0) return EOF;
     *position = (fpos_t)current;
     return 0;

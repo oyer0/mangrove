@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Production VFS/object enumeration with controlled FS and pthread locks."""
+"""Production VFS/object enumeration with controlled FS and host locks."""
 from pathlib import Path
 import re
 import subprocess
@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[2]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 vfs = (root / "kernel/src/vfs.c").read_text()
 obj = (root / "kernel/src/object.c").read_text()
 
@@ -30,7 +31,8 @@ directory_type = obj[obj.index("typedef struct {\n    kernel_object_t base;\n   
 mount_type = vfs[vfs.index("typedef struct {\n    char name[VFS_MOUNT_PATH_MAX];"):vfs.index("} vfs_mount_dirent_snapshot_t;") + len("} vfs_mount_dirent_snapshot_t;")]
 prefix = r'''
 #include <assert.h>
-#include <pthread.h>
+#include "host_mutex.h"
+#include "host_thread.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -41,8 +43,8 @@ static vfs_super_t super, child_super;
 static vfs_node_t node, child_root;
 static vfs_mount_t mount_table[VFS_MAX_MOUNTS];
 static spinlock_t vfs_metadata_lock;
-static pthread_mutex_t operation = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t cursor_mutex = PTHREAD_MUTEX_INITIALIZER;
+static host_mutex_t operation = HOST_MUTEX_INITIALIZER;
+static host_mutex_t cursor_mutex = HOST_MUTEX_INITIALIZER;
 static bool live, allowed, cancel_cursor, cancel_operation, fail_alloc, mounts;
 static unsigned position, calls, limit, closes;
 static int injected;
@@ -56,13 +58,13 @@ bool vfs_check_access(const vfs_node_t *n, u32 rights)
 bool mutex_lock(mutex_t *lock) {
     if (lock == &super.operation_lock) {
         if (cancel_operation) { cancel_operation = false; return false; }
-        return pthread_mutex_lock(&operation) == 0;
+        return host_mutex_lock(&operation) == 0;
     }
     if (cancel_cursor) { cancel_cursor = false; return false; }
-    return pthread_mutex_lock(&cursor_mutex) == 0;
+    return host_mutex_lock(&cursor_mutex) == 0;
 }
 bool mutex_unlock(mutex_t *lock)
-{ return pthread_mutex_unlock(lock == &super.operation_lock ? &operation : &cursor_mutex) == 0; }
+{ return host_mutex_unlock(lock == &super.operation_lock ? &operation : &cursor_mutex) == 0; }
 void mutex_init(mutex_t *m) { memset(m, 0, sizeof(*m)); }
 bool vfs_super_operation_lock(vfs_super_t *s)
 { return vfs_super_is_live(s) && mutex_lock(&s->operation_lock); }
@@ -197,7 +199,7 @@ static void mounts_path(void) {
     allowed = false; assert(vfs_readdir_checked(&node, 0U, &out) == VFS_ERR_ACCESS_DENIED);
     injected = 0; assert(vfs_readdir_trusted_checked(&node, 0U, &out) == 1); destroy(o);
 }
-static pthread_mutex_t results_lock = PTHREAD_MUTEX_INITIALIZER;
+static host_mutex_t results_lock = HOST_MUTEX_INITIALIZER;
 static unsigned seen[200], long_errors;
 static void *read_thread(void *arg) {
     kernel_object_t *o = arg;
@@ -205,21 +207,21 @@ static void *read_thread(void *arg) {
         vfs_dirent_t entries[7]; i64 result = object_directory_read_batch(o, entries, 7U,
             sizeof(entries[0].name));
         if (!result) break;
-        pthread_mutex_lock(&results_lock);
+        host_mutex_lock(&results_lock);
         if (result == MG_ERR_NAME_TOO_LONG) long_errors++;
         else { assert(result > 0); for (i64 i = 0; i < result; i++) {
             assert(entries[i].inode && entries[i].inode <= 200U); seen[entries[i].inode - 1U]++;
             if (i) assert(entries[i].inode == entries[i - 1U].inode + 1U);
         } }
-        pthread_mutex_unlock(&results_lock);
+        host_mutex_unlock(&results_lock);
     }
     return NULL;
 }
 int main(void) {
     checked_paths(); mounts_path();
     kernel_object_t *o = reset(true); stream = true; limit = 200U;
-    pthread_t a, b; assert(!pthread_create(&a, NULL, read_thread, o)); assert(!pthread_create(&b, NULL, read_thread, o));
-    assert(!pthread_join(a, NULL) && !pthread_join(b, NULL));
+    host_thread_t a, b; assert(!host_thread_create(&a, read_thread, o)); assert(!host_thread_create(&b, read_thread, o));
+    assert(!host_thread_join(&a) && !host_thread_join(&b));
     for (unsigned i = 0U; i < 200U; i++) assert(seen[i] == (i % 5U == 1U ? 0U : 1U));
     assert(long_errors == 40U); destroy(o);
     printf("Checked directory enumeration: object=%zu bytes, cursor serialization, deferred errors and child mounts passed\n",
@@ -232,7 +234,8 @@ with tempfile.TemporaryDirectory(prefix="mangrove-enumeration-") as directory:
     source.write_text(code)
     subprocess.run([sys.argv[1] if len(sys.argv) > 1 else "gcc", "-std=gnu11",
                     "-Wall", "-Wextra", "-Werror", "-Wno-misleading-indentation",
-                    "-fsanitize=address,undefined", "-pthread", "-I" + str(root / "kernel/include"),
+                    "-fsanitize=address,undefined", *THREAD_FLAGS,
+                    "-I" + str(root / "tests/shared"), "-I" + str(root / "kernel/include"),
                     "-I" + str(root / "include"), "-idirafter", str(root / "libc/include"),
                     str(source), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
@@ -341,6 +344,7 @@ abi = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <object.h>
 #include <mg/filesystem.h>
 typedef u32 process_handle_t;
@@ -375,12 +379,23 @@ static void dispatch(frame_t *frame, int number) { switch (number) {
 '''
 abi += syscalls[start:end] + 'default: abort(); }}\n'
 abi += r'''
-static long mg_syscall(unsigned long number, unsigned long a, unsigned long b, unsigned long c)
-{ frame_t f = {.rdi = a, .rsi = b, .rdx = c}; dispatch(&f, number); return (long)f.rax; }
+static unsigned position_calls;
+static intptr_t mg_syscall(uintptr_t number, uintptr_t a, uintptr_t b, uintptr_t c)
+{
+    if (number == 93U) {
+        assert(a == 7 && !b && !c);
+        position_calls++;
+        return (intptr_t)answer;
+    }
+    frame_t f = {.rdi = a, .rsi = b, .rdx = c};
+    dispatch(&f, (int)number);
+    return (intptr_t)f.rax;
+}
 '''
 libc = (root / 'libc/src/mangrove_syscall.c').read_text()
 abi += function(libc, 'directory_read') + function(libc, 'directory_read_batch')
 abi += function(libc, 'directory_read_ex') + function(libc, 'directory_read_batch_ex')
+abi += function(libc, 'file_position')
 abi += r'''
 int main(void) {
     mg_directory_entry_t out, old; memset(&out, 0x55, sizeof(out)); old = out;
@@ -414,7 +429,15 @@ int main(void) {
     assert(directory_read_batch_ex(7, &extended, 1, &count) == MG_OK &&
            count == 1U && strlen(extended.name) == 300U);
     assert(!references && !allocations);
-    assert(!references && !allocations); puts("Production directory syscall/libc error translation and retained ownership passed");
+    puts("Production directory syscall/libc error translation and retained ownership passed");
+    u64 position = 123;
+    assert(file_position(7, NULL) == MG_ERR_BAD_ARGUMENT && position_calls == 0);
+    answer = MG_ERR_INVALID_HANDLE;
+    assert(file_position(7, &position) == MG_ERR_INVALID_HANDLE && position == 123);
+    answer = INT64_C(0x180000005);
+    assert(file_position(7, &position) == MG_OK && position == (u64)answer);
+    assert(position_calls == 2);
+    puts("Production libc file position preserves the full syscall return width");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='mangrove-enumeration-abi-') as directory:

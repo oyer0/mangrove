@@ -76,6 +76,93 @@ void panic(const char *message) { (void)message; assert(!"unexpected panic"); }
 #include "../../kernel/src/idt.c"
 #include "../../kernel/src/gdt.c"
 
+#ifdef _WIN32
+/* MinGW's COFF linker retains handler COMDAT sections that the ELF linker
+ * discards for this fixture. These kernel services are outside the descriptor
+ * construction paths exercised below. Fail loudly if a retained handler is
+ * ever reached so the adapters cannot turn an unexpected path into a pass. */
+#include <stdio.h>
+#include <stdlib.h>
+
+static _Noreturn void unexpected_idt_fixture_service(const char *name)
+{
+    fprintf(stderr, "unexpected IDT fixture service: %s\n", name);
+    abort();
+}
+
+u32 cpu_current_index(void)
+{
+    unexpected_idt_fixture_service("cpu_current_index");
+}
+
+void kprint(const char *format, ...)
+{
+    (void)format;
+    unexpected_idt_fixture_service("kprint");
+}
+
+bool smp_ap_startup_stack_guard_fault(u32 cpu_index,
+                                      uintptr_t fault_address)
+{
+    (void)cpu_index; (void)fault_address;
+    unexpected_idt_fixture_service("smp_ap_startup_stack_guard_fault");
+}
+
+void panic_exception(const char *message, struct cpu_registers *registers)
+{
+    (void)message; (void)registers;
+    unexpected_idt_fixture_service("panic_exception");
+}
+
+bool process_terminate_current_exception(i32 status)
+{
+    (void)status;
+    unexpected_idt_fixture_service("process_terminate_current_exception");
+}
+
+void irq_dispatch(struct cpu_registers *registers)
+{
+    (void)registers;
+    unexpected_idt_fixture_service("irq_dispatch");
+}
+
+bool lapic_enabled(void)
+{
+    unexpected_idt_fixture_service("lapic_enabled");
+}
+
+void lapic_eoi(void)
+{
+    unexpected_idt_fixture_service("lapic_eoi");
+}
+
+bool scheduler_prepare_preemption(struct cpu_registers *registers)
+{
+    (void)registers;
+    unexpected_idt_fixture_service("scheduler_prepare_preemption");
+}
+
+kernel_thread_t *scheduler_current_thread(void)
+{
+    unexpected_idt_fixture_service("scheduler_current_thread");
+}
+
+bool scheduler_current_stack_guard_fault(uintptr_t fault_address)
+{
+    (void)fault_address;
+    unexpected_idt_fixture_service("scheduler_current_stack_guard_fault");
+}
+
+cpu_local_t *cpu_bootstrap_local(void)
+{
+    unexpected_idt_fixture_service("cpu_bootstrap_local");
+}
+
+/* gdt_init() is not part of this fixture; this supplies the linker-script
+ * anchor referenced by its retained COFF section only. */
+char __stack_top[1];
+#endif
+
 int main(void)
 {
     gdt_cpu_state_t state;

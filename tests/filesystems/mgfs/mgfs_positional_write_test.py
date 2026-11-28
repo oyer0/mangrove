@@ -14,7 +14,8 @@ from host_build import dead_strip_flags
 root = Path(__file__).resolve().parents[3]
 compiler = next((a for a in sys.argv[1:] if not a.startswith('--')), 'gcc')
 baseline = '--baseline' in sys.argv
-ref = '487b9bdd6a536820c2f2ffcddcca691568c7de23'
+# Immutable production source immediately before the positional-tail fix.
+ref = 'e601878467acecb3ecce2e4748c922287c808235'
 vfs = (root/'kernel/src/vfs.c').read_text()
 
 def function(name):

@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <pthread.h>
+#include "../shared/host_thread.h"
 
 #include <memory_types.h>
 #include <pmm.h>
@@ -177,18 +177,18 @@ int main(void)
         {.handle = {0}, .result = false},
         {.handle = {0}, .result = false}
     };
-    pthread_t releasers[2];
+    host_thread_t releasers[2];
     free_before = pmm_get_free_memory();
     assert(pmm_owned_frame_acquire(&concurrent_owner));
     phys_addr_t concurrent_physical = concurrent_owner.physical;
     attempts[0].handle = concurrent_owner;
     attempts[1].handle = concurrent_owner;
-    assert(pthread_create(&releasers[0], NULL, release_owned_thread,
-                          &attempts[0]) == 0);
-    assert(pthread_create(&releasers[1], NULL, release_owned_thread,
-                          &attempts[1]) == 0);
-    assert(pthread_join(releasers[0], NULL) == 0);
-    assert(pthread_join(releasers[1], NULL) == 0);
+    assert(host_thread_create(&releasers[0], release_owned_thread,
+                              &attempts[0]) == 0);
+    assert(host_thread_create(&releasers[1], release_owned_thread,
+                              &attempts[1]) == 0);
+    assert(host_thread_join(&releasers[0]) == 0);
+    assert(host_thread_join(&releasers[1]) == 0);
     assert(attempts[0].result != attempts[1].result);
     assert(pmm_get_free_memory() == free_before);
     phys_addr_t concurrently_reused = pmm_alloc_frame();

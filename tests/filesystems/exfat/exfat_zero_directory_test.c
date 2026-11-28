@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Production driver and VFS dispatch; controlled block, lock and pin services. */
 #define main exfat_identity_fixture_main
+#define FS_TEST_REAL_OPERATION_LOCK
 #include "exfat_mount_identity_test.c"
 #undef main
 #include "vfs_zero_directory.inc"

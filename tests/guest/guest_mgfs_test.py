@@ -4,11 +4,12 @@
 import argparse
 from collections import Counter
 from datetime import datetime, timezone
+from functools import lru_cache
 import hashlib
 import json
 import os
 import re
-import resource
+import host_resource as resource
 from pathlib import Path
 import secrets
 import shutil
@@ -27,8 +28,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 import qemu_accel
 from qmp_client import QMP, QMPError
+from host_tools import path as host_tool
 sys.path.insert(0, str(ROOT / 'tools'))
 import image_payloads as manifest
+import gpt_image
 import update_mgfs as image_tool
 import extract_boot_diagnostics as boot_diagnostics
 import ca_store
@@ -43,8 +46,8 @@ ROOT_OFFSET = 133120 * 512
 PART_BYTES = 67108864
 
 
-def default_accel():
-    return qemu_accel.default_accel()
+def default_accel(qemu="qemu-system-x86_64"):
+    return qemu_accel.select_default_accel(qemu)
 
 
 def accel_error(accel, qemu='qemu-system-x86_64'):
@@ -102,11 +105,20 @@ def expected_failure_returned_to_prompt(text, observed_status,
             and bool(prompt) and text.rstrip().endswith(prompt))
 
 
-def command(args, log):
+def command(args, log, *, cwd=ROOT):
     with log.open('ab') as output:
-        subprocess.run([str(a) for a in args], cwd=ROOT, stdout=output,
+        subprocess.run([str(a) for a in args], cwd=cwd, stdin=subprocess.DEVNULL, stdout=output,
                        stderr=subprocess.STDOUT, check=True, timeout=300,
                        env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
+
+
+def read_fat_file(image, member, output, log):
+    """Use a local filename so mtools cannot interpret a Windows drive as FAT."""
+    if output.exists():
+        raise FileExistsError(output)
+    command(['mcopy', '-i', image.resolve(), '::' + member, output.name], log,
+            cwd=output.parent)
+    return output.read_bytes()
 
 
 def check_image(build, image, log):
@@ -329,7 +341,7 @@ def create_disk(folder, build, run, relative_launch=False,
     if shoot_v1:
         phases += ('shoot-v1',)
     for phase in phases:
-        prefix = "cd /temp\n" if relative_launch else ""
+        prefix = "jump /temp\n" if relative_launch else ""
         executable = "./fstest-relative" if relative_launch else "/bin/fstest"
         launch_command = phase_launch_command(phase, executable)
         if phase in ('stdio', 'create', 'verify', 'negative'):
@@ -430,14 +442,15 @@ def create_disk(folder, build, run, relative_launch=False,
     check_image(build,root,log)
     esp = folder / 'esp.img'
     with esp.open('wb') as output: output.truncate(PART_BYTES)
-    command(['/usr/sbin/mkfs.fat', '-F32', '--invariant', esp], log)
+    command([host_tool('mkfs.fat'), '-F32', '--invariant', esp], log)
     command(['mmd', '-i', esp, '::/EFI', '::/EFI/BOOT'], log)
     command(['mcopy', '-i', esp, build / 'EFI/BOOT/BOOTX64.EFI', '::/EFI/BOOT/'], log)
     disk = folder / 'disk.img'
     with disk.open('wb') as output: output.truncate(DISK_BYTES)
-    command(['/usr/sbin/sgdisk', '--new=1:2048:133119', '--typecode=1:EF00',
-             '--change-name=1:MANGROVE_ESP', '--new=2:133120:264191',
-             '--typecode=2:8300', '--change-name=2:MANGROVE_ROOT', disk], log)
+    gpt_image.write_gpt(disk, (
+        ('MANGROVE_ESP', gpt_image.ESP_GUID, 2048, 133119),
+        ('MANGROVE_ROOT', gpt_image.LINUX_FILESYSTEM_GUID, 133120, 264191),
+    ))
     with disk.open('r+b') as output:
         output.seek(2048 * 512); output.write(esp.read_bytes())
         output.seek(ROOT_OFFSET); output.write(image)
@@ -453,46 +466,69 @@ def screen_geometry(width, height):
     return 16, 18, rows, columns
 
 
-def screen_text(path):
-    """Decode exact ASCII glyphs using the production 8x16 Unscii font."""
-    header, dimensions, maximum, pixels = path.read_bytes().split(b'\n', 3)
-    if header != b'P6' or maximum != b'255': raise ValueError('unsupported screendump')
-    width, height = map(int, dimensions.split())
-    if width * height > 4096 * 2160 or len(pixels) != width * height * 3:
-        raise ValueError('screendump bounds')
-    glyph_height, line_height, visible_rows, columns = screen_geometry(
-        width, height)
+@lru_cache(maxsize=2)
+def screen_glyphs(font, glyph_height):
     glyphs = {}
-    font = ROOT / 'kernel/assets/font/unscii-16.hex'
     for line in font.read_text().splitlines():
         if ':' not in line: continue
         code, bits = line.split(':')
         if 32 <= int(code, 16) < 127 and len(bits) == glyph_height * 2:
             glyphs[bytes.fromhex(bits)] = chr(int(code, 16))
+    return glyphs
+
+
+@lru_cache(maxsize=128)
+def decode_screen_row(font, glyph_height, columns, pixels):
+    # Only byte-identical rows reuse a decode. A different foreground or
+    # background color changes the cache key as does a changed glyph.
+    glyphs = screen_glyphs(font, glyph_height)
+    stride = columns * 8 * 3
+    row = []
+    for column in range(columns):
+        offset = column * 8 * 3
+        colors = [pixels[at:at + 3]
+                  for dy in range(glyph_height)
+                  for at in range(dy * stride + offset,
+                                  dy * stride + offset + 24, 3)]
+        # A dense glyph can cover more than half a cell. Try all observed
+        # colors as backgrounds, starting with the most common.
+        decoded = None
+        for background, _count in Counter(colors).most_common():
+            bits = bytes(sum((color != background) << (7 - dx)
+                             for dx, color in enumerate(
+                                 colors[dy * 8:dy * 8 + 8]))
+                         for dy in range(glyph_height))
+            decoded = glyphs.get(bits)
+            if decoded is not None:
+                break
+        row.append(decoded if decoded is not None else '?')
+    return ''.join(row).rstrip()
+
+
+def screen_text(path):
+    """Decode exact ASCII glyphs using the production 8x16 Unscii font."""
+    header, dimensions, maximum, pixels = path.read_bytes().split(b'\n', 3)
+    if header != b'P6' or maximum != b'255': raise ValueError('unsupported screendump')
+    width, height = map(int, dimensions.split())
+    if (width <= 0 or height <= 0 or width * height > 4096 * 2160 or
+            len(pixels) != width * height * 3):
+        raise ValueError('screendump bounds')
+    glyph_height, line_height, visible_rows, columns = screen_geometry(
+        width, height)
+    columns = min(columns, max(0, (width - 10) // 8))
+    font = ROOT / 'kernel/assets/font/unscii-16.hex'
+    row_bytes = columns * 8 * 3
     text_rows = []
     for row_index in range(visible_rows):
         y = 10 + row_index * line_height
-        row = ''
-        for column in range(columns):
-            x = 10 + column * 8
-            if x + 8 > width or y + glyph_height > height:
-                break
-            colors = [pixels[((y + dy) * width + x + dx) * 3:((y + dy) * width + x + dx) * 3 + 3]
-                      for dy in range(glyph_height) for dx in range(8)]
-            # Dense glyphs such as Unscii's uppercase M can cover more than
-            # half a cell. Try each observed color as the background instead
-            # of assuming the majority color is always the background.
-            decoded = None
-            for background, _count in Counter(colors).most_common():
-                bits = bytes(sum((color != background) << (7 - dx)
-                                 for dx, color in enumerate(
-                                     colors[dy * 8:dy * 8 + 8]))
-                             for dy in range(glyph_height))
-                decoded = glyphs.get(bits)
-                if decoded is not None:
-                    break
-            row += decoded if decoded is not None else '?'
-        text_rows.append(row.rstrip())
+        if y + glyph_height > height:
+            text_rows.append('')
+            continue
+        scanlines = b''.join(pixels[at:at + row_bytes] for at in
+                             range((y * width + 10) * 3,
+                                   ((y + glyph_height) * width + 10) * 3,
+                                   width * 3))
+        text_rows.append(decode_screen_row(font, glyph_height, columns, scanlines))
     return '\n'.join(text_rows)
 
 
@@ -584,15 +620,36 @@ def kernel_failure(part):
 def sync_image_for_boot(path):
     """Commit host image preparation before charging guest I/O deadlines."""
     started = time.perf_counter()
-    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    read_only_fallback = False
+    if os.name == 'nt':
+        # Windows requires a writable handle for _commit/FlushFileBuffers.
+        # The caller supplies only regular, disposable virtual image files.
+        flags = os.O_RDWR | getattr(os, 'O_BINARY', 0)
+        try:
+            descriptor = os.open(path, flags)
+        except PermissionError:
+            # A deliberately read-only image cannot have unflushed writes from
+            # this process. Open it for validation, and report that it was not
+            # flushed rather than changing its read-only attribute.
+            descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0))
+            read_only_fallback = True
+    else:
+        flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0)
+        descriptor = os.open(path, flags)
     try:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             raise ValueError('guest backing must be a regular image file')
-        os.fsync(descriptor)
+        if read_only_fallback:
+            if info.st_mode & stat.S_IWRITE:
+                raise PermissionError('writable guest backing could not be opened for synchronization')
+        else:
+            os.fsync(descriptor)
     finally:
         os.close(descriptor)
-    return {'bytes': info.st_size, 'seconds': time.perf_counter() - started}
+    return {'bytes': info.st_size,
+            'host_flushed': not read_only_fallback,
+            'seconds': time.perf_counter() - started}
 
 
 def boot(folder, disk, phase, args):
@@ -659,7 +716,12 @@ def boot(folder, disk, phase, args):
     pipe_qmp = getattr(args, 'qmp_pipe', False)
     reader = writer = None
     qmp_prefix = None
-    if pipe_qmp:
+    # POSIX keeps QMP isolated from the QEMU process streams through two
+    # named FIFOs. Windows has no os.mkfifo; its anonymous subprocess pipes
+    # support the same bidirectional QMP stdio transport and are handled by
+    # QMP's reader thread.
+    fifo_qmp = pipe_qmp and os.name != 'nt'
+    if fifo_qmp:
         qmp_prefix = part / 'qmp'
         for suffix in ('.in', '.out'):
             os.mkfifo(str(qmp_prefix) + suffix, 0o600)
@@ -672,8 +734,8 @@ def boot(folder, disk, phase, args):
     with (part / 'qemu.log').open('wb') as log, (part / 'diagnostics.log').open('wb') as diagnostic:
         process = None
         try:
-            process = subprocess.Popen(invocation, stdin=subprocess.DEVNULL if pipe_qmp else subprocess.PIPE,
-                                       stdout=diagnostic if pipe_qmp else subprocess.PIPE, stderr=log, bufsize=0)
+            process = subprocess.Popen(invocation, stdin=subprocess.DEVNULL if fifo_qmp else subprocess.PIPE,
+                                       stdout=diagnostic if fifo_qmp else subprocess.PIPE, stderr=log, bufsize=0)
             poll_interval=getattr(args,'guest_poll_interval',.5)
             if not .05 <= poll_interval <= 1:raise ValueError('guest poll interval bound')
             while process.poll() is None:
@@ -944,7 +1006,8 @@ def expected_payload(run):
     return bytes((i * 37 + (i >> 8) * 11 + ord(run[i % 16])) & 255 for i in range(SIZE))
 
 
-def expected_operations(phase, run, identifier):
+def expected_operations(phase, run, identifier,
+                        trailing_remove_expected=-5):
     # Independent contract, including exact operation names and return values.
     rows=[('deviced-running',1),('path-at-byte-limit',0),
           ('path-at-limit-root',2),('path-over-byte-limit',-37),
@@ -956,7 +1019,7 @@ def expected_operations(phase, run, identifier):
                  ('file-create-trailing',-5),('file-create-trailing-stat',-2),
                  ('absent',-2),('create',0)]
     rows += [('file-trailing-stat',-5),('file-trailing-open',-5),
-             ('file-trailing-remove',-5)]
+             ('file-trailing-remove',trailing_remove_expected)]
     rows += [('open',1)]
     if phase == 'create': rows += [('write',SIZE)]
     rows += [('seek-start',0),('read',SIZE),('bytes',SIZE),('eof',0)]
@@ -970,8 +1033,10 @@ def expected_operations(phase, run, identifier):
     return rows
 
 
-def validate_transcript(text, phase, run, identifier):
-    rows=expected_operations(phase,run,identifier)
+def validate_transcript(text, phase, run, identifier,
+                        trailing_remove_expected=-5):
+    rows=expected_operations(phase,run,identifier,
+                             trailing_remove_expected)
     wanted=f'GUESTFS1 phase={phase} run={run} bytes={SIZE}\n'
     for i,(name,value) in enumerate(rows,1):
         wanted += f'OP {i} {name} expected={value} observed={value}\n'
@@ -1943,7 +2008,7 @@ def main():
                         help='new output directory; retained for review (default: temporary)')
     artifacts.add_retention_argument(parser)
     parser.add_argument('--build-dir', type=Path, required=True)
-    parser.add_argument('--accel', choices=('tcg', 'kvm'), default=default_accel())
+    parser.add_argument('--accel', choices=('tcg', 'kvm', 'whpx', 'hvf'))
     parser.add_argument('--qemu', default='qemu-system-x86_64')
     parser.add_argument('--ovmf-code', type=Path, default=default_path('code'))
     parser.add_argument('--ovmf-vars', type=Path, default=default_path('vars'))
@@ -1979,6 +2044,8 @@ def main():
                         help='exercise native shutdown and reboot with an active Shoot shell, then verify history after reboot')
     parser.add_argument('--run-id',help='reproduce one 16-character lowercase hexadecimal identifier')
     args = parser.parse_args()
+    if args.accel is None:
+        args.accel = default_accel(args.qemu)
     error = accel_error(args.accel, args.qemu)
     if error:
         parser.error(error)

@@ -7,6 +7,10 @@
 
 #include "../../../kernel/src/storage/fat32.c"
 
+#if defined(_WIN32) && !defined(FAT32_REAL_RECOVERY) && !defined(FS_TEST_CUSTOM_MANAGEMENT)
+#include "../../shared/fs_management_unexercised.h"
+#endif
+
 #ifndef TEST_MEDIA_SECTORS
 #define TEST_MEDIA_SECTORS 8500U
 #endif

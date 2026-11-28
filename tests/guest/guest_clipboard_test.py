@@ -43,12 +43,14 @@ def main():
     parser.add_argument('--large', action='store_true', help='exercise 8 MiB Reed documents and cross-editor clipboard edits')
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--output', type=Path)
-    parser.add_argument('--accel', choices=('kvm','tcg'), default=qemu_accel.default_accel())
+    parser.add_argument('--accel', choices=('kvm','tcg','whpx','hvf'))
     parser.add_argument('--qemu', default='qemu-system-x86_64')
     parser.add_argument('--ovmf-code', type=Path, default=default_path('code'))
     parser.add_argument('--ovmf-vars', type=Path, default=default_path('vars'))
     artifacts.add_retention_argument(parser)
     args = parser.parse_args()
+    if args.accel is None:
+        args.accel = qemu_accel.select_default_accel(args.qemu)
     source = SOURCE
     if args.large:
         # Valid UTF-8, moderate logical lines, exact non-round content size.

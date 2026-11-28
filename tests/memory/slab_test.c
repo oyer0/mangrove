@@ -1,16 +1,31 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
+#include <errno.h>
+#ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <wchar.h>
+#include <malloc.h>
+#else
 #include <pthread.h>
 #include <sched.h>
+#endif
 #include <signal.h>
 #include <stdarg.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#else
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include <slab.h>
 #include <heap.h>
@@ -27,6 +42,174 @@
  * independent fixture can inspect its private representation for corruption
  * controls and ownership reconstruction. */
 #include "../../kernel/src/slab.c"
+
+#ifdef _WIN32
+typedef SRWLOCK pthread_mutex_t;
+typedef CONDITION_VARIABLE pthread_cond_t;
+typedef HANDLE pthread_t;
+typedef struct {
+    SRWLOCK lock;
+    CONDITION_VARIABLE condition;
+    unsigned participants;
+    unsigned waiters;
+    unsigned generation;
+} pthread_barrier_t;
+typedef void *(*pthread_start_routine_t)(void *);
+typedef struct {
+    pthread_start_routine_t start;
+    void *argument;
+} pthread_start_context_t;
+
+/* GCC 14.4's bundled MinGW headers define these types but hide the Vista
+ * declarations unless their target version is set before every Windows
+ * header. Keep the test's supported API explicit for that toolchain. */
+WINBASEAPI VOID WINAPI InitializeSRWLock(PSRWLOCK lock);
+WINBASEAPI VOID WINAPI AcquireSRWLockExclusive(PSRWLOCK lock);
+WINBASEAPI VOID WINAPI ReleaseSRWLockExclusive(PSRWLOCK lock);
+WINBASEAPI VOID WINAPI InitializeConditionVariable(
+    PCONDITION_VARIABLE condition);
+WINBASEAPI VOID WINAPI WakeAllConditionVariable(
+    PCONDITION_VARIABLE condition);
+WINBASEAPI WINBOOL WINAPI SleepConditionVariableSRW(
+    PCONDITION_VARIABLE condition, PSRWLOCK lock, DWORD timeout, ULONG flags);
+
+#define PTHREAD_MUTEX_INITIALIZER SRWLOCK_INIT
+#define PTHREAD_COND_INITIALIZER CONDITION_VARIABLE_INIT
+#define PTHREAD_BARRIER_SERIAL_THREAD (-1)
+
+static DWORD WINAPI pthread_start_trampoline(void *argument)
+{
+    pthread_start_context_t context = *(pthread_start_context_t *)argument;
+    free(argument);
+    (void)context.start(context.argument);
+    return 0U;
+}
+
+static pthread_t pthread_self(void)
+{
+    return GetCurrentThread();
+}
+
+static int pthread_equal(pthread_t left, pthread_t right)
+{
+    return GetThreadId(left) == GetThreadId(right);
+}
+
+static int pthread_create(pthread_t *thread, const void *attributes,
+                          pthread_start_routine_t start, void *argument)
+{
+    (void)attributes;
+    pthread_start_context_t *context = malloc(sizeof(*context));
+    if (!context) return ENOMEM;
+    context->start = start;
+    context->argument = argument;
+    *thread = CreateThread(NULL, 0, pthread_start_trampoline, context, 0, NULL);
+    if (!*thread) {
+        free(context);
+        return (int)GetLastError();
+    }
+    return 0;
+}
+
+static int pthread_join(pthread_t thread, void **result)
+{
+    (void)result;
+    DWORD status = WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+    return status == WAIT_OBJECT_0 ? 0 : (int)GetLastError();
+}
+
+static int pthread_mutex_lock(pthread_mutex_t *mutex)
+{
+    AcquireSRWLockExclusive(mutex);
+    return 0;
+}
+
+static int pthread_mutex_unlock(pthread_mutex_t *mutex)
+{
+    ReleaseSRWLockExclusive(mutex);
+    return 0;
+}
+
+static int pthread_cond_wait(pthread_cond_t *condition,
+                             pthread_mutex_t *mutex)
+{
+    return SleepConditionVariableSRW(condition, mutex, INFINITE, 0)
+        ? 0 : (int)GetLastError();
+}
+
+static int pthread_cond_broadcast(pthread_cond_t *condition)
+{
+    WakeAllConditionVariable(condition);
+    return 0;
+}
+
+static int pthread_barrier_init(pthread_barrier_t *barrier,
+                                const void *attributes, unsigned participants)
+{
+    (void)attributes;
+    if (!participants) return EINVAL;
+    InitializeSRWLock(&barrier->lock);
+    InitializeConditionVariable(&barrier->condition);
+    barrier->participants = participants;
+    barrier->waiters = 0U;
+    barrier->generation = 0U;
+    return 0;
+}
+
+static int pthread_barrier_wait(pthread_barrier_t *barrier)
+{
+    AcquireSRWLockExclusive(&barrier->lock);
+    unsigned generation = barrier->generation;
+    if (++barrier->waiters == barrier->participants) {
+        barrier->waiters = 0U;
+        barrier->generation++;
+        WakeAllConditionVariable(&barrier->condition);
+        ReleaseSRWLockExclusive(&barrier->lock);
+        return PTHREAD_BARRIER_SERIAL_THREAD;
+    }
+    while (generation == barrier->generation) {
+        if (!SleepConditionVariableSRW(&barrier->condition, &barrier->lock,
+                                       INFINITE, 0)) {
+            int error = (int)GetLastError();
+            ReleaseSRWLockExclusive(&barrier->lock);
+            return error;
+        }
+    }
+    ReleaseSRWLockExclusive(&barrier->lock);
+    return 0;
+}
+
+static int pthread_barrier_destroy(pthread_barrier_t *barrier)
+{
+    (void)barrier;
+    return 0;
+}
+
+static void sched_yield(void)
+{
+    (void)SwitchToThread();
+}
+#endif
+
+static int host_aligned_alloc(void **memory, size_t alignment, size_t size)
+{
+#ifdef _WIN32
+    *memory = _aligned_malloc(size, alignment);
+    return *memory ? 0 : ENOMEM;
+#else
+    return posix_memalign(memory, alignment, size);
+#endif
+}
+
+static void host_aligned_free(void *memory)
+{
+#ifdef _WIN32
+    _aligned_free(memory);
+#else
+    free(memory);
+#endif
+}
 
 #define ARENA_PAGES 2048U
 #define BACKING_CAPACITY_PAGES \
@@ -52,6 +235,12 @@ static bool lease_fail_next;
 static bool mapping_fail_next;
 static u32 unmap_failures_remaining;
 static i32 backing_force_page = -1;
+#ifdef _WIN32
+static bool control_child_mode;
+static u32 control_child_target;
+static u32 control_child_index;
+static bool control_child_expects_panic;
+#endif
 typedef struct { void *pointer; usize size; } metadata_allocation_t;
 static metadata_allocation_t metadata_allocations[MAX_METADATA_ALLOCS];
 static usize metadata_allocation_count;
@@ -85,6 +274,19 @@ static bool pause_release;
 static bool pause_configured;
 static spinlock_t *migrate_before_lock;
 static u32 migrate_to_cpu;
+
+typedef struct {
+    spinlock_t *class_lock;
+    pthread_barrier_t barrier;
+} free_pause_t;
+
+static _Thread_local free_pause_t *pause_after_class_unlock;
+
+static void wait_at_free_pause(free_pause_t *pause)
+{
+    int result = pthread_barrier_wait(&pause->barrier);
+    assert(result == 0 || result == PTHREAD_BARRIER_SERIAL_THREAD);
+}
 
 u32 spinlock_depth_current(void)
 {
@@ -139,6 +341,12 @@ void spin_unlock_irqrestore(spinlock_t *lock, u64 flags)
     held_spinlocks--;
     __atomic_store_n(&lock->value, 0U, __ATOMIC_RELEASE);
     (void)flags;
+    free_pause_t *pause = pause_after_class_unlock;
+    if (pause && lock == pause->class_lock) {
+        pause_after_class_unlock = NULL;
+        wait_at_free_pause(pause);
+        wait_at_free_pause(pause);
+    }
 }
 
 bool heap_address_is_mapped(const void *pointer)
@@ -428,7 +636,11 @@ void panic(const char *message)
 {
     if (panic_child_exit) {
         (void)message;
+#ifdef _WIN32
+        ExitProcess(86U);
+#else
         _exit(86);
+#endif
     }
     fprintf(stderr, "unexpected slab panic: %s\n", message);
     abort();
@@ -438,7 +650,8 @@ static void fixture_start(void)
 {
     void *memory = NULL;
     assert(!slab_initialization_state);
-    assert(posix_memalign(&memory, PAGE_SIZE, ARENA_PAGES * PAGE_SIZE) == 0);
+    assert(host_aligned_alloc(&memory, PAGE_SIZE,
+                              ARENA_PAGES * PAGE_SIZE) == 0);
     arena = memory;
     memset(backing_used, 0, sizeof(backing_used));
     memset(backing_range_used, 0, sizeof(backing_range_used));
@@ -920,8 +1133,98 @@ static void backing_exhaustion_and_recovery(void)
     free(objects);
 }
 
+#ifdef _WIN32
+static DWORD WINAPI control_action_watchdog(void *unused)
+{
+    (void)unused;
+    Sleep(3000U);
+    TerminateProcess(GetCurrentProcess(), 124U);
+    return 0U;
+}
+
+static bool run_windows_control(void (*action)(void), bool expects_panic)
+{
+    u32 index = ++control_child_index;
+    if (!control_child_mode) {
+        wchar_t module_path[32768];
+        wchar_t command_line[32768];
+        DWORD module_length = GetModuleFileNameW(
+            NULL, module_path, (DWORD)(sizeof(module_path) / sizeof(module_path[0])));
+        assert(module_length && module_length <
+               sizeof(module_path) / sizeof(module_path[0]));
+        const wchar_t *original = GetCommandLineW();
+        size_t command_length = wcslen(original);
+        assert(command_length + 64U <
+               sizeof(command_line) / sizeof(command_line[0]));
+        wmemcpy(command_line, original, command_length);
+        int appended = swprintf(command_line + command_length,
+            sizeof(command_line) / sizeof(command_line[0]) - command_length,
+            L" --slab-child-control %ls %u",
+            expects_panic ? L"panic" : L"success", index);
+        assert(appended > 0);
+
+        STARTUPINFOW startup = {0};
+        PROCESS_INFORMATION process = {0};
+        startup.cb = sizeof(startup);
+        BOOL created = CreateProcessW(module_path, command_line, NULL, NULL,
+                                      FALSE, CREATE_NO_WINDOW, NULL, NULL,
+                                      &startup, &process);
+        if (!created) {
+            fprintf(stderr, "could not start slab control child %u (error=%lu)\n",
+                    index, (unsigned long)GetLastError());
+            abort();
+        }
+        DWORD wait_result = WaitForSingleObject(process.hProcess, 60000U);
+        if (wait_result == WAIT_TIMEOUT) {
+            (void)TerminateProcess(process.hProcess, 124U);
+            (void)WaitForSingleObject(process.hProcess, INFINITE);
+        } else if (wait_result == WAIT_FAILED) {
+            DWORD error = GetLastError();
+            (void)TerminateProcess(process.hProcess, 125U);
+            (void)WaitForSingleObject(process.hProcess, INFINITE);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+            fprintf(stderr, "could not wait for slab control child %u (error=%lu)\n",
+                    index, (unsigned long)error);
+            abort();
+        }
+        DWORD status = 125U;
+        BOOL got_status = GetExitCodeProcess(process.hProcess, &status);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        DWORD expected = expects_panic ? 86U : 0U;
+        if (!got_status || wait_result != WAIT_OBJECT_0 || status != expected) {
+            fprintf(stderr,
+                    "%s control %u exited with status=%lu (expected=%lu%s)\n",
+                    expects_panic ? "panic" : "success", index,
+                    (unsigned long)status, (unsigned long)expected,
+                    wait_result == WAIT_TIMEOUT ? ", timed out after 60 seconds" : "");
+            abort();
+        }
+        return false;
+    }
+
+    if (index < control_child_target)
+        return false;
+    if (index > control_child_target ||
+        expects_panic != control_child_expects_panic)
+        ExitProcess(125U);
+
+    HANDLE watchdog = CreateThread(NULL, 0, control_action_watchdog, NULL,
+                                   0, NULL);
+    if (!watchdog) ExitProcess(125U);
+    panic_child_exit = true;
+    action();
+    ExitProcess(0U);
+    return false;
+}
+#endif
+
 static void expect_panic(void (*action)(void))
 {
+#ifdef _WIN32
+    if (run_windows_control(action, true)) return;
+#else
     static u32 control_index;
     u32 current_control = ++control_index;
     pid_t child = fork();
@@ -939,10 +1242,14 @@ static void expect_panic(void (*action)(void))
                 current_control, status);
         abort();
     }
+#endif
 }
 
 static void expect_child_success(void (*action)(void))
 {
+#ifdef _WIN32
+    if (run_windows_control(action, false)) return;
+#else
     pid_t child = fork();
     assert(child >= 0);
     if (child == 0) {
@@ -957,6 +1264,7 @@ static void expect_child_success(void (*action)(void))
                 status);
         abort();
     }
+#endif
 }
 
 static void *cpu_cache_fault_pointer;
@@ -1433,7 +1741,7 @@ static void bitmap_search_excessive_slots(void)
 static void classifier_tree_boundaries(void)
 {
     void *memory = NULL;
-    assert(posix_memalign(&memory, PAGE_SIZE, PAGE_SIZE) == 0);
+    assert(host_aligned_alloc(&memory, PAGE_SIZE, PAGE_SIZE) == 0);
     arena = memory;
     assert(slab_init(arena, 2U * SLAB_CLASSIFIER_ROOT_PAGES * PAGE_SIZE));
     assert(slab_range_pages == 2U * SLAB_CLASSIFIER_ROOT_PAGES &&
@@ -1470,7 +1778,7 @@ static void classifier_tree_boundaries(void)
            stats.root_payload_bytes == 0U &&
            stats.retained_payload_bytes ==
                stats.middle_payload_bytes + stats.leaf_payload_bytes);
-    free(arena);
+    host_aligned_free(arena);
 }
 
 static void *fault_pointer;
@@ -1839,7 +2147,7 @@ static void classifier_concurrent_creation(void)
     pthread_barrier_t barrier;
     slab_classifier_stats_t stats;
 
-    assert(posix_memalign(&memory, PAGE_SIZE, PAGE_SIZE) == 0);
+    assert(host_aligned_alloc(&memory, PAGE_SIZE, PAGE_SIZE) == 0);
     arena = memory;
     assert(slab_init(arena, capacity));
     assert(slab_classifier_root_entries == 2U);
@@ -2019,9 +2327,11 @@ static void empty_reserve_lifecycle_and_pressure(void)
         usize page_index = ((uintptr_t)first_objects[class_index] -
                             (uintptr_t)arena) / PAGE_SIZE;
         u64 token = slab_page_token_load(page_index);
+        /* Completed backing release clears RETIRING while preserving the
+         * generation so stale identities cannot become current again. */
         assert(!slab_token_class(token) &&
                slab_token_generation(token) == 1U &&
-               (token & SLAB_TOKEN_RETIRING));
+               !(token & SLAB_TOKEN_RETIRING));
         assert(slab_get_class_stats(class_index, &stats));
         assert(!stats.empty_slabs && stats.retired_slabs == 1U &&
                stats.backing_releases == 1U);
@@ -2088,9 +2398,19 @@ static void empty_reserve_concurrent_drain(void)
 
 static u64 benchmark_clock_ns(void)
 {
+#ifdef _WIN32
+    LARGE_INTEGER counter, frequency;
+    assert(QueryPerformanceCounter(&counter));
+    assert(QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0);
+    u64 ticks = (u64)counter.QuadPart;
+    u64 rate = (u64)frequency.QuadPart;
+    return (ticks / rate) * 1000000000ULL +
+           (ticks % rate) * 1000000000ULL / rate;
+#else
     struct timespec time;
     assert(clock_gettime(CLOCK_MONOTONIC, &time) == 0);
     return (u64)time.tv_sec * 1000000000ULL + (u64)time.tv_nsec;
+#endif
 }
 
 typedef struct {
@@ -2231,34 +2551,186 @@ static void *churn_worker(void *argument)
     return NULL;
 }
 
+static void check_quiescent_churn_backing(void)
+{
+    bool seen_pages[ARENA_PAGES] = {false};
+    bool seen_frames[PMM_OWNED_FRAME_CAPACITY] = {false};
+    usize pending = 0U;
+
+    independent_map_check();
+    for (u32 slot = 0; slot < SLAB_BACKING_RECORD_CAPACITY; slot++) {
+        const slab_backing_record_t *record = &slab_backing_records[slot];
+        if (record->state == SLAB_BACKING_RECORD_FREE)
+            continue;
+
+        /* Direct churn leaves no live objects or cache entries. Any remaining
+         * backing must belong to an unpinned retirement or discarded refill. */
+        assert(record->state == SLAB_BACKING_RECORD_PENDING);
+        usize page;
+        assert(slab_page_index((void *)(uintptr_t)record->range.base, &page));
+        u64 token = slab_page_token_load(page);
+        assert(!slab_token_class(token) && !slab_token_refs(token));
+        if (record->classifier_generation) {
+            assert((token & SLAB_TOKEN_RETIRING) &&
+                   slab_token_generation(token) ==
+                       record->classifier_generation);
+        } else {
+            assert(!(token & SLAB_TOKEN_RETIRING));
+        }
+        u32 frame = record->frame.slot;
+        assert(record->generation && record->range.page_count == 1U &&
+               record->range.generation == backing_range_generation[page]);
+        assert(frame < PMM_OWNED_FRAME_CAPACITY &&
+               record->frame.physical == ((phys_addr_t)frame + 1U) * PAGE_SIZE &&
+               record->frame.generation == owned_frame_generation[frame]);
+        assert(backing_used[page] && backing_range_used[page] &&
+               backing_page_frame_valid[page] &&
+               backing_page_frame_slot[page] == frame &&
+               owned_frame_used[frame] && owned_frame_mapped[frame]);
+        assert(!seen_pages[page] && !seen_frames[frame]);
+        seen_pages[page] = true;
+        seen_frames[frame] = true;
+        pending++;
+    }
+    assert(live_backing_pages() == pending &&
+           live_backing_ranges() == pending && live_owned_frames() == pending);
+
+    /* Final free only attempts bounded reclamation. At quiescence, one drain
+     * must release every deferred page, frame, and lease. */
+    assert(slab_cpu_drain_all() == 0U);
+    assert(!live_backing_pages() && !live_owned_frames() &&
+           !live_backing_ranges());
+    for (u32 slot = 0; slot < SLAB_BACKING_RECORD_CAPACITY; slot++)
+        assert(slab_backing_records[slot].state == SLAB_BACKING_RECORD_FREE);
+    independent_map_check();
+}
+
+typedef struct {
+    free_pause_t pause;
+    void *object;
+} deferred_free_t;
+
+static void *paused_nonfinal_free(void *argument)
+{
+    deferred_free_t *work = argument;
+    pause_after_class_unlock = &work->pause;
+    assert(slab_try_free(work->object));
+    assert(!pause_after_class_unlock);
+    return NULL;
+}
+
+static void concurrent_last_pin_defers_backing(void)
+{
+    void *first = slab_alloc(16U);
+    void *last = slab_alloc(16U);
+    uintptr_t address, last_address;
+    usize page, last_page;
+    assert(first && last && first != last &&
+           slab_pointer_page(first, &address, &page) &&
+           slab_pointer_page(last, &last_address, &last_page) &&
+           address == last_address && page == last_page);
+    const slab_descriptor_t *slab = (const slab_descriptor_t *)address;
+    assert(slab->backing_record &&
+           slab->backing_record <= SLAB_BACKING_RECORD_CAPACITY);
+    const slab_backing_record_t *record =
+        &slab_backing_records[slab->backing_record - 1U];
+    u64 generation = slab_token_generation(slab_page_token_load(page));
+    deferred_free_t work = {
+        .pause.class_lock = &slab_classes[0].lock,
+        .object = first,
+    };
+    pthread_t worker;
+    assert(pthread_barrier_init(&work.pause.barrier, NULL, 2U) == 0);
+    assert(pthread_create(&worker, NULL, paused_nonfinal_free, &work) == 0);
+
+    /* The first free has released the class lock but still pins the page. */
+    wait_at_free_pause(&work.pause);
+    u64 token = slab_page_token_load(page);
+    assert(slab->allocated_count == 1U && slab_token_class(token) == 1U &&
+           slab_token_refs(token) == 1U &&
+           record->state == SLAB_BACKING_RECORD_ACTIVE);
+    assert(slab_try_free(last));
+    token = slab_page_token_load(page);
+    assert(!slab_token_class(token) && (token & SLAB_TOKEN_RETIRING) &&
+           slab_token_generation(token) == generation &&
+           slab_token_refs(token) == 1U);
+    assert(record->state == SLAB_BACKING_RECORD_PENDING &&
+           record->classifier_generation == generation && backing_used[page] &&
+           live_backing_pages() == 1U && live_owned_frames() == 1U &&
+           live_backing_ranges() == 1U);
+
+    wait_at_free_pause(&work.pause);
+    assert(pthread_join(worker, NULL) == 0);
+    assert(pthread_barrier_destroy(&work.pause.barrier) == 0);
+    token = slab_page_token_load(page);
+    assert(!slab_token_class(token) && (token & SLAB_TOKEN_RETIRING) &&
+           slab_token_generation(token) == generation && !slab_token_refs(token));
+    assert(record->state == SLAB_BACKING_RECORD_PENDING &&
+           live_backing_pages() == 1U &&
+           __atomic_load_n(&slab_backing_reclaim_requested, __ATOMIC_ACQUIRE));
+    check_quiescent_churn_backing();
+    token = slab_page_token_load(page);
+    assert(!slab_token_class(token) && !(token & SLAB_TOKEN_RETIRING) &&
+           slab_token_generation(token) == generation && !slab_token_refs(token));
+    puts("slab: concurrent final free preserves pinned backing and one quiescent drain releases it");
+}
+
+static int finish_test_mode(int status)
+{
+#ifdef _WIN32
+    if (control_child_mode) ExitProcess(125U);
+#endif
+    return status;
+}
+
 int main(int argc, char **argv)
 {
+#ifdef _WIN32
+    if (argc >= 4 && !strcmp(argv[argc - 3], "--slab-child-control")) {
+        char *end = NULL;
+        unsigned long target = strtoul(argv[argc - 1], &end, 10);
+        if (!argv[argc - 1][0] || !end || *end || !target ||
+            target > UINT32_MAX)
+            return 125;
+        if (!strcmp(argv[argc - 2], "panic"))
+            control_child_expects_panic = true;
+        else if (strcmp(argv[argc - 2], "success"))
+            return 125;
+        control_child_target = (u32)target;
+        control_child_mode = true;
+        argc -= 3;
+    }
+#endif
     if (argc == 2 && !strcmp(argv[1], "--classifier-boundaries")) {
         classifier_tree_boundaries();
         puts("slab: classifier root, leaf, capacity, and metadata failure boundaries passed");
-        return 0;
+        return finish_test_mode(0);
     }
     if (argc == 2 && !strcmp(argv[1], "--classifier-concurrency")) {
         classifier_concurrent_creation();
-        return 0;
+        return finish_test_mode(0);
     }
     assert(slab_alloc(16U) == NULL);
     fixture_start();
+    if (argc == 2 && !strcmp(argv[1], "--reclaim-race")) {
+        concurrent_last_pin_defers_backing();
+        return finish_test_mode(0);
+    }
     if (argc == 2 && !strcmp(argv[1], "--cpu-cache")) {
         cpu_cache_lifecycle_and_concurrency();
         bounded_runtime_cache_reclaim();
-        return 0;
+        return finish_test_mode(0);
     }
 #if SLAB_EMPTY_RESERVE_PER_CLASS
     if (argc == 2 && !strcmp(argv[1], "--empty-reserve")) {
         empty_reserve_lifecycle_and_pressure();
         empty_reserve_concurrent_drain();
         puts("slab: bounded empty reserve, pressure drain, and concurrent reuse passed");
-        return 0;
+        return finish_test_mode(0);
     }
 #endif
     if (argc == 2 && !strcmp(argv[1], "--benchmark"))
-        return run_benchmark();
+        return finish_test_mode(run_benchmark());
     assert(argc == 1);
     assert(slab_verify());
     every_class_and_transitions();
@@ -2284,11 +2756,10 @@ int main(int argc, char **argv)
     }
     for (u32 i = 0; i < WORKERS; i++)
         assert(pthread_join(churn[i], NULL) == 0);
-    independent_map_check();
-    assert(live_backing_pages() == 0U);
+    check_quiescent_churn_backing();
     backing_acquisition_failure_rollback();
     deferred_retirement_recovery();
     backing_frame_reuse_after_retirement();
     printf("slab: classes, sparse ownership, generations, transitions, corruption, retirement races, refill concurrency, and churn passed\n");
-    return 0;
+    return finish_test_mode(0);
 }

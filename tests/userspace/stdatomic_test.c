@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
-#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include "host_thread.h"
 
 /* Include the production header without replacing the host pthread headers. */
 #include "../../libc/include/stdatomic.h"
@@ -63,11 +63,11 @@ static void *observer(void *unused)
 
 int main(void)
 {
-    pthread_t workers[WORKERS];
+    host_thread_t workers[WORKERS];
     for (unsigned i = 0; i < WORKERS; i++)
-        assert(pthread_create(&workers[i], NULL, increment_worker, NULL) == 0);
+        assert(host_thread_create(&workers[i], increment_worker, NULL) == 0);
     for (unsigned i = 0; i < WORKERS; i++)
-        assert(pthread_join(workers[i], NULL) == 0);
+        assert(host_thread_join(&workers[i]) == 0);
     assert(atomic_load_explicit(&counter, memory_order_acquire) ==
            WORKERS * ITERATIONS);
 
@@ -165,11 +165,11 @@ int main(void)
     assert(!atomic_flag_test_and_set(&flag));
 
     atomic_store_explicit(&published, 0U, memory_order_relaxed);
-    pthread_t reader, writer;
-    assert(pthread_create(&reader, NULL, observer, NULL) == 0);
-    assert(pthread_create(&writer, NULL, publisher, NULL) == 0);
-    assert(pthread_join(writer, NULL) == 0);
-    assert(pthread_join(reader, NULL) == 0);
+    host_thread_t reader, writer;
+    assert(host_thread_create(&reader, observer, NULL) == 0);
+    assert(host_thread_create(&writer, publisher, NULL) == 0);
+    assert(host_thread_join(&writer) == 0);
+    assert(host_thread_join(&reader) == 0);
 
     assert(ATOMIC_INT_LOCK_FREE == 2 && ATOMIC_POINTER_LOCK_FREE == 2);
     assert(atomic_is_lock_free(&counter));

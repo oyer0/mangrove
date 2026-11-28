@@ -47,10 +47,13 @@ fixture = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <pthread.h>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
+#include "host_mutex.h"
 typedef uint8_t u8; typedef uint64_t u64; typedef uint32_t u32;
 typedef uintptr_t usize; typedef uintptr_t phys_addr_t; typedef int64_t i64;
-typedef pthread_mutex_t mutex_t;
+typedef host_mutex_t mutex_t;
 typedef enum { PROCESS_STATE_ACTIVE=0, PROCESS_STATE_EXITING=1 } process_state_t;
 typedef enum { PROCESS_USER_REGION_INITIAL_STACK=1,
     PROCESS_USER_REGION_WORKER_STACK, PROCESS_USER_REGION_THREAD_TLS
@@ -101,10 +104,17 @@ static int fail_frame_after=-1, fail_malloc_after=-1;
 static bool fail_map,lease_on_first_map,lease_active;
 static void *kmalloc(usize n){if(fail_malloc_after==0)return NULL;if(fail_malloc_after>0)fail_malloc_after--;return malloc(n);}
 static void kfree(void*p){free(p);}
-static bool mutex_lock(mutex_t*m){return pthread_mutex_lock(m)==0;}
-static void mutex_unlock(mutex_t*m){assert(pthread_mutex_unlock(m)==0);}
-static phys_addr_t pmm_alloc_frame(void){void*p=NULL;if(fail_frame_after==0)return 0;if(fail_frame_after>0)fail_frame_after--;assert(posix_memalign(&p,VMM_PAGE_SIZE,VMM_PAGE_SIZE)==0);memset(p,0xa5,VMM_PAGE_SIZE);live_frames++;return (uintptr_t)p;}
-static void pmm_free_frame(phys_addr_t f){assert(f&&live_frames);live_frames--;free((void*)f);}
+#ifdef _WIN32
+static void *fixture_frame_alloc(void){return _aligned_malloc(VMM_PAGE_SIZE,VMM_PAGE_SIZE);}
+static void fixture_frame_free(void*p){_aligned_free(p);}
+#else
+static void *fixture_frame_alloc(void){void*p=NULL;assert(posix_memalign(&p,VMM_PAGE_SIZE,VMM_PAGE_SIZE)==0);return p;}
+static void fixture_frame_free(void*p){free(p);}
+#endif
+static bool mutex_lock(mutex_t*m){return host_mutex_lock(m)==0;}
+static void mutex_unlock(mutex_t*m){assert(host_mutex_unlock(m)==0);}
+static phys_addr_t pmm_alloc_frame(void){void*p=NULL;if(fail_frame_after==0)return 0;if(fail_frame_after>0)fail_frame_after--;p=fixture_frame_alloc();assert(p);memset(p,0xa5,VMM_PAGE_SIZE);live_frames++;return (uintptr_t)p;}
+static void pmm_free_frame(phys_addr_t f){assert(f&&live_frames);live_frames--;fixture_frame_free((void*)f);}
 static bool vmm_direct_map_valid(phys_addr_t f){return f!=0;}
 static void *phys_to_virt(phys_addr_t f){return (void*)f;}
 static bool vmm_user_range_unmapped(void*as,uintptr_t start,usize length){assert(as&&start%VMM_PAGE_SIZE==0&&length%VMM_PAGE_SIZE==0);for(uintptr_t a=start;a<start+length;a+=VMM_PAGE_SIZE)for(unsigned i=0;i<mapping_count;i++)if(mappings[i].address==a)return false;return true;}
@@ -119,7 +129,7 @@ static void reset_failures(void){fail_frame_after=-1;fail_malloc_after=-1;fail_m
 static void test_stack_guard_reservation_and_unmap(void)
 {
     process_t p={.state=PROCESS_STATE_ACTIVE,.address_space=(void*)1};
-    assert(pthread_mutex_init(&p.memory_lock,NULL)==0);
+    assert(host_mutex_init(&p.memory_lock)==0);
     /* Simulate the ELF loader's eight mapped initial-stack pages. */
     uintptr_t stack_base=PROCESS_USER_STACK_TOP-8U*VMM_PAGE_SIZE;
     for(unsigned i=0;i<8;i++){phys_addr_t f=pmm_alloc_frame();assert(f);assert(vmm_map_user_page(p.address_space,(void*)(stack_base+i*VMM_PAGE_SIZE),f,PTE_USER|PTE_READWRITE|PTE_NX));}
@@ -151,7 +161,7 @@ static void test_stack_guard_reservation_and_unmap(void)
     assert(vmm_unmap_user_range(p.address_space,(void*)VMM_USER_ANON_BASE,1U));
     kfree(p.user_regions);p.user_regions=NULL;
     assert(live_frames==0);
-    assert(pthread_mutex_destroy(&p.memory_lock)==0);
+    assert(host_mutex_destroy(&p.memory_lock)==0);
 }
 static void test_tls_image_zero_fill_and_instances(void)
 {
@@ -159,7 +169,7 @@ static void test_tls_image_zero_fill_and_instances(void)
         .tls_present=true,.tls_file_size=5,.tls_memory_size=13,
         .tls_alignment=64};
     u8 image[5]={0x31,0x42,0x53,0x64,0x75};p.tls_image=image;
-    assert(pthread_mutex_init(&p.memory_lock,NULL)==0);
+    assert(host_mutex_init(&p.memory_lock)==0);
     uintptr_t start_a=0,start_b=0;
     process_user_region_t *a=process_user_tls_create(&p,&start_a);
     process_user_region_t *b=process_user_tls_create(&p,&start_b);
@@ -176,7 +186,7 @@ static void test_tls_image_zero_fill_and_instances(void)
     assert(process_user_region_release(&p,b));
     assert(process_user_region_release(&p,a));
     assert(live_frames==0&&mapping_count==0);
-    assert(pthread_mutex_destroy(&p.memory_lock)==0);
+    assert(host_mutex_destroy(&p.memory_lock)==0);
 }
 static void test_tls_allocation_failures_roll_back(void)
 {
@@ -185,7 +195,7 @@ static void test_tls_allocation_failures_roll_back(void)
         .tls_present=true,.tls_image=image,.tls_file_size=sizeof(image),
         .tls_memory_size=8,.tls_alignment=64};
     uintptr_t fs_base=0;
-    assert(pthread_mutex_init(&p.memory_lock,NULL)==0);
+    assert(host_mutex_init(&p.memory_lock)==0);
     fail_malloc_after=0;
     assert(!process_user_tls_create(&p,&fs_base));
     reset_failures();
@@ -202,12 +212,12 @@ static void test_tls_allocation_failures_roll_back(void)
     assert(!process_user_tls_create(&p,&fs_base));
     reset_failures();
     assert(!p.user_regions&&live_frames==0&&mapping_count==0);
-    assert(pthread_mutex_destroy(&p.memory_lock)==0);
+    assert(host_mutex_destroy(&p.memory_lock)==0);
 }
 static void test_allocation_failures_roll_back(void)
 {
     process_t p={.state=PROCESS_STATE_ACTIVE,.address_space=(void*)1};
-    assert(pthread_mutex_init(&p.memory_lock,NULL)==0);
+    assert(host_mutex_init(&p.memory_lock)==0);
     fail_malloc_after=1;
     assert(!process_user_region_create(&p,PROCESS_USER_REGION_WORKER_STACK,
         1U,8U,VMM_PAGE_SIZE,NULL,0,0,0,NULL));
@@ -240,7 +250,7 @@ static void test_allocation_failures_roll_back(void)
     process_user_regions_reap_pending(&p);
     assert(!p.user_regions&&!p.user_region_reap_pending&&
            live_frames==0&&mapping_count==0);
-    assert(pthread_mutex_destroy(&p.memory_lock)==0);
+    assert(host_mutex_destroy(&p.memory_lock)==0);
 }
 int main(void)
 {
@@ -259,8 +269,9 @@ with HostFixture("user-regions") as workspace:
     source = folder / "user_regions_test.c"
     binary = folder / "user_regions_test"
     source.write_text('#include "' + str(ROOT / "tests/kernel/process_cleanup_fixture.h") + '"\n' + fixture)
+    thread_flags = [] if os.name == "nt" else ["-pthread"]
     workspace.run([CC, "-std=gnu17", "-O1", "-g", "-Wall", "-Wextra",
-        "-Werror", "-fsanitize=address,undefined", "-pthread", str(source),
-        "-o", str(binary)], check=True)
+        "-Werror", "-fsanitize=address,undefined", *thread_flags,
+        "-I", str(ROOT / "tests/shared"), str(source), "-o", str(binary)], check=True)
     workspace.run([str(binary)], check=True,
         env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})

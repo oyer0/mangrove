@@ -18,13 +18,15 @@ capacity per campaign; the default six campaigns require 12 GiB free admission
 capacity. Avoid small RAM-backed `/tmp` outputs. `GUEST_SECONDARY_REPETITIONS`
 accepts 1–3; two is the acceptance default. The Python entry point accepts a
 single `--backend`, explicit firmware paths and a `--run-id` for one campaign.
-Dependencies are the GNU toolchain, QEMU x86-64, OVMF, `sgdisk`, dosfstools,
+Dependencies are the GNU toolchain, QEMU x86-64, OVMF, dosfstools,
 mtools, exfatprogs, and the repository's independent MGFS tools.
 
 ## Executed route
 
-Each boot uses Q35, one vCPU, 512 MiB RAM, OVMF with private variable storage,
-xHCI, USB keyboard, and normal kernel/service/session initialization. The
+Each boot uses Q35, 512 MiB RAM, OVMF with private variable storage, xHCI, USB
+keyboard, and normal kernel/service/session initialization. The default is one
+vCPU. The Python runner accepts `--cpus 2` or `--cpus 4` and checks the guest
+boot log for the requested number of online CPUs. The
 existing disposable ESP/MGFS system disk uses USB port 2; a separate GPT disk
 with one 64 MiB filesystem partition uses port 3. The secondary GPT role is
 `QUAL_DATA`, never a system-root or ESP role. Profile labels are `QUAL_MGFS`,

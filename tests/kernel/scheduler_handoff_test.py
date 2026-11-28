@@ -5,6 +5,7 @@ Hardware/context assembly is verified separately by native build and QEMU.
 An optional repository argument tests the same safety assertions on old code.
 """
 from pathlib import Path
+import os
 import re
 import subprocess
 import sys
@@ -169,7 +170,8 @@ with tempfile.TemporaryDirectory(prefix='mangrove-scheduler-') as d:
     c = Path(d) / 'test.c'
     c.write_text(pre + ''.join(function(n) for n in ('thread_context_ready', 'scheduler_context_switch_saved', 'scheduler_context_switch_complete', 'scheduler_context_switch_post_complete', 'scheduler_select_next_locked')) + post)
     exe = Path(d) / 'test'
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', str(c), '-o', str(exe)], check=True)
+    compiler = os.environ.get('MANGROVE_HOST_CC') or os.environ.get('MANGROVE_SANITIZER_CC', 'gcc')
+    subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', str(c), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 
 assembly = (ROOT / 'kernel/src/context_switch.s').read_text()

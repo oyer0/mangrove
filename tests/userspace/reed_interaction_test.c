@@ -1054,6 +1054,7 @@ static void test_system_clipboard(void)
     clipboard_fixture_reset();
 }
 
+#ifndef REED_LARGE_DOCUMENT_TEST
 int main(void)
 {
     test_system_clipboard();
@@ -1076,3 +1077,4 @@ int main(void)
     puts("Reed interaction: keymap, navigation, selection, search, and commands passed");
     return 0;
 }
+#endif

@@ -10,6 +10,7 @@
 
 /* No filesystem mutation implementation lives here: every operation is native. */
 int fstest_file_phase(const char *, const char *, const char *);
+int fstest_file_phase_denied(const char *, const char *, mg_result_t);
 int fstest_safe_phase(const char *,const char *,const char *,const char *,u64);
 int fstest_reed_phase(const char *,const char *,const char *,u16);
 int fstest_shoot_phase(const char *,const char *,bool);
@@ -696,7 +697,12 @@ int fstest_volume_phase(int argc, char **argv)
         REQUIRE("unauthorized-unmount",MG_ERR_PRIVILEGE_REQUIRED,
             volume_client_call(MG_VOLUME_OP_UNMOUNT,mount,&response));
         REQUIRE("denied-mount-still-present",MG_OK,path_info(target,&info));
-        if (fstest_file_phase("verify",argv[2],target)) return 43;
+        REQUIRE("unauthorized-file-remove",MG_ERR_ACCESS_DENIED,
+            path_remove(path));
+        REQUIRE("denied-file-still-present",MG_OK,path_info(path,&info));
+        mg_result_t trailing_remove = !strcmp(argv[4],"mgfs")
+            ? MG_ERR_ACCESS_DENIED : MG_ERR_NOT_DIRECTORY;
+        if (fstest_file_phase_denied(argv[2],target,trailing_remove)) return 43;
     } else if (readonly) {
         char absent[256]; snprintf(absent,sizeof(absent),"%s/forbidden",target);
         REQUIRE("readonly-create",MG_ERR_ACCESS_DENIED,file_create(absent));

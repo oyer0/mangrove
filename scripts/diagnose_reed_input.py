@@ -3,7 +3,6 @@
 """Bounded graphical Reed navigation capture; never opens developer media."""
 import argparse
 import bisect
-import fcntl
 import hashlib
 import json
 import os
@@ -17,6 +16,11 @@ import subprocess
 import sys
 import threading
 import time
+
+try:
+    import fcntl
+except ModuleNotFoundError:
+    fcntl = None
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -152,6 +156,8 @@ def analyze(trace, samples, physical, qemu_log, start_ns, end_ns):
 
 class PhysicalKeys:
     def __init__(self):
+        if fcntl is None:
+            raise RuntimeError('physical keyboard capture requires Linux evdev ioctl support')
         self.devices, self.events, self.denied = {}, [], []
         self.error = None
         self.stopped = threading.Event()

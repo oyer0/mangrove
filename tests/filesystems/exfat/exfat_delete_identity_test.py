@@ -18,7 +18,7 @@ from host_build import dead_strip_flags, empty_namespace_dependencies
 root = Path(__file__).resolve().parents[3]
 compiler = next((a for a in sys.argv[1:] if not a.startswith('--')), 'gcc')
 baseline = '--baseline' in sys.argv
-ref = '4f75dccbf2ebcf5712cace210dfa904c3478297b'
+ref = '97c3027eb525be5c3e8fe0bec3144426634b72b7'
 vfs = (root/'kernel/src/vfs.c').read_text()
 
 def function(name):
@@ -113,7 +113,6 @@ def seed_names(path, directory, duplicate, unicode):
         data[bitmap+(cluster-2)//8] |= 1 << ((cluster-2)%8)
         data[address(cluster):address(cluster)+cb] = bytes(cb) if directory else b'D'+bytes(cb-1)
     path.write_bytes(data)
-    return 'CAFÉ.TXT' if unicode else 'SAME.TXT'
 
 with tempfile.TemporaryDirectory(prefix='mangrove-exfat-delete-') as temp:
     directory = Path(temp)
@@ -121,6 +120,8 @@ with tempfile.TemporaryDirectory(prefix='mangrove-exfat-delete-') as temp:
         text = (root/'tests/filesystems/exfat'/name).read_text()
         if name == 'exfat_names_test.c': text = text.split('\nint main(', 1)[0]
         if name == 'exfat_mount_identity_test.c':
+            text = text.replace('"../../shared/fs_management_unexercised.h"',
+                                '"' + (root/'tests/shared/fs_management_unexercised.h').as_posix() + '"')
             driver = root/'kernel/src/storage/exfat.c'
             if baseline:
                 driver = directory/'exfat.c'
@@ -154,10 +155,11 @@ with tempfile.TemporaryDirectory(prefix='mangrove-exfat-delete-') as temp:
             image = directory/('delete-%u.img'%i)
             with image.open('wb') as f: f.truncate(12000*512)
             subprocess.run([mkfs,'-c','4096',str(image)],check=True)
-            name = seed_names(image,is_dir,duplicate,unicode)
+            seed_names(image,is_dir,duplicate,unicode)
             subprocess.run([fsck,'-n',str(image)],check=True)
             before = hashlib.sha256(image.read_bytes()).digest()
-            subprocess.run([str(binary),'--image',str(image),name,str(int(is_dir)),str(int(duplicate))],check=True)
+            subprocess.run([str(binary),'--image',str(image),str(int(unicode)),
+                            str(int(is_dir)),str(int(duplicate))],check=True)
             subprocess.run([fsck,'-n',str(image)],check=True)
             if duplicate and not baseline: assert hashlib.sha256(image.read_bytes()).digest() == before
         print('Independent disposable baseline deletions reproduced.' if baseline else

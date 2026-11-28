@@ -35,20 +35,19 @@ containment are still required, including rejection of TexFAT.
 
 ## Reproducible measurements
 
-Run from the repository root on macOS (Linux may use gcc):
+Run the current workloads from the repository root with a native GCC that
+provides ASan and UBSan:
 
 ```sh
-python3 tests/filesystems/fat32/fat_metadata_profile.py /opt/homebrew/opt/gcc/bin/gcc-16 --revision 16c09e85909b1926128994410dc8aeee399ee66b
-python3 tests/filesystems/fat32/fat_metadata_profile.py /opt/homebrew/opt/gcc/bin/gcc-16 --revision fabc274fd61ea4dd44961214a938131792c613dc
+python3 tests/filesystems/fat32/fat_metadata_profile.py gcc
 ```
 
 The helper instruments disposable copies of production drivers and the
-matching production-function fixtures, with native GCC 16.2, O1 and
-AddressSanitizer/UndefinedBehaviorSanitizer. It retains all existing failure
-assertions. For historical measurement it injects the same new 128-cluster
-workload and disables only its new read-count budget. Add `--enforce-budgets`
-and `--filesystem fat32` or `--filesystem exfat` to show that the baseline
-fails the new budgets (300 and 400 reads respectively).
+matching fixtures with `-O1`, ASan and UBSan. It retains the fixture failure
+assertions. The historical read comparison used GCC 16.2 and covers metadata
+traversal before and after `970cbdf`. Its original measurement revisions are
+unavailable in this checkout. The current fixtures use disposable in-memory
+media and run offline.
 
 Counts below cover the locked create/replace hook, including nested ownership
 preflight, but exclude subsequent fixture read-back. Every count is a driver
@@ -198,17 +197,18 @@ kernel stack-depth measurements.
 
 ### Write benchmark and regression budgets
 
-Use the profiler against the uncoalesced revision and the current checkout:
+Run the current checkout with the write budgets enforced:
 
 ```sh
-python3 tests/filesystems/fat32/fat_metadata_profile.py /opt/homebrew/opt/gcc/bin/gcc-16 --revision fabc274fd61ea4dd44961214a938131792c613dc
-python3 tests/filesystems/fat32/fat_metadata_profile.py /opt/homebrew/opt/gcc/bin/gcc-16 --enforce-write-budgets
+python3 tests/filesystems/fat32/fat_metadata_profile.py gcc --enforce-write-budgets
 ```
 
-The same pre-existing full-size fixture workloads, O1 sanitizers, driver
-request counters and timing boundaries described above apply. Nested ownership
-preflight is included; subsequent read-back is excluded. These are driver
-requests, not physical I/O. No data-write batching is performed.
+The historical table records the workloads from the FAT-write coalescing
+change `331e8d8`. Its immediate parent in the published history is
+`f7f318b39232f0e5fb614d5bc3a28000e8f09784`, which predates the split-directory
+replacement case and uses the test layout from before files were grouped by
+subsystem. The counts include nested ownership preflight, end at the locked
+operation's return, and measure requested sectors at the driver boundary.
 
 | 2 MiB workload | Reads before / after | Writes before / after | Heap requests (both) |
 | --- | ---: | ---: | ---: |
@@ -239,11 +239,38 @@ physical-device flush costs and guest latency are not measured.
 Normal fixtures enforce fewer than 8,500 writes for the contiguous and
 fragmented FAT32 full-size replacement cases and fewer than 12,500 for
 fragmented exFAT full-size creation. The profiler's optional write budgets
-also bound FAT32 full-size creation at 8,500 and all full-size replacements
-and exFAT creations at 12,500. Running `--enforce-write-budgets --revision
-fabc274fd61ea4dd44961214a938131792c613dc --filesystem fat32` or `--filesystem
-exfat` deliberately fails the original production workloads' new ceilings.
-Budgets count complete operations, not reduced-validation simulations.
+also require fewer than 8,500 writes for FAT32 full-size creation and fewer
+than 12,500 for full-size replacements and exFAT creations. The named exFAT
+split old/new fixture below has a per-sector bound based on its geometry.
+
+#### Split exFAT directory entry with fragmented old and new files
+
+The second replacement in the two-step fixture introduced by `93bedf6`
+replaces a 4,096-cluster fragmented file with another 4,096-cluster fragmented
+file. Before this operation, the old file occupies odd clusters and the even
+clusters are free. The two directory entries lie in different sectors. The
+normal mount fixture checks the per-sector budget through the locked return,
+before final recovery-pin handoff. The optional profiler retains the original
+12,500 limit on the first replacement and other full-size exFAT operations.
+
+| Sector writes through locked return | Ceiling | Derivation |
+| --- | ---: | --- |
+| Fresh data | 4,096 | One 512-byte sector per fresh cluster |
+| Allocation bitmap | 8,192 | Set each of 4,096 fresh bits and clear each of 4,096 old bits |
+| Fresh FAT chain | 4,160 | 4,096 candidate writes plus 64 separate preceding links at FAT-sector boundaries |
+| Directory | 2 | Publish the stream and primary sectors |
+| Boot | 3 | Dirty both boot copies and publish unknown PercentInUse |
+| Total | 16,453 | Sum of the independent sector allowances |
+
+Reclamation in this operation clears bitmap bits. Stale FAT entries for free
+clusters are allowed. Each FAT sector has 128 entries, and the fixture counts
+transitions between the sectors holding consecutive even cluster numbers.
+The oracle rejects writes to unrelated sectors or excess writes to any single
+permitted sector. It checks every persisted payload sector, every fresh FAT
+link, fresh bitmap ownership and old bitmap release. Existing handoff,
+ownership and fault-injection checks still run. The first replacement recorded
+12,357 writes because it has no old allocation to reclaim. The second recorded
+16,453 writes, including the additional 4,096 bitmap clears.
 
 New production-helper cases check both entry values and neighboring bytes,
 FAT32 reserved nibbles and mirrored copies, pre-write read/value failures,

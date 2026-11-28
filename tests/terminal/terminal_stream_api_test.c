@@ -58,8 +58,8 @@ mg_result_t object_write_all(mg_handle_t handle, const void *buffer, usize lengt
     return console_write_literal(buffer, length) < 0 ? MG_ERR_IO : MG_OK;
 }
 
-long mg_syscall(unsigned long number, unsigned long argument0,
-                unsigned long argument1, unsigned long argument2)
+intptr_t mg_syscall(uintptr_t number, uintptr_t argument0,
+                    uintptr_t argument1, uintptr_t argument2)
 {
     assert(number == 65UL);
     assert(syscall_count < sizeof(syscall_operations) /

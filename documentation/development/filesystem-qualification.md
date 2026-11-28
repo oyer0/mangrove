@@ -407,9 +407,9 @@ they do not inject an actual recovery object or establish leak-detection coverag
 Original observations and sanitizer output remain available alongside the corrupted
 response copy and first failing prefix.
 
-LeakSanitizer cannot run in the current ptrace sandbox; leak detection is
-disabled explicitly. Requested-allocation teardown assertions are useful
-lifetime checks, not a substitute for leak detection. Guest, hardware, reboot,
+The default MFQS environment disables LeakSanitizer. Native Windows
+LeakSanitizer is unavailable with the tested GCC runtime. MFQS independently
+checks its requested-allocation ledger at teardown. Guest, hardware, reboot,
 power-loss, concurrency and generalized fault qualification are not performed
 by these campaigns. Large files, Unicode names, broader imported media and
 broader safe-file limits remain separate coverage targets; passing this bounded
@@ -427,8 +427,10 @@ boot a native guest or model realistic USB transport. Its generated lifecycle
 does not cover every Unicode/imported-name layout, directory-move combination,
 open-handle namespace mutation, or sequential enumeration-cursor sequence.
 Guest behavior is covered by the separate [native qualification runners](test-suite.md).
-The expanded tester has been executed on x86-64 Linux; macOS ARM64 execution is
-not established.
+The expanded tester has executed on x86-64 Linux and Windows. On Windows,
+extended seed `0x5eed54` also passed on imported FAT32 slack and exFAT
+slack, chained-slack and short-valid layouts with independent filesystem
+checks. macOS ARM64 execution is unverified.
 
 The filesystem's 2 MiB safe-content and mapped-replacement limits, bounded
 namespace proofs, directory limits, metadata I/O costs, and finite retained

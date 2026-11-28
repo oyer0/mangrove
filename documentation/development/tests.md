@@ -373,8 +373,8 @@ samples of 1,000 pairs per size. Reported p50/p95/p99 are percentiles across
 those batch means, not per-operation tail latencies. It does not grow its
 16 KiB starting heap.
 
-On Linux, the four-worker phase pins each pthread to a distinct CPU allowed by
-the process affinity mask and verifies its CPU at worker entry and exit. A
+On Linux and Windows, the four-worker phase pins each worker to a distinct CPU
+allowed by the process affinity mask and verifies its CPU at worker entry and exit. A
 separate 2,048-pair witness phase records the maximum number of overlapping
 allocator-call brackets; overlap instrumentation is excluded from the timed
 20,000-pair-per-worker phase. It measures same-class 16- and 72-byte traffic
@@ -391,13 +391,13 @@ checks payload sentinels and pairwise live-range overlap, and sends 385-byte
 requests through the indexed heap for both slab modes. After each untimed
 phase it walks the production heap block chain to reconstruct free payload,
 largest free block, and free-block count, then checks the sum against heap
-statistics. Slab runs also report reusable slot capacity, CPU-cached slot
-capacity, and slab backing pages separately; those free slots are not part of
-the heap's free-payload statistic. The runner checks these quantities for
-alignment and plausible ownership bounds. It also records mapped virtual heap
-bytes, classifier retention, and memory before and after cache drain. Mapped
-virtual extent is committed heap mapping in this fixture, not host RSS or a
-claim of PMM reclamation.
+statistics. Slab runs report reusable slots, CPU-cached slots, and backing
+pages separately from heap payload. The fixture checks that each mapped slab
+range owns a distinct frame. The runner reconciles reserved and mapped ranges,
+owned frames, and slab allocation and release counters at each workload phase
+and on both sides of cache drain. It also checks that heap mappings and owned
+slab frames account for the entire allocated frame pool. The reported footprint
+describes the fixture's virtual mappings and frame accounting.
 
 The report includes raw samples, source hashes, cache and class counters,
 bitmap work, lock acquisitions, backing counts, rounding waste, and cached
@@ -418,8 +418,10 @@ python3 tests/memory/slab_benchmark.py gcc --cache-capacity 16 --refill-batch 16
 Each command refuses to overwrite its JSON or assembly artifact. It separately
 compares production token lookups over a deterministic, varying set of 600
 live slab pages crossing two classifier leaves. A direct-root experiment and
-an atomic-byte load are lower-bound references, not equivalent ownership
-checks. Per-sample checksums keep results observable and reject mismatched
+an atomic-byte load measure the cost of a single lookup without the production
+ownership checks. The report pins and hashes the dense classifier from the
+direct predecessor of the sparse classifier in local Git history. Per-sample
+checksums keep results observable and reject mismatched
 classification. A paired selector phase compares the production path against
 the previous four-word bit-by-bit scan for the 16-, 80-, and 384-byte classes,
 using matched non-inlined call boundaries and controlled bitmap occupancies.
@@ -432,20 +434,17 @@ under the chosen `build/` output. These measurements are host-adapter evidence,
 not Pith or hardware timings; host worker throughput is especially sensitive
 to affinity and scheduling.
 
-The earlier capacity sweeps in `build/stage4_5_v2_cap*.json` used four logical
-cache IDs but did not pin those workers or witness overlapping allocator
-calls. Their old four-worker throughput ratios are therefore not valid
-multicore comparisons. They remain useful for the single-worker measurements
-and for the finding that larger capacities did not consistently improve the
-tested pair workload; the default remains two entries with a two-object
-refill.
+Capacity sweeps that assign four logical cache IDs without pinning workers
+or witnessing overlapping allocator calls support single-worker comparisons
+only. Larger capacities did not consistently improve the tested pair
+workload. The default is two entries with a two-object refill.
 
 For this historical host comparison, use five independent invocations with
 distinct output and assembly names, for example:
 
 ```sh
 python3 tests/memory/slab_benchmark.py gcc --cache-capacity 2 --refill-batch 2 \
-    --output build/stage4_6-mutex-trial1.json
+    --output build/slab-contention-1.json
 ```
 
 The five-process mutex-adapter set used GCC 14.2.0 `-O2`, Debian 13 x86-64 on
@@ -529,24 +528,14 @@ both CPUs online, overlapping operations, and cross-CPU frees. For its 512-pair
 worker phase, serialized TSC ticks were higher for the per-CPU path than for
 the heap in same-size and mixed workloads; the coarse millisecond timer
 reported zero for these short phases, so no native throughput rate is
-claimed. TSC values are diagnostic QEMU ticks, not calibrated hardware cycles
-or time. The original no-dedicated-warm-up host samples remain preserved as
-`build/stage4_6-comparison-trial*.json`; the first warm-up-corrected run set
-is in `build/stage4_6-warm-trial*.json`. Five final trials that also serialize
-concurrent heap growth, check payload-derived checksums, reconstruct heap
-free-block shape, validate slab slot capacity, and measure separate
-allocation/free batches for all three paths are in
-`build/stage4_6-mutex-trial*.json` and their matching `.s` files. The failed
-no-op-mutex attempt is preserved as
-`build/stage4_6-final-qual-trial4.failure-slab.txt`. That fixture let two
-heap growers pass through its mutex adapter concurrently and hit the heap's
-concurrent-growth invariant; the corrected adapter serializes growth with a
-pthread mutex. The retained failure is benchmark-adapter evidence, not a
-production allocator failure. A sixth, independent validation process is
-retained as `build/stage4_6-final-validation.json` with matching `.s` assembly;
-it confirmed four-worker overlap and a similar rate pattern, but is not folded
-into the five-process summaries above. Guest reports live under
-`build/stage4_6-native-*/report.json`.
+claimed. TSC values measure elapsed ticks under QEMU. The benchmarks serialize
+concurrent heap growth, check payload-derived checksums, reconstruct the heap's
+free-block shape, validate slab slot capacity, and measure separate allocation
+and free batches for all three paths. A no-op mutex in the host adapter let
+two heap growers hit the concurrent-growth invariant. The host adapter uses
+a real mutex to preserve the allocator's serialization contract. A sixth
+independent process confirmed four-worker overlap and a similar rate pattern
+outside the five-process summaries above.
 
 Bitmap words carry separate integrity values. The tests corrupt a word not
 touched by a free, confirm that free remains safe, and require detection before
@@ -680,8 +669,7 @@ native Shoot children exited zero and independent `mgfsck` checks were clean
 before and after execution. Both two-vCPU reports observed online mask `0x3`,
 cross-CPU frees, and reclaim overlapping allocator work; the normal/deep
 overlap counts were 84/116. The IRQ-disabled reclaim probe preserved IF state,
-and all guest-evidence negative controls rejected missing witnesses. Reports,
-logs, and images are retained under `build/stage4_6-guest-{normal,deep}-*/`.
+and all guest-evidence negative controls rejected missing witnesses.
 These runs qualify functionality and reclamation behavior, not allocator
 throughput or network receive traffic. Those runs used heap-backed slabs and
 do not qualify PMM frame reclamation.
@@ -736,8 +724,7 @@ network child runs in its own boot phase, separate from `fstest time`, so a
 clock-test failure cannot prevent or be mistaken for RX execution. Each echo
 opens and closes a 48-byte kernel ICMP object through public interfaces, so
 hybrid-256 exercises the slab route for these objects. Fresh forced-build
-two-vCPU campaigns passed with indexed-only (run
-`3e29b8f1c67157d1`) and hybrid-256 (`59be9a6f8b578c43`); each received 16
+two-vCPU runs passed with indexed-only and hybrid-256. Each received 16
 36-byte replies from `10.0.2.2`, with native interface RX/TX counters advancing
 from 0/1 to 17/18. Both reports prove two CPUs online, native child completion,
 independent clean MGFS checks, and the wrong-content negative control. The
@@ -766,9 +753,8 @@ separately recorded under the scheduler/system qualification notes.
 The previous MGFS `volume-safe-create` child-status-43 failure has no
 established root cause. Passing current create/verify runs and the intentional
 wrong-content negative control do not prove that historical failure was
-fixed. A matched two-vCPU trusted-clock safe-file campaign completed under
-both indexed-only (run `75f6e7d78fcc6b33`) and hybrid-256 (run
-`1ee3c38adbcbbd88`): create, verify, and read-only children exited zero, each
+fixed. The two-vCPU trusted-clock safe-file workflow completed under both
+indexed-only and hybrid-256. The create, verify, and read-only children exited zero, each
 stopped MGFS image passed the independent checker, and the intentional
 wrong-content control was rejected with child status 43. These runs qualify
 the current workflow in both allocator configurations; they do not establish
@@ -793,8 +779,8 @@ from an accepted Pith profile, use a new ignored output path:
 
 ```sh
 python3 tests/memory/hybrid_public_benchmark.py gcc \
-    --profile-summary build/stage4_6-profile5-guest2-rerun/mgfs-0/create/heap-profile/summary.json \
-    --output build/stage4_6-hybrid-public-<run>.json
+    --profile-summary build/heap-profile/mgfs-0/create/heap-profile/summary.json \
+    --output build/hybrid-public.json
 ```
 
 The runner builds indexed-only and public-hybrid binaries with GCC `-O2`,
@@ -809,11 +795,8 @@ reconstruct the profile's object lifetimes, contexts, or ordering. A 1,024-live
 object test measures mixed-size population and backing extent, and an
 exhaustion fixture checks bounded reclaim and recovery. Invalid, interior, and
 double-free controls must fail, as must a missing timing sample. The process
-uses `CLOCK_MONOTONIC` wall time; host adapters do not reproduce Pith scheduling,
-interrupts, or remote TLB behavior. The latest corrected source-matched
-summary and raw files are retained under ignored
-`build/stage4_6-hybrid-public-v4-final.json` and
-`build/stage4_6-hybrid-public-v4-final-build/`.
+uses a monotonic wall clock. Pith scheduling, interrupts, and remote TLB
+behavior are outside the host benchmark's timing model.
 
 `test-slab-native-benchmark` builds isolated diagnostic kernels. The
 comparison build sets `SLAB_CORE_GUEST_BENCHMARK=1` and
@@ -1433,7 +1416,7 @@ python3 tests/storage/storage_coherency_test.py gcc-16 --baseline
 ```
 
 The baseline mode reads production sources from
-`3c16cf3cac8ddca5a32caba691be704f8cc8b0b8` into a temporary directory. It reproduces
+`cb9abe5c1599a927abcc49c13ee6fdf0dbb3376a` into a temporary directory. It reproduces
 a failed GPT array write that changes partition backing data while retaining a
 live child and stale cache. The corrected regression requires `BUSY`, zero
 additional writes, and unchanged registrations/cache. No hardware, coordinated
@@ -1462,7 +1445,7 @@ python3 tests/filesystems/exfat/storage_format_test.py gcc-16
 python3 tests/filesystems/exfat/storage_format_test.py gcc-16 --baseline
 ```
 
-The baseline command reads commit `3c16cf3cac8ddca5a32caba691be704f8cc8b0b8`
+The baseline command reads commit `cb9abe5c1599a927abcc49c13ee6fdf0dbb3376a`
 into a temporary directory and reproduces wrong-ID native formatting and direct
 formatting despite an unresolved owner. It does not reset or modify the checkout.
 All media are in-memory fixtures or disposable ordinary image files. Available
@@ -1571,9 +1554,9 @@ registry pin: 416,000 bytes for 32 transaction/pin pairs, excluding retained
 mounted state and nodes. A two-block overwrite uses five writes and one flush;
 staged two-block replacement uses nine writes and three flushes; exclusive
 creation uses thirteen writes and four flushes in the small root fixture.
-Measurements are controlled host requests, not device latency. Safe transactions
-keep their separate, larger inventories. LeakSanitizer remains disabled in the
-Debian sandbox; explicit heap/pin assertions do not constitute a leak-sanitizer pass.
+Measurements count controlled host requests. Safe transactions keep their
+separate, larger inventories. This regression uses `detect_leaks=0` and checks
+its heap and pin accounting explicitly.
 
 `mgfs_label_test.py` links complete production block registry/cache, VFS, GPT,
 MGFS, management dispatcher and native label case/error translation. IRQs,
@@ -1721,7 +1704,7 @@ python3 tests/filesystems/exfat/exfat_extension_test.py gcc-16 --baseline
 ```
 
 Baseline mode reads the production driver from
-`cb29138da7d20f1b0ea3cd96f86e6682d7752311` into a temporary directory. Two
+`a38a15f4cd040461d7560ac187aa461e977e02f3` into a temporary directory. Two
 four-byte imported-file cases expose 12 poisoned bytes at offset 16 and 4,092 at
 offset 4,196 after successful handoff. The corrected byte-equality assertion was
 also observed failing before the production correction.
@@ -1889,7 +1872,7 @@ python3 tests/filesystems/exfat/exfat_delete_identity_test.py gcc-16 --baseline
 ```
 
 Baseline mode uses production commit
-`4f75dccbf2ebcf5712cace210dfa904c3478297b` without changing the checkout.
+`97c3027eb525be5c3e8fe0bec3144426634b72b7` without changing the checkout.
 The corrected rejection assertion must fail against that driver; diagnostic
 reproducers then confirm both unlink and rmdir return success while the same
 case-insensitive pathname still resolves. Equivalent unique-name workloads

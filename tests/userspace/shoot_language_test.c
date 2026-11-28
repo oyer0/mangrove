@@ -4,7 +4,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <io.h>
+#define STDOUT_FILENO 1
+#define dup _dup
+#define dup2 _dup2
+#define close _close
+#define fileno _fileno
+#else
 #include <unistd.h>
+#endif
 
 #include <mangrove.h>
 #include <mg/error.h>
@@ -12,13 +23,53 @@
 #include <mg/identity.h>
 #include <mg/object.h>
 #include <mg/process.h>
+#include <mg/line_editor.h>
 #include <userspace/shoot/builtin.h>
 #include <userspace/shoot/commands/commands.h>
+#include <userspace/shoot/completion.h>
 #include <userspace/shoot/history.h>
 #include <userspace/shoot/language.h>
 #include <userspace/shoot/script.h>
 #include <userspace/shoot/shell.h>
 #include <userspace/say/escape.h>
+
+#ifdef _WIN32
+/* The fixture exercises language dispatch, not the interactive shell loop.
+ * GNU PE linking retains those sections, so keep their host-only dependencies
+ * explicit and fail if the test unexpectedly reaches them. */
+static void unexpected_interactive_entry(void)
+{
+    ExitProcess(125U);
+}
+void line_editor_init(mg_line_editor_t *editor, char *buffer,
+                      usize capacity, const char *prompt)
+{ (void)editor; (void)buffer; (void)capacity; (void)prompt; unexpected_interactive_entry(); }
+void line_editor_set_prompt(mg_line_editor_t *editor, const char *prompt)
+{ (void)editor; (void)prompt; unexpected_interactive_entry(); }
+void line_editor_set_prompt_style(mg_line_editor_t *editor,
+                                  mg_terminal_color_t foreground,
+                                  mg_terminal_color_t background)
+{ (void)editor; (void)foreground; (void)background; unexpected_interactive_entry(); }
+void line_editor_set_completion(mg_line_editor_t *editor,
+                                mg_line_completion_fn completion,
+                                void *context)
+{ (void)editor; (void)completion; (void)context; unexpected_interactive_entry(); }
+void line_editor_set_key_event_input(mg_line_editor_t *editor, bool enabled)
+{ (void)editor; (void)enabled; unexpected_interactive_entry(); }
+void line_editor_set_history(mg_line_editor_t *editor,
+                             mg_line_history_t *history)
+{ (void)editor; (void)history; unexpected_interactive_entry(); }
+mg_result_t line_editor_read_line(mg_line_editor_t *editor)
+{ (void)editor; unexpected_interactive_entry(); return MG_ERR_IO; }
+bool shoot_history_init(shoot_history_t *history, const shoot_config_t *config)
+{ (void)history; (void)config; unexpected_interactive_entry(); return false; }
+void shoot_history_record(shoot_history_t *history, const char *line)
+{ (void)history; (void)line; unexpected_interactive_entry(); }
+mg_line_history_t *shoot_history_editor(shoot_history_t *history)
+{ (void)history; unexpected_interactive_entry(); return NULL; }
+mg_result_t shell_complete_line(mg_line_editor_t *editor, void *context)
+{ (void)editor; (void)context; unexpected_interactive_entry(); return MG_ERR_IO; }
+#endif
 
 #define MOCK_FILE_COUNT 2300U
 #define MOCK_DIRECTORY_COUNT 64U
@@ -61,6 +112,9 @@ static mock_directory_handle_t mock_directory_handles[
 static mock_file_t *redirected_output;
 static char console_output[MOCK_OUTPUT_CAPACITY];
 static usize console_output_length;
+#ifdef _WIN32
+static char test_capture_path[MAX_PATH];
+#endif
 static const char *mock_script_data;
 static usize mock_script_length;
 static usize spawn_count;
@@ -79,6 +133,30 @@ static usize last_argc;
 static char mark_events[32][128];
 static usize mark_event_count;
 static usize builtin_jump_count;
+
+static FILE *open_test_capture(void)
+{
+#ifdef _WIN32
+    char directory[MAX_PATH];
+    DWORD length = GetTempPathA((DWORD)sizeof(directory), directory);
+    if (!length || length >= sizeof(directory) ||
+        !GetTempFileNameA(directory, "mgs", 0U, test_capture_path)) return NULL;
+    FILE *capture = fopen(test_capture_path, "w+b");
+    if (!capture) (void)DeleteFileA(test_capture_path);
+    return capture;
+#else
+    return tmpfile();
+#endif
+}
+
+static void close_test_capture(FILE *capture)
+{
+    assert(fclose(capture) == 0);
+#ifdef _WIN32
+    assert(DeleteFileA(test_capture_path));
+    test_capture_path[0] = '\0';
+#endif
+}
 static usize builtin_exit_count;
 static char builtin_jump_argument[256];
 static usize directory_read_count;
@@ -1577,7 +1655,7 @@ static void test_external_argv_redirection_and_failure(shell_state_t *state)
 
     reset_observations();
     next_child_status = 17;
-    FILE *capture = tmpfile();
+    FILE *capture = open_test_capture();
     assert(capture);
     fflush(stdout);
     int saved_stdout = dup(STDOUT_FILENO);
@@ -1589,14 +1667,14 @@ static void test_external_argv_redirection_and_failure(shell_state_t *state)
     assert(captured_length == 0L);
     assert(dup2(saved_stdout, STDOUT_FILENO) >= 0);
     close(saved_stdout);
-    fclose(capture);
+    close_test_capture(capture);
     assert(wait_count == 1U && child_close_count == 1U);
     next_child_status = 0;
     assert(shell_execute_line(state, "say recovered", NULL, 0, false));
 
     reset_observations();
     next_spawn_result = MG_ERR_NOT_FOUND;
-    FILE *spawn_failure_capture = tmpfile();
+    FILE *spawn_failure_capture = open_test_capture();
     assert(spawn_failure_capture);
     fflush(stdout);
     int saved_spawn_stdout = dup(STDOUT_FILENO);
@@ -1612,7 +1690,7 @@ static void test_external_argv_redirection_and_failure(shell_state_t *state)
     spawn_failure_output[spawn_failure_length] = '\0';
     assert(dup2(saved_spawn_stdout, STDOUT_FILENO) >= 0);
     close(saved_spawn_stdout);
-    fclose(spawn_failure_capture);
+    close_test_capture(spawn_failure_capture);
     assert(strstr(spawn_failure_output, "Could not run \"say\":") != NULL);
     assert(direct_output_spawn_count == 1U);
     assert(redirect_count == 0U && restore_count == 0U);
@@ -1624,7 +1702,7 @@ static void test_command_diagnostic_classification(shell_state_t *state)
 {
     char *long_command = (char *)malloc((usize)MG_PATH_MAX_BYTES + 8U);
     char output[1024];
-    FILE *capture = tmpfile();
+    FILE *capture = open_test_capture();
     int saved_stdout;
 
     assert(capture && long_command);
@@ -1644,7 +1722,7 @@ static void test_command_diagnostic_classification(shell_state_t *state)
     output[length] = '\0';
     assert(dup2(saved_stdout, STDOUT_FILENO) >= 0);
     close(saved_stdout);
-    fclose(capture);
+    close_test_capture(capture);
     free(long_command);
 
     assert(strstr(output, "command name is too long") != NULL);

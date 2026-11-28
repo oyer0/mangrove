@@ -11,24 +11,25 @@ ROOT = Path(__file__).resolve().parents[2]
 keyboard_path = (ROOT / 'kernel/src/drivers/input/keyboard.c').as_posix()
 source = r'''
 #include <assert.h>
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <host_mutex.h>
+#include <host_thread.h>
 #include <types.h>
 #include <drivers/input/keyboard.h>
 #include <console.h>
 #include <timer.h>
 
-typedef pthread_mutex_t spinlock_t;
-void spinlock_init(spinlock_t *lock) { assert(!pthread_mutex_init(lock, NULL)); }
-u64 spin_lock_irqsave(spinlock_t *lock) { assert(!pthread_mutex_lock(lock)); return 0; }
+typedef host_mutex_t spinlock_t;
+void spinlock_init(spinlock_t *lock) { assert(!host_mutex_init(lock)); }
+u64 spin_lock_irqsave(spinlock_t *lock) { assert(!host_mutex_lock(lock)); return 0; }
 void spin_unlock_irqrestore(spinlock_t *lock, u64 flags) {
-    (void)flags; assert(!pthread_mutex_unlock(lock));
+    (void)flags; assert(!host_mutex_unlock(lock));
 }
 
 static _Atomic u64 fake_time;
-static pthread_mutex_t output_lock = PTHREAD_MUTEX_INITIALIZER;
+static host_mutex_t output_lock = HOST_MUTEX_INITIALIZER;
 static char output[100000];
 static _Atomic u64 output_count;
 static _Atomic bool raw_mode;
@@ -41,11 +42,11 @@ u64 timer_uptime_ms(void) { return atomic_load_explicit(&fake_time, memory_order
 bool console_raw_input_active(void) { return atomic_load(&raw_mode); }
 bool console_control_c(void) { atomic_fetch_add(&control_c_calls, 1); return true; }
 void console_input(char c) {
-    pthread_mutex_lock(&output_lock);
+    assert(!host_mutex_lock(&output_lock));
     u64 index = atomic_load_explicit(&output_count, memory_order_relaxed);
     if (index < sizeof(output)) output[index] = c;
     atomic_store_explicit(&output_count, index + 1U, memory_order_relaxed);
-    pthread_mutex_unlock(&output_lock);
+    assert(!host_mutex_unlock(&output_lock));
 }
 void console_input_key_event_flags(u32 k,u32 m,u32 c,u32 f) {
     u64 index = atomic_fetch_add(&raw_event_count, 1);
@@ -128,11 +129,11 @@ int main(void) {
 
     /* Timer processing and xHCI reports overlap on the same source. The
      * source lock must keep report identity and repeat deadline coherent. */
-    pthread_t reports, repeats;
-    assert(!pthread_create(&reports, NULL, report_worker, NULL));
-    assert(!pthread_create(&repeats, NULL, repeat_worker, NULL));
-    assert(!pthread_join(reports, NULL));
-    assert(!pthread_join(repeats, NULL));
+    host_thread_t reports, repeats;
+    assert(!host_thread_create(&reports, report_worker, NULL));
+    assert(!host_thread_create(&repeats, repeat_worker, NULL));
+    assert(!host_thread_join(&reports));
+    assert(!host_thread_join(&repeats));
     u64 before_remove = atomic_load(&output_count);
     usb_keyboard_remove(7, 77);
     atomic_store(&fake_time, UINT64_MAX / 2U);
@@ -152,8 +153,8 @@ int main(void) {
 with tempfile.TemporaryDirectory(prefix='mangrove-keyboard-smp-') as directory:
     temp = Path(directory)
     stub = temp / 'spinlock.h'
-    stub.write_text('#pragma once\n#include <pthread.h>\n#include <types.h>\n'
-                    'typedef pthread_mutex_t spinlock_t;\n'
+    stub.write_text('#pragma once\n#include <host_mutex.h>\n#include <types.h>\n'
+                    'typedef host_mutex_t spinlock_t;\n'
                     'void spinlock_init(spinlock_t *);\n'
                     'u64 spin_lock_irqsave(spinlock_t *);\n'
                     'void spin_unlock_irqrestore(spinlock_t *,u64);\n')
@@ -161,12 +162,15 @@ with tempfile.TemporaryDirectory(prefix='mangrove-keyboard-smp-') as directory:
     cfile.write_text(source + f'\n#include "{keyboard_path}"\n' + post)
     binary = temp / 'test'
     command = [sys.argv[1] if len(sys.argv) > 1 else 'cc', '-std=gnu17',
-               '-Wall', '-Wextra', '-Werror', '-pthread',
+               '-Wall', '-Wextra', '-Werror',
                '-fsanitize=address,undefined', '-ffunction-sections',
-               '-fdata-sections', '-I', str(temp), '-I', str(ROOT / 'kernel/include'),
+               '-fdata-sections', '-I', str(temp), '-I', str(ROOT / 'tests/shared'),
+               '-I', str(ROOT / 'kernel/include'),
                '-I', str(ROOT / 'include'), '-idirafter', str(ROOT / 'libc/include'),
                '-Wl,--gc-sections',
                str(cfile), '-o', str(binary)]
+    if sys.platform != 'win32':
+        command.insert(4, '-pthread')
     subprocess.run(command, check=True)
     subprocess.run([str(binary)], check=True, timeout=30,
                    env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})

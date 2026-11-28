@@ -47,13 +47,15 @@ with tempfile.TemporaryDirectory(prefix='mangrove-fat32-flush-') as temporary:
             else:
                 subprocess.run([str(binary), '--image-fail', str(boundary), str(image)], check=True)
                 names = [('TARGET.TXT', 700 if boundary in (1,4) else 512*1024+1)]
-            for name, length in names:
-                output = directory/'readback.bin'
-                subprocess.run([tools['mcopy'], '-o', '-i', str(image), '::'+name, str(output)], check=True)
+            for index, (name, length) in enumerate(names):
+                output = directory/f'readback-{boundary}-{index}.bin'
+                subprocess.run([tools['mcopy'], '-i', str(image), '::'+name, output.name],
+                               cwd=output.parent, check=True)
                 expected = old.read_bytes() if boundary in (1,4) else bytes(i & 255 for i in range(length))
                 assert output.read_bytes() == expected, (boundary, name)
-            output = directory/'neighbor-readback.bin'
-            subprocess.run([tools['mcopy'], '-o', '-i', str(image), '::NEIGHBOR.TXT', str(output)], check=True)
+            output = directory/f'neighbor-readback-{boundary}.bin'
+            subprocess.run([tools['mcopy'], '-i', str(image), '::NEIGHBOR.TXT', output.name],
+                           cwd=output.parent, check=True)
             assert output.read_bytes() == neighbor.read_bytes()
             subprocess.run([tools['mdir'], '-i', str(image), '::'], check=True)
             result = subprocess.run([tools['fsck.fat'], '-n', str(image)], check=False)

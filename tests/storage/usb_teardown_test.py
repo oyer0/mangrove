@@ -6,6 +6,7 @@ Gate and GPT/registry outcomes are fixtures; hardware teardown is tested apart.
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 s = (ROOT/'kernel/src/usb/xhci_storage.c').read_text()
@@ -52,5 +53,6 @@ int main(void){
 '''
 with tempfile.TemporaryDirectory(prefix='mangrove-usb-teardown-') as d:
     c=Path(d)/'test.c';c.write_text(pre+function('xhci_storage_prepare_teardown')+function('xhci_storage_remove_device')+post);exe=c.with_suffix('')
-    subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',str(c),'-o',str(exe)],check=True)
+    compiler = sys.argv[1] if len(sys.argv) > 1 else 'cc'
+    subprocess.run([compiler,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',str(c),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)

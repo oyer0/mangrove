@@ -26,9 +26,6 @@ import qemu_accel
 HOST = ("time", "terminal", "clipboard", "reed", "shoot", "list", "mgfs-version", "password", "random", "vmm", "idt", "pmm", "heap", "slab", "net",
         "libc", "fsstress", "history", "mfqs", "sync", "storage", "dev-tools", "mts")
 MEDIA = ("mkfs.fat", "fsck.fat", "mcopy", "mdir", "mtype", "mkfs.exfat", "fsck.exfat")
-# These are actual paths in the unchanged guest runners, not PATH guesses.
-GUEST_MEDIA = tuple("/usr/sbin/" + name for name in
-                    ("sgdisk", "mkfs.fat", "fsck.fat", "mkfs.exfat", "fsck.exfat"))
 LOG_LIMIT = 64 * 1024 * 1024
 
 
@@ -42,7 +39,17 @@ class Group:
     skip: str = ""
 
 
-def plan(profile, make, output, accel, firmware):
+def guest_build_argument(build):
+    # Relative paths work in both MSYS recipes and native Windows runners.
+    try:
+        return os.path.relpath(build, ROOT).replace(os.sep, "/")
+    except ValueError as error:
+        raise ValueError("Windows guest MTS output must be on the checkout volume. "
+                         "Choose a new --output directory on that volume or change TMPDIR.") from error
+
+
+def plan(profile, make, output, accel, firmware, qemu, comprehensive=False):
+    full_guest = comprehensive or profile == "all"
     groups = [Group("host-" + name, [make, "--no-print-directory", "test-" + name],
                     3600 if name in ("mfqs", "storage") else 1800,
                     MEDIA if name in ("mfqs", "storage") else (),
@@ -52,8 +59,9 @@ def plan(profile, make, output, accel, firmware):
         groups.append(Group("guest", [], skip="guest qualification requires test-guest or test-all"))
     else:
         build = output / "build"
+        build_arg = guest_build_argument(build)
         groups.append(Group("guest-build", [make, "--no-print-directory", "-B", "-j4",
-                            "BUILD_DIR=" + str(build), "RTC_UTC_TRUST=1", "binaries",
+                            "BUILD_DIR=" + build_arg, "RTC_UTC_TRUST=1", "binaries",
                             "fstest", "fsstress", "fsstress-host", "mkmgfs", "mgfsck"], 900))
 
         def guest(name, runner, arguments, collection=None, count=0, phases=(),
@@ -64,14 +72,20 @@ def plan(profile, make, output, accel, firmware):
                            fields=["wrong_replacement"] if "--hotplug-negative-control" in arguments else [],
                            row_fields=(["wrong_content", "replacement_flush_failure"] if runner == "guest_safe" else []),
                            stress_controls=runner == "guest_stress")
+            media_tools = (qemu, "mmd", "mcopy",
+                           "mkfs.fat", "fsck.fat")
+            if "exfat" in backends:
+                media_tools += ("mkfs.exfat", "fsck.exfat")
             groups.append(Group(name, [sys.executable, str(ROOT / "tests" / "guest" / (runner + "_test.py")),
-                                "--build-dir", str(build), "--output", str(output / name),
-                                "--accel", accel, "--ovmf-code", str(firmware[0]),
+                                "--build-dir", build_arg, "--output", str(output / name),
+                                "--accel", accel, "--qemu", qemu,
+                                "--ovmf-code", str(firmware[0]),
                                 "--ovmf-vars", str(firmware[1]), *arguments], 7200,
-                                ("qemu-system-x86_64", "mmd", *MEDIA, *GUEST_MEDIA), receipt,
-                                "comprehensive-only campaign; use test-all" if comprehensive and profile != "all" else ""))
+                                media_tools, receipt,
+                                "comprehensive-only campaign; use test-all or MTS_COMPREHENSIVE=1"
+                                if comprehensive and not full_guest else ""))
 
-        repeats = 2 if profile == "all" else 1
+        repeats = 2 if full_guest else 1
         backends = ("mgfs", "fat32", "exfat")
         guest("guest-root", "guest_mgfs", ["--repetitions", str(repeats), "--negative-control"],
               "runs", repeats, ("create", "verify", "negative"))
@@ -168,6 +182,10 @@ def validate_receipt(spec):
 def terminate(process):
     # Stop the whole owned session, including QEMU, before returning. No image
     # reading or repair occurs here. A killed runner's artifacts remain incomplete.
+    if os.name == "nt":
+        import windows_job
+        return windows_job.terminate(process)
+
     handlers = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGINT, signal.SIGTERM)}
     remaining = False
     try:
@@ -202,8 +220,15 @@ def execute(group, output, env):
     process = None
     try:
         with Path(result["log"]).open("wb") as log:
-            process = subprocess.Popen(group.command, cwd=ROOT, env=env, stdout=log,
-                                       stderr=subprocess.STDOUT, start_new_session=True)
+            process_options = {}
+            if os.name == "nt":
+                import windows_job
+                process = windows_job.start(group.command, cwd=ROOT, env=env,
+                                            stdout=log, stderr=subprocess.STDOUT)
+            else:
+                process_options["start_new_session"] = True
+                process = subprocess.Popen(group.command, cwd=ROOT, env=env, stdout=log,
+                                           stderr=subprocess.STDOUT, **process_options)
             result["executed"] = True
             while process.poll() is None:
                 if time.monotonic() - started >= group.seconds:
@@ -219,10 +244,13 @@ def execute(group, output, env):
             raise TimeoutError("group log exceeded monitored 64 MiB limit")
         text = Path(result["log"]).read_text(errors="replace")
         resource = re.search(r"No space left on device|insufficient .*capacity|requires .*free artifact|"
-                             r"TimeoutError|timed out|KeyboardInterrupt|Error 130|Error 143", text, re.I)
+                             r"^\s*(?:[\w.]*Timeout(?:Expired|Error):[^\n]*|KeyboardInterrupt)\s*$|"
+                             r"timed out|Error 130|Error 143", text, re.I | re.M)
         omissions = re.search(r"^(?:SKIP\b|UNAVAILABLE\b|INCOMPLETE (?!broader qualification:)).*", text, re.M)
         if resource or omissions:
             result["reason"] = (resource or omissions)[0]
+        elif os.name == "nt" and process.returncode == 0xC000013A:
+            result.update(status="INCOMPLETE", reason="command was interrupted by Windows control signal")
         elif process.returncode:
             result.update(status="INCOMPLETE" if process.returncode < 0 else "FAIL",
                           reason="command exited " + str(process.returncode))
@@ -266,15 +294,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", choices=("host", "guest", "all"))
     parser.add_argument("--make", default="make")
+    parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--comprehensive", action="store_true",
+                        help="run the comprehensive guest matrix with the guest profile")
     artifacts.add_retention_argument(parser)
-    parser.add_argument("--accel", choices=("tcg", "kvm"),
-                        default=qemu_accel.default_accel())
+    parser.add_argument("--accel", choices=("tcg", "kvm", "whpx", "hvf"))
     parser.add_argument("--ovmf-code", type=Path, default=default_path("code"))
     parser.add_argument("--ovmf-vars", type=Path, default=default_path("vars"))
     args = parser.parse_args()
+    if args.comprehensive and args.profile != "guest":
+        parser.error("--comprehensive requires the guest profile")
+    if os.name == "nt" and args.profile != "host":
+        destination = args.output if args.output is not None else os.environ.get("TMPDIR")
+        if destination:
+            try:
+                guest_build_argument(Path(destination).expanduser().resolve() / "build")
+            except ValueError as error:
+                parser.error(str(error))
+    if args.accel is None:
+        args.accel = (qemu_accel.default_accel() if args.profile == "host"
+                      else qemu_accel.select_default_accel(args.qemu))
     if args.profile != "host":
-        error = qemu_accel.accel_error(args.accel)
+        error = qemu_accel.accel_error(args.accel, qemu=args.qemu)
         if error:
             parser.error(error)
     if args.output is not None and any(c in str(args.output) for c in (",", "\n")):
@@ -286,7 +328,9 @@ def main():
     except FileExistsError:
         parser.error("output must be a new directory")
     output = workspace.path
-    report = dict(suite="MTS", profile=args.profile, status="INCOMPLETE", output=str(output),
+    report = dict(suite="MTS", profile=args.profile, accel=args.accel,
+                  comprehensive_guest=args.comprehensive or args.profile == "all",
+                  status="INCOMPLETE", output=str(output),
                   asan_options=os.environ.get("ASAN_OPTIONS", "detect_leaks=0"), groups=[],
                   orchestrator_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     finished = False
@@ -306,16 +350,18 @@ def main():
     atexit.register(finalize)
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(output / "tmp"))
     # Debian media tools often live outside an ordinary user's PATH.
-    env["PATH"] = env.get("PATH", "") + os.pathsep + "/usr/sbin" + os.pathsep + "/sbin"
+    if os.name != "nt":
+        env["PATH"] = env.get("PATH", "") + os.pathsep + "/usr/sbin" + os.pathsep + "/sbin"
     env.setdefault("ASAN_OPTIONS", "detect_leaks=0")
     Path(env["TMPDIR"]).mkdir()
-    groups = plan(args.profile, args.make, output, args.accel, (args.ovmf_code, args.ovmf_vars))
+    groups = plan(args.profile, args.make, output, args.accel,
+                  (args.ovmf_code, args.ovmf_vars), args.qemu, args.comprehensive)
     report["revision"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     report["tracked_diff_sha256"] = hashlib.sha256(subprocess.check_output(
         ["git", "diff", "HEAD", "--"], cwd=ROOT)).hexdigest()
     report["working_tree"] = subprocess.check_output(
         ["git", "status", "--porcelain=v1"], cwd=ROOT, text=True).splitlines()
-    required_gib = {"host": 8, "guest": 8, "all": 64}[args.profile]
+    required_gib = 64 if report["comprehensive_guest"] else 8
     unavailable = ""
     try:
         workspace.require_free_space(required_gib * 1024**3,
@@ -328,7 +374,8 @@ def main():
     def interrupted(signum, frame):
         raise InterruptedError("signal " + str(signum))
     signal.signal(signal.SIGTERM, interrupted)
-    print(f"MTS {args.profile}: serial execution; {required_gib} GiB free-space admission; evidence {output}", flush=True)
+    print(f"MTS {args.profile}: QEMU acceleration {args.accel}; serial execution; "
+          f"{required_gib} GiB free-space admission; evidence {output}", flush=True)
     for group in groups:
         pending = dict(name=group.name, status="INCOMPLETE", reason="not started",
                        executed=False, optional=bool(group.skip))
@@ -354,6 +401,8 @@ def main():
         print(f"MTS {group.name}: {result['status']} — {result['reason']}", flush=True)
     report["status"] = overall(report["groups"])
     report["seconds"] = round(sum(r.get("seconds", 0) for r in report["groups"]), 3)
+    report["reason"] = ("execution stopped after interruption" if stopped else
+                        "all selected groups processed")
     save(output, report)
     finalize()
     atexit.unregister(finalize)

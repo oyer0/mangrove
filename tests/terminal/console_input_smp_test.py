@@ -26,11 +26,11 @@ def function(name):
 pre = r'''
 #include <assert.h>
 #include <stdatomic.h>
-#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <sched.h>
+#include <host_condition.h>
+#include <host_thread.h>
 #include <types.h>
 #include <terminal.h>
 #include <console.h>
@@ -39,19 +39,19 @@ pre = r'''
 #include <spinlock.h>
 #include <drivers/input/keyboard.h>
 
-static spinlock_t scheduler_lock = PTHREAD_MUTEX_INITIALIZER;
+static spinlock_t scheduler_lock = HOST_MUTEX_INITIALIZER;
 static _Thread_local kernel_thread_t *current;
-static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t gate_condition = PTHREAD_COND_INITIALIZER;
+static host_mutex_t gate_lock = HOST_MUTEX_INITIALIZER;
+static host_condition_t gate_condition = HOST_CONDITION_INITIALIZER;
 static bool pause_before_block;
 static bool block_entered;
 static bool release_block;
 static _Atomic u64 repeat_test_time;
 
-void spinlock_init(spinlock_t *lock) { assert(!pthread_mutex_init(lock, NULL)); }
-u64 spin_lock_irqsave(spinlock_t *lock) { assert(!pthread_mutex_lock(lock)); return 0; }
+void spinlock_init(spinlock_t *lock) { assert(!host_mutex_init(lock)); }
+u64 spin_lock_irqsave(spinlock_t *lock) { assert(!host_mutex_lock(lock)); return 0; }
 void spin_unlock_irqrestore(spinlock_t *lock, u64 flags) {
-    (void)flags; assert(!pthread_mutex_unlock(lock));
+    (void)flags; assert(!host_mutex_unlock(lock));
 }
 kernel_thread_t *thread_current(void) { return current; }
 process_t *process_current(void) { return current ? current->process : NULL; }
@@ -78,7 +78,7 @@ void outb(u16 port, u8 value) { (void)port; (void)value; }
 static bool scheduler_unblock_locked(kernel_thread_t *thread) {
     if (!thread || thread->state != THREAD_STATE_BLOCKED) return false;
     thread->state = THREAD_STATE_READY;
-    assert(!pthread_cond_signal(&thread->condition));
+    assert(!host_condition_signal(&thread->condition));
     return true;
 }
 '''
@@ -86,12 +86,12 @@ static bool scheduler_unblock_locked(kernel_thread_t *thread) {
 post = r'''
 bool scheduler_block(void) {
     if (pause_before_block) {
-        assert(!pthread_mutex_lock(&gate_lock));
+        assert(!host_mutex_lock(&gate_lock));
         block_entered = true;
-        assert(!pthread_cond_broadcast(&gate_condition));
+        assert(!host_condition_broadcast(&gate_condition));
         while (!release_block)
-            assert(!pthread_cond_wait(&gate_condition, &gate_lock));
-        assert(!pthread_mutex_unlock(&gate_lock));
+            assert(!host_condition_wait(&gate_condition, &gate_lock));
+        assert(!host_mutex_unlock(&gate_lock));
     }
     u64 flags = spin_lock_irqsave(&scheduler_lock);
     if (current->state == THREAD_STATE_READY)
@@ -102,7 +102,7 @@ bool scheduler_block(void) {
     }
     current->state = THREAD_STATE_BLOCKED;
     while (current->state == THREAD_STATE_BLOCKED)
-        assert(!pthread_cond_wait(&current->condition, &scheduler_lock));
+        assert(!host_condition_wait(&current->condition, &scheduler_lock));
     current->state = THREAD_STATE_RUNNING;
     spin_unlock_irqrestore(&scheduler_lock, flags);
     return true;
@@ -122,24 +122,24 @@ static void wait_for_state(kernel_thread_t *thread, thread_state_t wanted) {
         bool ready = thread->state == wanted;
         spin_unlock_irqrestore(&scheduler_lock, flags);
         if (ready) return;
-        sched_yield();
+        host_thread_yield();
     }
     assert(!"waiter did not reach expected scheduler state");
 }
 static void init_reader(reader_t *reader) {
     *reader = (reader_t){0};
     reader->thread.state = THREAD_STATE_RUNNING;
-    assert(!pthread_cond_init(&reader->thread.condition, NULL));
+    assert(!host_condition_init(&reader->thread.condition));
 }
-static void finish_reader(reader_t *reader, pthread_t handle) {
-    assert(!pthread_join(handle, NULL));
-    assert(!pthread_cond_destroy(&reader->thread.condition));
+static void finish_reader(reader_t *reader, host_thread_t *handle) {
+    assert(!host_thread_join(handle));
+    assert(!host_condition_destroy(&reader->thread.condition));
 }
 static void *produce_sequence(void *opaque) {
     (void)opaque;
     for (unsigned i = 0; i < 1000; i++) {
         console_input((char)(33U + i % 90U));
-        if ((i & 7U) == 0) sched_yield();
+        if ((i & 7U) == 0) host_thread_yield();
     }
     return NULL;
 }
@@ -148,10 +148,10 @@ static void *consume_sequence(void *opaque) {
     current = NULL;
     for (unsigned i = 0; i < 1000; i++) {
         kernel_thread_t self = {.state = THREAD_STATE_RUNNING};
-        pthread_cond_init(&self.condition, NULL);
+        host_condition_init(&self.condition);
         current = &self;
         assert(console_read_bytes_checked(&bytes[i], 1) == 1);
-        pthread_cond_destroy(&self.condition);
+        host_condition_destroy(&self.condition);
     }
     return NULL;
 }
@@ -166,41 +166,41 @@ static void *read_raw_forever(void *opaque) {
 int main(void) {
     console_init();
     kernel_thread_t main_thread = {.state = THREAD_STATE_RUNNING};
-    pthread_cond_init(&main_thread.condition, NULL);
+    host_condition_init(&main_thread.condition);
     current = &main_thread;
 
     /* Deterministically place the event after waiter registration but before
      * scheduler_block takes scheduler_lock. It must become a pending wake. */
     reader_t early; init_reader(&early);
     pause_before_block = true; block_entered = false; release_block = false;
-    pthread_t early_handle; assert(!pthread_create(&early_handle, NULL, read_one, &early));
-    assert(!pthread_mutex_lock(&gate_lock));
-    while (!block_entered) assert(!pthread_cond_wait(&gate_condition, &gate_lock));
-    assert(!pthread_mutex_unlock(&gate_lock));
+    host_thread_t early_handle; assert(!host_thread_create(&early_handle, read_one, &early));
+    assert(!host_mutex_lock(&gate_lock));
+    while (!block_entered) assert(!host_condition_wait(&gate_condition, &gate_lock));
+    assert(!host_mutex_unlock(&gate_lock));
     u64 state_flags = spin_lock_irqsave(&scheduler_lock);
     early.thread.state = THREAD_STATE_READY; /* preempted before park */
     spin_unlock_irqrestore(&scheduler_lock, state_flags);
     console_input('W');
     assert(__atomic_load_n(&early.thread.event_wake_pending, __ATOMIC_ACQUIRE));
-    assert(!pthread_mutex_lock(&gate_lock));
-    release_block = true; assert(!pthread_cond_broadcast(&gate_condition));
-    assert(!pthread_mutex_unlock(&gate_lock));
-    finish_reader(&early, early_handle);
+    assert(!host_mutex_lock(&gate_lock));
+    release_block = true; assert(!host_condition_broadcast(&gate_condition));
+    assert(!host_mutex_unlock(&gate_lock));
+    finish_reader(&early, &early_handle);
     assert(early.result == 1 && early.byte == 'W');
     pause_before_block = false;
 
     /* A parked reader is awakened by the queue producer on another CPU. */
     reader_t parked; init_reader(&parked);
-    pthread_t parked_handle; assert(!pthread_create(&parked_handle, NULL, read_one, &parked));
+    host_thread_t parked_handle; assert(!host_thread_create(&parked_handle, read_one, &parked));
     wait_for_state(&parked.thread, THREAD_STATE_BLOCKED);
-    console_input('P'); finish_reader(&parked, parked_handle);
+    console_input('P'); finish_reader(&parked, &parked_handle);
     assert(parked.result == 1 && parked.byte == 'P');
 
     /* Concurrent queue production/consumption preserves byte order. */
-    char consumed[1000]; pthread_t producer, consumer;
-    assert(!pthread_create(&consumer, NULL, consume_sequence, consumed));
-    assert(!pthread_create(&producer, NULL, produce_sequence, NULL));
-    assert(!pthread_join(producer, NULL)); assert(!pthread_join(consumer, NULL));
+    char consumed[1000]; host_thread_t producer, consumer;
+    assert(!host_thread_create(&consumer, consume_sequence, consumed));
+    assert(!host_thread_create(&producer, produce_sequence, NULL));
+    assert(!host_thread_join(&producer)); assert(!host_thread_join(&consumer));
     for (unsigned i = 0; i < 1000; i++) assert(consumed[i] == (char)(33U + i % 90U));
 
     /* Queue saturation drops new bytes without damaging queued data and
@@ -232,10 +232,10 @@ int main(void) {
     reader_t raw; init_reader(&raw);
     assert(console_set_raw_input(false, NULL));
     assert(console_set_raw_input(true, &raw.thread));
-    pthread_t raw_handle; assert(!pthread_create(&raw_handle, NULL, read_raw_forever, &raw));
+    host_thread_t raw_handle; assert(!host_thread_create(&raw_handle, read_raw_forever, &raw));
     wait_for_state(&raw.thread, THREAD_STATE_BLOCKED);
     assert(console_set_raw_input(false, NULL));
-    finish_reader(&raw, raw_handle);
+    finish_reader(&raw, &raw_handle);
     assert(raw.result == MG_ERR_ACCESS_DENIED);
 
     /* Drive the production USB keyboard repeat state machine into the real
@@ -387,7 +387,7 @@ int main(void) {
     assert(console_read_bytes_checked(&recovered, 1) == 1 && recovered == 'Q');
     current = &main_thread;
 
-    pthread_cond_destroy(&main_thread.condition);
+    host_condition_destroy(&main_thread.condition);
     puts("console input: SMP queue/wakeup, saturation, raw ownership, and keyboard repeat cancellation passed");
 }
 '''
@@ -421,7 +421,7 @@ typedef struct PACKED {u32 version,keycode,modifiers,codepoint,flags;} terminal_
     (temp / 'scheduler.h').write_text(r'''#pragma once
 #include <types.h>
 typedef enum {THREAD_STATE_RUNNING,THREAD_STATE_READY,THREAD_STATE_BLOCKED,THREAD_STATE_TERMINATED} thread_state_t;
-typedef struct kernel_thread {thread_state_t state;bool mutex_wake_pending,event_wake_pending;pthread_cond_t condition;struct process *process;} kernel_thread_t;
+typedef struct kernel_thread {thread_state_t state;bool mutex_wake_pending,event_wake_pending;host_condition_t condition;struct process *process;} kernel_thread_t;
 kernel_thread_t *thread_current(void); bool scheduler_block(void); bool scheduler_sleep(u64);
 bool scheduler_wake_waiter(kernel_thread_t *);
 typedef enum {SCHEDULER_WAKE_FAILED,SCHEDULER_WAKE_DELIVERED,SCHEDULER_WAKE_ALREADY_TERMINATED} scheduler_wake_result_t;
@@ -436,9 +436,9 @@ bool process_take_interrupt(process_t *process);
 bool process_interrupt_foreground_session(void);
 ''')
     (temp / 'spinlock.h').write_text(r'''#pragma once
-#include <pthread.h>
+#include <host_mutex.h>
 #include <types.h>
-typedef pthread_mutex_t spinlock_t;
+typedef host_mutex_t spinlock_t;
 void spinlock_init(spinlock_t *); u64 spin_lock_irqsave(spinlock_t *);
 void spin_unlock_irqrestore(spinlock_t *,u64);
 ''')
@@ -452,12 +452,15 @@ void spin_unlock_irqrestore(spinlock_t *,u64);
                      f'\n#include "{console_path}"\n'
                      f'\n#include "{keyboard_path}"\n' + post)
     binary = temp / 'test'
-    subprocess.run([sys.argv[1] if len(sys.argv) > 1 else 'cc', '-std=gnu17',
-                    '-Wall', '-Wextra', '-Werror', '-pthread',
+    command = [sys.argv[1] if len(sys.argv) > 1 else 'cc', '-std=gnu17',
+                    '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-I', str(temp),
+                    '-I', str(ROOT / 'tests/shared'),
                     '-I', str(ROOT / 'kernel/include'), '-I', str(ROOT / 'include'),
                     '-idirafter', str(ROOT / 'libc/include'),
-                    str(cfile), str(ROOT / 'libc/src/utf8.c'), '-o', str(binary)],
-                   check=True)
+                    str(cfile), str(ROOT / 'libc/src/utf8.c'), '-o', str(binary)]
+    if sys.platform != 'win32':
+        command.insert(4, '-pthread')
+    subprocess.run(command, check=True)
     subprocess.run([str(binary)], check=True, timeout=30,
                    env={**__import__('os').environ, 'ASAN_OPTIONS': 'detect_leaks=0'})

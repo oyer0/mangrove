@@ -9,7 +9,7 @@
 typedef int i32;
 extern void probe_exit(int) __attribute__((noreturn));
 extern void probe_quick_exit(int) __attribute__((noreturn));
-extern void probe__Exit(int) __attribute__((noreturn));
+extern void probe_immediate_exit(int) __attribute__((noreturn));
 extern void probe_abort(void) __attribute__((noreturn));
 extern int probe_atexit(void (*)(void));
 extern int probe_at_quick_exit(void (*)(void));
@@ -66,7 +66,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "immediate")) {
         if (!setjmp(exit_point)) {
             assert(probe_atexit(first) == 0);
-            probe__Exit(43);
+            probe_immediate_exit(43);
         }
         assert(returned_status == 43 && sequence_count == 0);
         return 0;

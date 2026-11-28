@@ -4,13 +4,22 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import statistics
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests/shared"))
+from windows_process import install_test_process_policy
+
+install_test_process_policy(ROOT / "tests/shared")
+
+REQUESTS = (16, 72, 192, 384)
+SAMPLES_PER_REQUEST = 32
 
 
 def sha256(path):
@@ -24,7 +33,8 @@ def percentile(values, percent):
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("compiler", nargs="?", default="gcc")
+parser.add_argument("compiler", nargs="?",
+                    default=os.environ.get("MANGROVE_HOST_CC", "gcc"))
 parser.add_argument("--reserve", action="store_true",
                     help="compile the bounded empty-slab reserve candidate")
 parser.add_argument("--trials", type=int, default=5)
@@ -40,13 +50,15 @@ output.parent.mkdir(parents=True, exist_ok=True)
 temp_root = ROOT / "build/slab-lifecycle-policy-tmp"
 temp_root.mkdir(parents=True, exist_ok=True)
 flags = ["-std=gnu11", "-O2", "-g", "-Wall", "-Wextra", "-Werror",
-         "-pthread", "-Iinclude", "-Ikernel/include", "-idirafter",
-         "libc/include"]
+         "-Iinclude", "-idirafter" if os.name == "nt" else "-I", "kernel/include",
+         "-idirafter", "libc/include"]
+if os.name != "nt":
+    flags.append("-pthread")
 if args.reserve:
     flags.append("-DSLAB_EMPTY_RESERVE_PER_CLASS=1")
 version = subprocess.run([args.compiler, "--version"], cwd=ROOT, text=True,
                          capture_output=True, check=True).stdout.splitlines()[0]
-all_samples = {16: [], 72: [], 384: []}
+all_samples = {request: [] for request in REQUESTS}
 counter_totals = {request: {"backing_allocations": 0, "backing_releases": 0,
                            "empty_slab_reuses": 0, "retirements": 0}
                   for request in all_samples}
@@ -105,16 +117,17 @@ with tempfile.TemporaryDirectory(prefix="slab-lifecycle-", dir=temp_root) as d:
                 classifier = list(map(int, fields[1:]))
             else:
                 raise SystemExit(f"malformed lifecycle output: {line!r}")
-        if any(value != 32 for value in sample_numbers.values()):
+        if any(value != SAMPLES_PER_REQUEST for value in sample_numbers.values()):
             raise SystemExit("lifecycle trial has missing samples")
         expected = ({"backing_allocations": 1, "backing_releases": 0,
-                     "empty_slab_reuses": 31, "retirements": 0}
+                     "empty_slab_reuses": SAMPLES_PER_REQUEST - 1, "retirements": 0}
                     if args.reserve else
-                    {"backing_allocations": 32, "backing_releases": 32,
-                     "empty_slab_reuses": 0, "retirements": 32})
+                    {"backing_allocations": SAMPLES_PER_REQUEST,
+                     "backing_releases": SAMPLES_PER_REQUEST,
+                     "empty_slab_reuses": 0, "retirements": SAMPLES_PER_REQUEST})
         if any(trial_counts[request] != expected for request in all_samples):
             raise SystemExit("lifecycle ownership counters disagree with policy")
-        if setup_drain != 0 or final_drain != (3 if args.reserve else 0):
+        if setup_drain != 0 or final_drain != (len(REQUESTS) if args.reserve else 0):
             raise SystemExit("lifecycle reserve drain count is incorrect")
         if classifier is None:
             raise SystemExit("missing classifier memory report")
@@ -124,7 +137,7 @@ with tempfile.TemporaryDirectory(prefix="slab-lifecycle-", dir=temp_root) as d:
                            "final_drain": final_drain})
         classifier_stats.append(classifier)
 
-if any(len(rows) != 32 * args.trials for rows in all_samples.values()):
+if any(len(rows) != SAMPLES_PER_REQUEST * args.trials for rows in all_samples.values()):
     raise SystemExit("aggregate lifecycle sample count is incomplete")
 
 summary = {
@@ -142,9 +155,9 @@ summary = {
     "flags": flags,
     "platform": platform.platform(),
     "machine": platform.machine(),
-    "workload": "five independent processes by default; each process measures 32 allocation/final-free cycles for 16, 72, and 384-byte requests after a fresh heap initialization. Per-operation timing brackets exclude stats reads. Reserve mode reuses the retained slab after the first cycle.",
-    "timer": "production host adapter clock_gettime(CLOCK_MONOTONIC); nanoseconds are host-only, not Pith or hardware latency",
-    "requested_bytes": [16, 72, 384],
+    "workload": f"Each of {args.trials} independent processes starts with a fresh heap and measures {SAMPLES_PER_REQUEST} allocation/final-free cycles per request size. Timing excludes stats reads. Reserve mode reuses the retained slab after the first cycle.",
+    "timer": "QueryPerformanceCounter" if os.name == "nt" else "clock_gettime(CLOCK_MONOTONIC)",
+    "requested_bytes": REQUESTS,
     "raw_samples": {str(request): rows for request, rows in all_samples.items()},
     "summary_ns": {
         str(request): {

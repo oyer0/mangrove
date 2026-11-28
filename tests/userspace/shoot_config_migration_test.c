@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 #include <mg/filesystem.h>
 #include <mg/identity.h>
@@ -22,14 +23,13 @@ static bool fail_next_allocation;
 static usize opened_file;
 static usize opened_offset;
 
-void *__real_malloc(size_t size);
-void *__wrap_malloc(size_t size)
+void *shoot_config_migration_malloc(size_t size)
 {
     if (fail_next_allocation) {
         fail_next_allocation = false;
         return NULL;
     }
-    return __real_malloc(size);
+    return malloc(size);
 }
 
 bool result_is_error(mg_result_t result) { return result < 0; }

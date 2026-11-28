@@ -4,6 +4,7 @@
 #include <float.h>
 #include <math.h>
 #include <stdio.h>
+#include "x87_hex.h"
 
 static unsigned records;
 static unsigned long long random_state = 0x636f6d706c65782dULL;
@@ -29,8 +30,9 @@ static int random_integer(void)
     do { printf("D %s %.13a %.13a %.13a %.13a\n", #name, \
         creal(z), cimag(z), creal(r), cimag(r)); ++records; } while (0)
 #define RECORD_L(name, z, r) \
-    do { printf("L %s %.16La %.16La %.16La %.16La\n", #name, \
-        creall(z), cimagl(z), creall(r), cimagl(r)); ++records; } while (0)
+    do { printf("L %s %s %s %s %s\n", #name, \
+        mg_test_x87_hex(creall(z)), mg_test_x87_hex(cimagl(z)), \
+        mg_test_x87_hex(creall(r)), mg_test_x87_hex(cimagl(r))); ++records; } while (0)
 #define RECORD_POW_F(x, y, r) \
     do { printf("F cpow %.6a %.6a %.6a %.6a %.6a %.6a\n", \
         (double)crealf(x), (double)cimagf(x), \
@@ -41,8 +43,10 @@ static int random_integer(void)
         creal(x), cimag(x), creal(y), cimag(y), creal(r), cimag(r)); \
         ++records; } while (0)
 #define RECORD_POW_L(x, y, r) \
-    do { printf("L cpow %.16La %.16La %.16La %.16La %.16La %.16La\n", \
-        creall(x), cimagl(x), creall(y), cimagl(y), creall(r), cimagl(r)); \
+    do { printf("L cpow %s %s %s %s %s %s\n", \
+        mg_test_x87_hex(creall(x)), mg_test_x87_hex(cimagl(x)), \
+        mg_test_x87_hex(creall(y)), mg_test_x87_hex(cimagl(y)), \
+        mg_test_x87_hex(creall(r)), mg_test_x87_hex(cimagl(r))); \
         ++records; } while (0)
 #define RECORD_SCALAR_F(name, z, r) \
     do { printf("F %s %.6a %.6a %.6a\n", #name, (double)crealf(z), \
@@ -51,8 +55,8 @@ static int random_integer(void)
     do { printf("D %s %.13a %.13a %.13a\n", #name, creal(z), cimag(z), (r)); \
         ++records; } while (0)
 #define RECORD_SCALAR_L(name, z, r) \
-    do { printf("L %s %.16La %.16La %.16La\n", #name, creall(z), cimagl(z), \
-        (r)); ++records; } while (0)
+    do { printf("L %s %s %s %s\n", #name, mg_test_x87_hex(creall(z)), \
+        mg_test_x87_hex(cimagl(z)), mg_test_x87_hex(r)); ++records; } while (0)
 
 static int edge_checks(void)
 {

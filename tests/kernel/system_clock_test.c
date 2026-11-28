@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Production clock policy and RTC decoder with controlled hardware sampling. */
 #include <assert.h>
-#include <pthread.h>
 #include <stdio.h>
+#include "../shared/host_mutex.h"
+#include "../shared/host_thread.h"
 #include "../../kernel/src/timekeeping.c"
 
-static pthread_mutex_t host_clock_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t host_rtc_lock = PTHREAD_MUTEX_INITIALIZER;
+static host_mutex_t host_clock_lock = HOST_MUTEX_INITIALIZER;
+static host_mutex_t host_rtc_lock = HOST_MUTEX_INITIALIZER;
 static u64 uptime;
 static unsigned rtc_reads;
 static rtc_calendar_result_t rtc_status = RTC_CALENDAR_VALID;
@@ -17,13 +18,13 @@ static rtc_register_sample_t registers = {
 u64 spin_lock_irqsave(spinlock_t *lock)
 {
     assert(lock == &clock_lock);
-    assert(pthread_mutex_lock(&host_clock_lock) == 0);
+    assert(host_mutex_lock(&host_clock_lock) == 0);
     return 0;
 }
 void spin_unlock_irqrestore(spinlock_t *lock, u64 flags)
 {
     assert(lock == &clock_lock && flags == 0);
-    assert(pthread_mutex_unlock(&host_clock_lock) == 0);
+    assert(host_mutex_unlock(&host_clock_lock) == 0);
 }
 u64 timer_uptime_ms(void) { return __atomic_load_n(&uptime, __ATOMIC_RELAXED); }
 bool entropy_random_u64(u64 *out) { (void)out; return false; }
@@ -34,7 +35,7 @@ bool rtc_read_calendar(rtc_calendar_t *out)
 rtc_calendar_result_t rtc_read_calendar_status(rtc_calendar_t *out)
 {
     rtc_calendar_result_t result;
-    pthread_mutex_lock(&host_rtc_lock);
+    host_mutex_lock(&host_rtc_lock);
     __atomic_add_fetch(&rtc_reads, 1U, __ATOMIC_RELAXED);
     if (!out)
         result = RTC_CALENDAR_INVALID;
@@ -43,7 +44,7 @@ rtc_calendar_result_t rtc_read_calendar_status(rtc_calendar_t *out)
     else
         result = rtc_decode_sample(&registers, out)
             ? RTC_CALENDAR_VALID : RTC_CALENDAR_INVALID;
-    pthread_mutex_unlock(&host_rtc_lock);
+    host_mutex_unlock(&host_rtc_lock);
     return result;
 }
 
@@ -114,11 +115,11 @@ int main(void)
     assert(timekeeping_realtime(&output) && output.seconds == 762566280LL);
     assert(identifier == timekeeping_boot_id());
 
-    pthread_t readers[4];
+    host_thread_t readers[4];
     for (unsigned i = 0; i < 4; i++)
-        assert(!pthread_create(&readers[i], NULL, reader, NULL));
+        assert(!host_thread_create(&readers[i], reader, NULL));
     for (unsigned i = 0; i < 4; i++)
-        assert(!pthread_join(readers[i], NULL));
+        assert(!host_thread_join(&readers[i]));
 
     rtc_status = RTC_CALENDAR_UNAVAILABLE;
     assert(!timekeeping_realtime_available());

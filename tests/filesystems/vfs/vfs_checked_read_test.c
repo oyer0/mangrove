@@ -2,6 +2,7 @@
 /* Complete production drivers/VFS/object read, controlled host transport. */
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "../mfqs/host.h"
 #if defined(TEST_FAT32)
@@ -18,6 +19,23 @@
 #define DRIVER_INIT mgfs_init
 #endif
 #include "object.c"
+#ifdef _WIN32
+/* PE/COFF retains the console callbacks in object.c although this fixture
+ * exercises only filesystem objects. Keep those out-of-scope paths closed. */
+i64 terminal_write_for_process_state(u64 process_id,
+                                     terminal_output_state_t *state,
+                                     const char *buffer, u64 length)
+{ (void)process_id; (void)state; (void)buffer; (void)length; abort(); }
+i64 terminal_write_literal_for_process(u64 process_id,
+                                       terminal_output_state_t *state,
+                                       const char *buffer, u64 length)
+{ (void)process_id; (void)state; (void)buffer; (void)length; abort(); }
+bool terminal_process_input_allowed(u64 process_id)
+{ (void)process_id; abort(); }
+void terminal_force_end_batch(void) { abort(); }
+i64 console_read_bytes_checked(void *buffer, u64 length)
+{ (void)buffer; (void)length; abort(); }
+#endif
 static u8 expected[8193], actual[8193];
 int main(int argc, char **argv)
 {

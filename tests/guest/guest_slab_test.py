@@ -849,7 +849,7 @@ def main():
                         help='new output directory; retained for review (default: temporary)')
     artifacts.add_retention_argument(parser)
     parser.add_argument('--cpus', type=int, choices=(1, 2, 4), required=True)
-    parser.add_argument('--accel', choices=('tcg', 'kvm'), default=guest.default_accel())
+    parser.add_argument('--accel', choices=('tcg', 'kvm', 'whpx', 'hvf'))
     parser.add_argument('--qemu', default='qemu-system-x86_64')
     parser.add_argument('--ovmf-code', type=Path,
                         default=default_path('code'))
@@ -866,6 +866,8 @@ def main():
     parser.add_argument('--deep-validation', type=int, choices=(0, 1),
                         default=0)
     args = parser.parse_args()
+    if args.accel is None:
+        args.accel = guest.default_accel(args.qemu)
     error = guest.accel_error(args.accel, args.qemu)
     if error:
         parser.error(error)

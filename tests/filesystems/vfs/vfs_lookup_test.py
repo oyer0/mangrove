@@ -7,6 +7,7 @@ import subprocess
 import sys
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[3]
+HISTORICAL_VFS_REVISION = '9397f6e438102fffc184a9bc63c76977f07cd82e'
 sys.path[:0] = [str(ROOT / 'tests'), str(ROOT / 'tests/filesystems/mfqs')]
 from images import create, external_tools, check, Unavailable
 from pathlib import Path as _TestPath
@@ -26,7 +27,7 @@ def main():
                                      'VFS lookup regression images')
         baseline = work / 'historical-vfs.c'
         baseline.write_bytes(subprocess.check_output(['git', 'show',
-            '707a060a2332b7c343639ba721da39fd647fc27e:kernel/src/vfs.c'], cwd=ROOT))
+            HISTORICAL_VFS_REVISION + ':kernel/src/vfs.c'], cwd=ROOT))
         for backend in ('mgfs', 'fat32', 'exfat'):
             tools = {'mkmgfs': ROOT / 'build/mkmgfs', 'mgfsck': ROOT / 'build/mgfsck'}
             if backend != 'mgfs': tools.update(external_tools(backend))
@@ -43,7 +44,9 @@ def main():
                     '-I' + str(ROOT / 'kernel/include'), '-I' + str(ROOT / 'kernel/src'),
                     '-I' + str(ROOT / 'include'), '-idirafter', str(ROOT / 'libc/include'),
                     '-I' + str(ROOT / 'tests/filesystems'), str(ROOT / 'tests/filesystems/vfs/vfs_lookup_test.c'),
-                    str(ROOT / 'tests/filesystems/mfqs/host.c'), str(baseline if historical else ROOT / 'kernel/src/vfs.c'),
+                    str(ROOT / 'tests/filesystems/mfqs/host.c'),
+                    str(ROOT / 'tests/filesystems/mfqs/host_media.c'),
+                    str(baseline if historical else ROOT / 'kernel/src/vfs.c'),
                     str(ROOT / 'libc/src/utf8.c'),
                     *([str(ROOT / 'libc/src/time_convert.c')] if backend == 'exfat' else []),
                     *dead_strip_flags(), '-o', str(binary)]

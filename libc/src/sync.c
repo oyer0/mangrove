@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <mg/sync.h>
-
-extern long mg_syscall(unsigned long number, unsigned long arg0,
-                       unsigned long arg1, unsigned long arg2);
+#include "syscall.h"
 
 #define SYSCALL_SYNC_WAIT_U32 106UL
 #define SYSCALL_SYNC_WAKE_U32 107UL
@@ -19,8 +17,8 @@ mg_result_t mg_sync_wait_u32(const volatile u32 *word, u32 expected,
     if (!word || ((uintptr_t)word & (sizeof(u32) - 1U)) != 0U)
         return MG_ERR_BAD_ARGUMENT;
     return (mg_result_t)mg_syscall(SYSCALL_SYNC_WAIT_U32,
-                                   (unsigned long)word, expected,
-                                   (unsigned long)timeout_ms);
+                                   (uintptr_t)word, expected,
+                                   (uintptr_t)timeout_ms);
 }
 
 mg_result_t mg_sync_wake_u32(const volatile u32 *word, u32 max_waiters)
@@ -29,7 +27,7 @@ mg_result_t mg_sync_wake_u32(const volatile u32 *word, u32 max_waiters)
         ((uintptr_t)word & (sizeof(u32) - 1U)) != 0U)
         return MG_ERR_BAD_ARGUMENT;
     return (mg_result_t)mg_syscall(SYSCALL_SYNC_WAKE_U32,
-                                   (unsigned long)word, max_waiters, 0);
+                                   (uintptr_t)word, max_waiters, 0);
 }
 
 mg_result_t mg_mutex_init(mg_mutex_t *mutex)

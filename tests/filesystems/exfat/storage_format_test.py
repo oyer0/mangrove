@@ -20,7 +20,7 @@ from host_build import dead_strip_flags
 
 root = Path(__file__).resolve().parents[3]
 baseline = "--baseline" in sys.argv
-baseline_ref = "3c16cf3cac8ddca5a32caba691be704f8cc8b0b8"
+baseline_ref = "cb9abe5c1599a927abcc49c13ee6fdf0dbb3376a"
 compiler = next((arg for arg in sys.argv[1:] if not arg.startswith("--")), "gcc")
 
 
@@ -53,7 +53,8 @@ with tempfile.TemporaryDirectory(prefix="mangrove-format-") as temporary:
     if not baseline:
         start = vfs.index("struct vfs_location {")
         registry += vfs[start:vfs.index("\n};", start) + 4] + "\n"
-    names = ("vfs_operation_guard_owned", "vfs_device_range", "vfs_device_already_mounted", "vfs_retarget_nodes_locked",
+    names = (*(() if baseline else ("vfs_operation_guard_owned",)),
+             "vfs_device_range", "vfs_device_already_mounted", "vfs_retarget_nodes_locked",
              "vfs_super_is_live_locked", "vfs_super_mark_dispose_locked", *(() if baseline else ("location_prune_locked", "location_free_list", "vfs_location_release",)), "vfs_super_destroy",
              "vfs_super_release", "vfs_recovery_private_begin", "vfs_recovery_private_release",
              "vfs_recovery_pin_mark_unresolved", "vfs_recovery_pin_finish_handoff", "vfs_format_preflight")
@@ -97,7 +98,11 @@ static void syscall_fail(format_frame_t *f,i64 result) { f->rax=(u64)result; }
 static i64 native_format(u32 selection) {
     mg_storage_format_request_t req={.instance_id=BLOCK_DEVICE_ID_BASE | (device.id+1U),.filesystem=selection};
     requester.storage_management_session=true; requester.storage_authorized_operation=MG_STORAGE_OP_FORMAT;
+#ifdef FORMAT_BASELINE
+    requester.storage_authorized_thread_id=0U;
+#else
     requester.storage_authorized_thread_id=1U;
+#endif
     format_frame_t f={.rax=SYSCALL_STORAGE_FORMAT,.rdi=(u64)(usize)&req};
     native_dispatch(&f); assert(!requester.storage_authorized_operation &&
         !requester.storage_authorized_thread_id); return (i64)f.rax;
@@ -129,11 +134,13 @@ static i64 native_format_unauthorized(void) {
     source = directory / "fixture.c"
     source.write_text(fixture)
     binary = directory / "format-test"
+    thread_flags = [] if os.name == "nt" else ["-pthread"]
     subprocess.run([compiler, "-O1", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                     "-Wno-unused-function", "-Wno-type-limits", "-ffunction-sections", "-fdata-sections",
-                    "-fsanitize=address,undefined", "-pthread", *dead_strip_flags(),
+                    "-fsanitize=address,undefined", *thread_flags, *dead_strip_flags(),
                     *( ["-DFORMAT_BASELINE"] if baseline else []),
-                    "-I" + str(directory), "-I" + str(root / "kernel/include"), "-I" + str(root / "include"),
+                    "-I" + str(directory), "-I" + str(root / "tests/shared"),
+                    "-I" + str(root / "kernel/include"), "-I" + str(root / "include"),
                     "-idirafter", str(root / "libc/include"), str(source),
                     str(root / "libc/src/utf8.c"), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True, timeout=60)

@@ -40,10 +40,6 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 
-case "$BUILD_DIR" in
-    /*) ;;
-    *) BUILD_DIR="$ROOT/$BUILD_DIR" ;;
-esac
 LEGACY_ROOT="$BUILD_DIR/Mangrove/Mangrove.img"
 BOOT_IMAGE="$BUILD_DIR/Mangrove/Boot.img"
 EFI_IMAGE="$BUILD_DIR/EFI/BOOT/BOOTX64.EFI"
@@ -53,12 +49,7 @@ mkdir -p "$(dirname "$DISK_IMAGE")" "$(dirname "$ROOT_IMAGE")"
 if [ -f "$DISK_IMAGE" ]; then
     # QEMU takes an advisory lock on raw images.  Fail clearly instead of
     # allowing a second developer run to block in an image write.
-    if ! command -v lsof >/dev/null 2>&1; then
-        echo "Cannot safely update the existing development disk: lsof is unavailable." >&2
-        echo "Install lsof (macOS includes it; Linux: install your distribution's lsof package) and retry." >&2
-        exit 1
-    fi
-    if lsof -t "$DISK_IMAGE" >/dev/null 2>&1; then
+    if ! python3 tools/check_image_in_use.py "$DISK_IMAGE"; then
         echo "Persistent development disk is in use: $DISK_IMAGE" >&2
         echo "Stop the existing Mangrove run before updating it." >&2
         exit 1
@@ -121,28 +112,11 @@ fi
 
 if [ ! -f "$DISK_IMAGE" ]; then
     DISK_CREATED=1
-    dd if=/dev/zero of="$DISK_IMAGE" bs=1 count=0 seek="$DISK_BYTES" 2>/dev/null
-    if [ "$(uname -s)" = Darwin ]; then
-        sgdisk --zap-all \
-            --new=1:2048:133119 --typecode=1:EF00 --change-name=1:MANGROVE_ESP \
-            --new=2:133120:264191 --typecode=2:8300 --change-name=2:MANGROVE_ROOT \
-            "$DISK_IMAGE" >/dev/null 2>&1
-    else
-        parted -s -a minimal "$DISK_IMAGE" mklabel gpt
-        parted -s -a minimal "$DISK_IMAGE" mkpart MANGROVE_ESP fat32 2048s 133119s
-        parted -s -a minimal "$DISK_IMAGE" set 1 esp on
-        parted -s -a minimal "$DISK_IMAGE" mkpart MANGROVE_ROOT 133120s 264191s
-    fi
+    python3 tools/create_usb_image_file.py --sectors "$DISK_SECTORS" "$DISK_IMAGE"
 else
     # Give existing development disks the explicit role markers used by the
     # kernel.  This is an idempotent GPT metadata migration, not a data move.
-    if [ "$(uname -s)" = Darwin ]; then
-        sgdisk --change-name=1:MANGROVE_ESP \
-               --change-name=2:MANGROVE_ROOT "$DISK_IMAGE" >/dev/null 2>&1
-    else
-        parted -s -a minimal "$DISK_IMAGE" name 1 MANGROVE_ESP
-        parted -s -a minimal "$DISK_IMAGE" name 2 MANGROVE_ROOT
-    fi
+    python3 tools/gpt_image.py names "$DISK_IMAGE" 1=MANGROVE_ESP 2=MANGROVE_ROOT
 fi
 
 # A new disk can receive the freshly-created ESP image in one write.  For an

@@ -1,11 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
-#include <pthread.h>
-#include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 
+#include "../shared/host_thread.h"
 #include <irq.h>
 #include <idt.h>
 #include <spinlock.h>
@@ -21,7 +20,7 @@ static struct cpu_registers irq_frame;
 u64 spin_lock_irqsave(spinlock_t *lock)
 {
     while (__atomic_exchange_n(&lock->value, 1U, __ATOMIC_ACQUIRE))
-        sched_yield();
+        host_thread_yield();
     return 0;
 }
 
@@ -36,7 +35,7 @@ static void blocked_handler(struct cpu_registers *regs)
     assert(regs == &irq_frame);
     atomic_fetch_add_explicit(&entered_handlers, 1U, memory_order_release);
     while (!atomic_load_explicit(&release_handlers, memory_order_acquire))
-        sched_yield();
+        host_thread_yield();
     atomic_fetch_add_explicit(&completed_handlers, 1U, memory_order_release);
 }
 
@@ -63,22 +62,22 @@ static void *unregister_worker(void *unused)
 
 int main(void)
 {
-    pthread_t dispatchers[2];
-    pthread_t unregister_thread;
+    host_thread_t dispatchers[2];
+    host_thread_t unregister_thread;
     irq_frame.vec_no = IRQ_VECTOR_E1000;
 
     assert(irq_register_vector((u8)irq_frame.vec_no, blocked_handler));
     assert(irq_register_vector((u8)irq_frame.vec_no, blocked_handler));
     for (u32 index = 0; index < 2U; index++)
-        assert(pthread_create(&dispatchers[index], NULL, dispatch_worker,
-                              NULL) == 0);
+        assert(host_thread_create(&dispatchers[index], dispatch_worker,
+                                  NULL) == 0);
     while (atomic_load_explicit(&entered_handlers, memory_order_acquire) != 2U)
-        sched_yield();
+        host_thread_yield();
 
-    assert(pthread_create(&unregister_thread, NULL, unregister_worker,
-                          NULL) == 0);
+    assert(host_thread_create(&unregister_thread, unregister_worker,
+                              NULL) == 0);
     while (!irq_gate_is_closing(&irq_slots[IRQ_VECTOR_E1000].gate))
-        sched_yield();
+        host_thread_yield();
     assert((__atomic_load_n(&irq_slots[IRQ_VECTOR_E1000].gate.state,
                             __ATOMIC_ACQUIRE) & IRQ_GATE_REFS_MASK) == 2U);
 
@@ -90,8 +89,8 @@ int main(void)
 
     atomic_store_explicit(&release_handlers, true, memory_order_release);
     for (u32 index = 0; index < 2U; index++)
-        assert(pthread_join(dispatchers[index], NULL) == 0);
-    assert(pthread_join(unregister_thread, NULL) == 0);
+        assert(host_thread_join(&dispatchers[index]) == 0);
+    assert(host_thread_join(&unregister_thread) == 0);
     assert(atomic_load_explicit(&completed_handlers, memory_order_acquire) ==
            2U);
     assert(atomic_load_explicit(&unregister_done, memory_order_acquire));

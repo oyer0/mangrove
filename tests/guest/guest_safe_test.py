@@ -9,7 +9,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import resource
+import host_resource as resource
 import secrets
 import socket
 import shutil
@@ -539,7 +539,7 @@ def read_media(folder,disk,backend,build,run,phase,wrong=False,reed_no_conflict=
     if identity!=secondary.filesystem_identity((folder/'initial-secondary.img').read_bytes(),backend):raise ValueError('changed filesystem identity')
     reader=secondary.ExfatReader(data) if backend=='exfat' else None
     if backend=='mgfs':guest.check_image(build,image,log)
-    else:guest.command(['/usr/sbin/fsck.'+('fat' if backend=='fat32' else 'exfat'),'-n',image],log)
+    else:guest.command([secondary.host_tool('fsck.'+('fat' if backend=='fat32' else 'exfat')),'-n',image],log)
     def read(path):
         if backend=='mgfs':return guest.payload(data,guest.find(data,path)[1])
         if backend=='exfat':
@@ -547,7 +547,7 @@ def read_media(folder,disk,backend,build,run,phase,wrong=False,reed_no_conflict=
             if item['directory'] or item['valid']!=item['length']:raise ValueError('invalid independently decoded file')
             return item['data']
         output=folder/(phase+'-'+path.replace('/','_'))
-        guest.command(['mcopy','-i',image,'::'+path,output],log);return output.read_bytes()
+        return guest.read_fat_file(image,path,output,log)
     directory=f'/work/safe-{run}';identities={};hashes={}
     for size in SIZES:
         path=f'{directory}/s{size}.bin';actual=read(path);want=pattern(run,size)
@@ -872,10 +872,12 @@ def main():
     p.add_argument('--output',type=Path,help='new output directory; retained for review (default: temporary)')
     artifacts.add_retention_argument(p)
     p.add_argument('--backend',choices=['mgfs','fat32','exfat','all'],default='all');p.add_argument('--repetitions',type=int,choices=range(1,4),default=2)
-    p.add_argument('--faults',action='store_true',help='also qualify native replacement flush failure on a private copy');p.add_argument('--negative-control',action='store_true');p.add_argument('--readonly',action='store_true');p.add_argument('--heap-profile',action='store_true',help='require and validate profile-build snapshots from each native fixture');p.add_argument('--reed-no-conflict',action='store_true',help='exercise Reed without the host UDP stale-change rendezvous');p.add_argument('--reed-guest-conflict-sync',action='store_true',help='coordinate stale-save mutation through a bounded guest-side file handshake');p.add_argument('--keyboard-repeat',action='store_true',help='qualify held H navigation and release through the native USB keyboard path');p.add_argument('--cpus',type=int,choices=(1,2),default=1);p.add_argument('--run-id');p.add_argument('--accel',choices=['tcg','kvm'],default=guest.default_accel());p.add_argument('--qemu',default='qemu-system-x86_64')
+    p.add_argument('--faults',action='store_true',help='also qualify native replacement flush failure on a private copy');p.add_argument('--negative-control',action='store_true');p.add_argument('--readonly',action='store_true');p.add_argument('--heap-profile',action='store_true',help='require and validate profile-build snapshots from each native fixture');p.add_argument('--reed-no-conflict',action='store_true',help='exercise Reed without the host UDP stale-change rendezvous');p.add_argument('--reed-guest-conflict-sync',action='store_true',help='coordinate stale-save mutation through a bounded guest-side file handshake');p.add_argument('--keyboard-repeat',action='store_true',help='qualify held H navigation and release through the native USB keyboard path');p.add_argument('--cpus',type=int,choices=(1,2),default=1);p.add_argument('--run-id');p.add_argument('--accel',choices=['tcg','kvm','whpx','hvf']);p.add_argument('--qemu',default='qemu-system-x86_64')
     p.add_argument('--ovmf-code',type=Path,default=default_path('code'));p.add_argument('--ovmf-vars',type=Path,default=default_path('vars'))
     p.add_argument('--timeout',type=int,metavar='SECONDS',default=600)
     a=p.parse_args()
+    if a.accel is None:
+        a.accel = guest.default_accel(a.qemu)
     error=guest.accel_error(a.accel,a.qemu)
     if error: p.error(error)
     if a.heap_profile and a.reed_no_conflict:

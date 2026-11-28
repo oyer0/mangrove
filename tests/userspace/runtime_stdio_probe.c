@@ -1,6 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
+#include <stddef.h>
+#ifdef _WIN32
+extern int __mingw_snprintf(char *, size_t, const char *, ...);
+extern int __mingw_sscanf(const char *, const char *, ...);
+#else
 #include <dlfcn.h>
+#endif
 #include <errno.h>
 #include <float.h>
 #include <inttypes.h>
@@ -32,6 +38,7 @@ extern int *probe_errno_location(void);
 extern void test_write_mode(int);
 extern void test_read_error(int);
 extern void test_read_limit(size_t);
+extern void test_allow_wide_seek(bool);
 extern void test_fail_allocation_after(size_t);
 extern void test_clear_allocation_failure(void);
 extern size_t test_open_handle_count(void);
@@ -74,11 +81,20 @@ typedef int (*host_sscanf_t)(const char *, const char *, ...);
 typedef double (*host_strtod_t)(const char *, char **);
 typedef float (*host_strtof_t)(const char *, char **);
 typedef long double (*host_strtold_t)(const char *, char **);
+#ifdef _WIN32
+/* MinGW's UCRT bridge is separate from Mangrove's same-named scanner. */
+static host_snprintf_t host_snprintf = __mingw_snprintf;
+static host_sscanf_t host_sscanf = __mingw_sscanf;
+static host_strtod_t host_strtod = strtod;
+static host_strtof_t host_strtof = strtof;
+static host_strtold_t host_strtold = strtold;
+#else
 static host_snprintf_t host_snprintf;
 static host_sscanf_t host_sscanf;
 static host_strtod_t host_strtod;
 static host_strtof_t host_strtof;
 static host_strtold_t host_strtold;
+#endif
 
 static void check(bool ok, const char *label)
 {
@@ -360,7 +376,15 @@ static void login_prompt_tests(void)
     char expected[512], actual[512]; \
     int a = host_snprintf(expected, sizeof(expected), fmt, __VA_ARGS__); \
     int b = probe_snprintf(actual, sizeof(actual), fmt, __VA_ARGS__); \
-    check(a == b && !memcmp(expected, actual, (size_t)a + 1U), fmt); \
+    if (a != b || a < 0 || (size_t)a >= sizeof(expected) || \
+        memcmp(expected, actual, (size_t)a + 1U)) { \
+        char message[1400]; \
+        int n = host_snprintf(message, sizeof(message), \
+            "format=%s host=%d [%s] Mangrove=%d [%s]\\n", \
+            fmt, a, expected, b, actual); \
+        (void)write(2, message, (unsigned long)n); \
+        check(false, fmt); \
+    } \
 } while (0)
 
 static int call_vsnprintf(char *buffer, size_t size, const char *format, ...)
@@ -696,6 +720,17 @@ static void stream_tests(void)
           !memcmp(readback, payload, sizeof(payload) - 1U),
           "confirmed partial native reads");
     test_read_limit(0);
+    test_allow_wide_seek(true);
+    const fpos_t wide = INT64_C(0x100000001);
+    check(fseek(stream, wide, SEEK_SET) == 0 && ftell(stream) == wide,
+          "LP64 fseek and ftell retain offsets above 4 GiB");
+    check(fgetpos(stream, &position) == 0 && position == wide,
+          "LP64 fgetpos retains offsets above 4 GiB");
+    check(fseek(stream, 0, SEEK_SET) == 0 &&
+          fsetpos(stream, &position) == 0 && fseek(stream, 1, SEEK_CUR) == 0 &&
+          ftell(stream) == wide + 1, "LP64 fsetpos preserves wide relative seeks");
+    check(fseek(stream, 0, SEEK_SET) == 0, "reset after wide seek");
+    test_allow_wide_seek(false);
     check(fclose(stream) == 0, "position stream close");
 
     stream = fopen("/temp/stdio-stream.bin", "r+");
@@ -819,6 +854,7 @@ static void stream_tests(void)
 
 int main(void)
 {
+#ifndef _WIN32
     void *libc = dlopen("libc.so.6", 2);
     check(libc != NULL, "load independent host libc");
     host_snprintf = (host_snprintf_t)dlsym(libc, "snprintf");
@@ -826,6 +862,7 @@ int main(void)
     host_strtod = (host_strtod_t)dlsym(libc, "strtod");
     host_strtof = (host_strtof_t)dlsym(libc, "strtof");
     host_strtold = (host_strtold_t)dlsym(libc, "strtold");
+#endif
     check(host_snprintf && host_sscanf && host_strtod && host_strtof && host_strtold,
           "host references");
     formatting_tests();

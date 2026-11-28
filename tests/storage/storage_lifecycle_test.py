@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Production block registry/gate, GPT retirement and mutation admission.
-Uses the mutex suite's pthread park/IRQ fixture; no hardware is emulated here.
+Uses the mutex suite's host-thread park/IRQ fixture.
 """
 from pathlib import Path
 import ast
+import os
 import re
 import subprocess
+import sys
 import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 module = ast.parse((ROOT / 'tests/kernel/mutex_test.py').read_text())
@@ -30,7 +32,7 @@ mutex = strip((ROOT / 'kernel/src/mutex.c').read_text())
 mutex = re.sub(r'static u64 mutex_irq_save\(void\)\n\{.*?\n}', 'static u64 mutex_irq_save(void){return 0;}', mutex, count=1, flags=re.S)
 mutex = re.sub(r'static void mutex_irq_restore\(u64 flags\)\n\{.*?\n}', 'static void mutex_irq_restore(u64 flags){(void)flags;}', mutex, count=1, flags=re.S)
 block = strip((ROOT / 'kernel/src/block.c').read_text())
-block = block.replace('static mutex_t block_io_gate;', 'static mutex_t block_io_gate={.state_lock=PTHREAD_MUTEX_INITIALIZER};').replace('static spinlock_t block_registry_lock;', 'static spinlock_t block_registry_lock=PTHREAD_MUTEX_INITIALIZER;')
+block = block.replace('static mutex_t block_io_gate;', 'static mutex_t block_io_gate={.state_lock=HOST_MUTEX_INITIALIZER};').replace('static spinlock_t block_registry_lock;', 'static spinlock_t block_registry_lock=HOST_MUTEX_INITIALIZER;')
 gpt = (ROOT / 'kernel/src/storage/gpt.c').read_text()
 fmt = (ROOT / 'kernel/src/storage/format.c').read_text()
 headers = strip((ROOT / 'kernel/include/block.h').read_text()) + strip((ROOT / 'kernel/include/storage/gpt.h').read_text())
@@ -46,7 +48,7 @@ static bool notify_race, remove_during_callback;
 /* This transport-retirement fixture has no VFS recovery owners. */
 static bool owner_retained;
 static bool vfs_registration_retained(u64 id){(void)id;return owner_retained;}
-static kernel_thread_t remover={.state=THREAD_STATE_RUNNING,.condition=PTHREAD_COND_INITIALIZER};
+static kernel_thread_t remover={.state=THREAD_STATE_RUNNING,.condition=HOST_CONDITION_INITIALIZER};
 static unsigned removal_events;
 static void ipc_publish_event(unsigned cls,unsigned event,u64 id,const char *name){
  (void)cls;(void)id;(void)name;if(event==MG_EVENT_BLOCK_REMOVED)removal_events++;
@@ -56,7 +58,7 @@ static void vfs_device_removed(block_device_t *device){
 }
 static gpt_partition_info_t partitions[16];static u32 partition_count;
 static bool partition_registered[16];static u64 partition_ids[16];
-static spinlock_t partition_state_lock=PTHREAD_MUTEX_INITIALIZER;
+static spinlock_t partition_state_lock=HOST_MUTEX_INITIALIZER;
 static bool storage_operation_in_progress;
 '''
 # model needs block prototypes/types before VFS stub; split type preamble.
@@ -78,14 +80,14 @@ static unsigned mutation_count;
 static void *mutator(void *arg){self=arg;
  for(unsigned n=0;n<10000;n++){
   /* Busy is an explicit caller result; retries/yields here are test-only. */
-  while(!storage_mutation_begin())sched_yield();
+  while(!storage_mutation_begin())host_thread_yield();
   mutation_count++;assert(storage_mutation_busy());
   storage_mutation_end();
  }
  return NULL;
 }
 int main(void){
- kernel_thread_t a={.state=THREAD_STATE_RUNNING,.condition=PTHREAD_COND_INITIALIZER};self=&a;
+ kernel_thread_t a={.state=THREAD_STATE_RUNNING,.condition=HOST_CONDITION_INITIALIZER};self=&a;
  source=(block_device_t){.sector_size=512,.sector_count=100,.read=backend_read,.driver_data=&source};
  assert(block_register(&source));block_device_t *d=block_get_device(0);u64 id=d->id;u8 data[512];
  remove_during_callback=true;assert(!block_read(d,0,1,data));
@@ -126,9 +128,9 @@ int main(void){
  self=&a;block_io_release();assert(storage_mutation_begin());
  self=&remover;assert(!storage_mutation_begin());assert(!block_io_begin_quiesce());
  self=&a;storage_mutation_end();assert(!storage_mutation_busy());
- kernel_thread_t ts[4]={0};pthread_t ps[4];
- for(unsigned i=0;i<4;i++){ts[i].state=THREAD_STATE_RUNNING;pthread_cond_init(&ts[i].condition,NULL);assert(!pthread_create(&ps[i],NULL,mutator,&ts[i]));}
- for(unsigned i=0;i<4;i++)assert(!pthread_join(ps[i],NULL));
+ kernel_thread_t ts[4]={0};host_thread_t ps[4];
+ for(unsigned i=0;i<4;i++){ts[i].state=THREAD_STATE_RUNNING;assert(!host_condition_init(&ts[i].condition));assert(!host_thread_create(&ps[i],mutator,&ts[i]));}
+ for(unsigned i=0;i<4;i++)assert(!host_thread_join(&ps[i]));
  assert(mutation_count==40000 && !storage_mutation_busy());
  assert(block_unregister_by_id(source.id));
  puts("storage lifecycle: active callbacks, retirement, notifier pinning, failed unregister cleanup, repeated removal and 40,000 concurrent mutation admissions passed");
@@ -140,5 +142,9 @@ source += ''.join(function(gpt, n) for n in ('gpt_bind_partition_parent', 'gpt_g
 source += ''.join(function(fmt, n) for n in ('storage_mutation_begin', 'storage_mutation_end', 'storage_mutation_busy')) + post
 with tempfile.TemporaryDirectory(prefix='mangrove-lifecycle-') as d:
     c = Path(d) / 'test.c'; c.write_text(source); exe = Path(d) / 'test'
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-pthread', '-fsanitize=address,undefined', str(c), '-o', str(exe)], check=True)
+    compiler = sys.argv[1] if len(sys.argv) > 1 else 'cc'
+    thread_flags = [] if os.name == 'nt' else ['-pthread']
+    subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror',
+                    *thread_flags, '-I', str(ROOT/'tests/shared'),
+                    '-fsanitize=address,undefined', str(c), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True, timeout=30)

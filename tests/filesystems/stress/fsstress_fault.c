@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Controlled host transport errors; real POSIX namespace and byte I/O remain.
+/* Controlled host transport errors; real native host namespace and byte I/O remain.
  * No native recovery-owner guarantee is inferred from this fixture. */
 #include "../../../userspace/fsstress/fsstress.h"
 #include <stdlib.h>

@@ -23,10 +23,26 @@ def fail(message):
     raise RuntimeError(message)
 
 
+def pread(fd, size, offset):
+    if hasattr(os, "pread"):
+        return os.pread(fd, size, offset)
+    with os.fdopen(os.dup(fd), "rb", closefd=True) as stream:
+        stream.seek(offset)
+        return stream.read(size)
+
+
+def pwrite(fd, data, offset):
+    if hasattr(os, "pwrite"):
+        return os.pwrite(fd, data, offset)
+    with os.fdopen(os.dup(fd), "r+b", closefd=True) as stream:
+        stream.seek(offset)
+        return stream.write(data)
+
+
 def read_exact(fd, offset, size):
     data = bytearray()
     while len(data) < size:
-        chunk = os.pread(fd, min(COPY_CHUNK, size - len(data)), offset + len(data))
+        chunk = pread(fd, min(COPY_CHUNK, size - len(data)), offset + len(data))
         if not chunk:
             fail("short read at byte offset %d" % (offset + len(data)))
         data.extend(chunk)
@@ -36,7 +52,7 @@ def read_exact(fd, offset, size):
 def write_exact(fd, offset, data):
     written = 0
     while written < len(data):
-        count = os.pwrite(fd, data[written:], offset + written)
+        count = pwrite(fd, data[written:], offset + written)
         if count <= 0:
             fail("short write at byte offset %d" % (offset + written))
         written += count

@@ -8,11 +8,16 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests/shared"))
+from host_build import dead_strip_flags
+
 CC = sys.argv[1] if len(sys.argv) > 1 else "gcc"
 FLAGS = [CC, "-std=gnu17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
          "-fno-builtin", "-fsanitize=address,undefined",
          "-fno-sanitize-recover=all", "-I" + str(ROOT / "libc/include"),
          "-I" + str(ROOT / "include")]
+if os.name == "nt":
+    FLAGS.append("-DMANGROVE_HOST_LP64_TEST")
 
 
 def compile_obj(folder, source, name, definitions=()):
@@ -57,12 +62,13 @@ def main():
                                   ["__errno_location=probe_errno_location"] +
                                   [name + "=probe_" + name for name in conversion_names])
         binary = folder / "runtime-stdio"
+        dynamic_loader_flags = [] if os.name == "nt" else ["-ldl"]
         subprocess.run(FLAGS + ["-ffunction-sections", "-fdata-sections",
             str(ROOT / "tests/userspace/runtime_stdio_probe.c"),
             str(ROOT / "tests/userspace/runtime_stdio_adapter.c"), str(errno), str(error),
             str(formatter), str(streams), str(scanner), str(floats),
-            str(conversions), str(secret_input), str(native), "-Wl,--gc-sections",
-            "-ldl", "-lm", "-o", str(binary)],
+            str(conversions), str(secret_input), str(native), *dead_strip_flags(),
+            *dynamic_loader_flags, "-lm", "-o", str(binary)],
             cwd=ROOT, check=True, timeout=30)
         result = subprocess.run([str(binary)], cwd=ROOT, text=True,
             capture_output=True, timeout=30,

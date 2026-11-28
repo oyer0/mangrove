@@ -6,14 +6,20 @@ import csv
 import hashlib
 import json
 from pathlib import Path
+import os
 import platform
-import resource
 import statistics
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests/shared"))
+from windows_process import install_test_process_policy
+from slab_population import CLASS_FIELDS, parse_population
+
+install_test_process_policy(ROOT / "tests/shared")
+
 REQUESTS = (16, 72, 192, 384)
 SAMPLES = 128
 PAIRS_PER_SAMPLE = 1000
@@ -532,8 +538,10 @@ slab_slots = {size: (4096 - 112) // (size + 2)
 
 def build_binary(compiler, output, hybrid, assembly, cutoff=384):
     flags = ["-std=gnu11", "-O2", "-g", "-Wall", "-Wextra", "-Werror",
-             "-pthread", "-Iinclude", "-Ikernel/include",
+             "-Iinclude", "-idirafter" if os.name == "nt" else "-I", "kernel/include",
              "-idirafter", "libc/include", "-DSLAB_DEEP_VALIDATION=0"]
+    if os.name != "nt":
+        flags.append("-pthread")
     if hybrid:
         flags.extend(("-DKERNEL_HYBRID_ALLOCATOR=1",
                       f"-DKERNEL_HYBRID_ALLOCATOR_CUTOFF={cutoff}"))
@@ -545,9 +553,11 @@ def build_binary(compiler, output, hybrid, assembly, cutoff=384):
 
 def run(binary, arguments, output):
     def no_core():
+        import resource
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     result = subprocess.run([str(binary), *arguments], cwd=ROOT, text=True,
-                            capture_output=True, preexec_fn=no_core)
+                            capture_output=True,
+                            preexec_fn=None if os.name == "nt" else no_core)
     output.write_text(result.stdout + result.stderr)
     return result
 
@@ -591,7 +601,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 if sys.argv[1:] == ["--self-test"]:
     self_test()
     raise SystemExit(0)
-parser.add_argument("compiler", nargs="?", default="gcc")
+parser.add_argument("compiler", nargs="?",
+                    default=os.environ.get("MANGROVE_HOST_CC", "gcc"))
 parser.add_argument("--api-check-only", action="store_true",
                     help="test public allocator routing without benchmarks")
 parser.add_argument("--profile-summary", type=Path,
@@ -700,6 +711,7 @@ if args.api_check_only:
         "source_sha256": {
             path: digest(ROOT / path) for path in (
                 "tests/memory/allocator_benchmark.c",
+                "tests/memory/slab_population.py",
                 "tests/memory/hybrid_public_benchmark.py",
                 "kernel/src/heap.c", "kernel/src/slab.c",
                 "kernel/include/heap.h", "kernel/include/slab.h")
@@ -905,43 +917,24 @@ for variant, binary, command in population_cases:
     result = run(binary, [command], raw_path)
     if result.returncode:
         raise SystemExit(f"live population benchmark failed: {raw_path}")
+    mode = command.removeprefix("population-")
     lines = result.stdout.splitlines()
-    phases = [line.split(",") for line in lines
-              if line.startswith("population_phase,")]
-    results = [line.split(",") for line in lines
-               if line.startswith("population_result,")]
-    resources = [line.split(",") for line in lines
-                 if line.startswith("population_resources,")]
-    classifier = [line.split(",") for line in lines
-                  if line.startswith("population_classifier,")]
-    population_classes = {}
-    for fields in (line.split(",") for line in lines
-                   if line.startswith("population_class,")):
-        if len(fields) != 12 or fields[1] != "public-api":
-            raise SystemExit("population class accounting is malformed")
-        phase_name, class_index = fields[2], int(fields[3])
-        values = list(map(int, fields[4:]))
-        records_for_phase = population_classes.setdefault(phase_name, {})
-        if class_index in records_for_phase:
-            raise SystemExit("duplicate population class accounting")
-        records_for_phase[class_index] = values
-    if (len(phases) != 4 or len(results) != 1 or len(resources) != 2 or
-            len(classifier) != 2):
-        raise SystemExit("population evidence incomplete")
-    if variant == "indexed":
-        if population_classes:
-            raise SystemExit("indexed population unexpectedly used slab classes")
-    elif set(population_classes) != {"before-drain", "after-drain"} or \
-            any(len(rows) != 20 for rows in population_classes.values()):
-        raise SystemExit("slab population lacks per-class resource evidence")
-    if int(results[0][2]) != 1024 or int(results[0][3]) == 0:
-        raise SystemExit("population payload/operation validation failed")
+    raw_records = [line.split(",") for line in lines]
+    try:
+        evidence = parse_population(lines, mode)
+    except ValueError as error:
+        raise SystemExit(f"{variant} population accounting failed: {error}") from error
     population_results[variant] = {
-        "phase_records": phases,
-        "resource_records": resources,
-        "classifier_records": classifier,
-        "class_resources": population_classes,
-        "payload_checksum": int(results[0][3]),
+        "phase_records": [row for row in raw_records if row[0] == "population_phase"],
+        "resource_records": [row for row in raw_records if row[0] == "population_resources"],
+        "classifier_records": [row for row in raw_records if row[0] == "population_classifier"],
+        "class_resources": {
+            phase: {index: [row[field] for field in ("class_size", *CLASS_FIELDS)]
+                    for index, row in records.items()}
+            for phase, records in evidence["classes"].items()
+        },
+        "backing_records": evidence["backing"],
+        "payload_checksum": evidence["checksum"],
         "raw_path": str(raw_path.relative_to(ROOT)),
     }
 
@@ -1017,6 +1010,7 @@ summary = {
         "source_sha256": {
             path: digest(ROOT / path) for path in (
                 "tests/memory/allocator_benchmark.c",
+                "tests/memory/slab_population.py",
                 "tests/memory/hybrid_public_benchmark.py",
               "tests/memory/heap_profile_analyze.py",
               "tests/memory/heap_profile_diag.h",

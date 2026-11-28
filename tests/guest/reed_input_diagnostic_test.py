@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Timing and negative controls for the physical navigation capture analyzer."""
 import importlib.util
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -14,6 +15,14 @@ spec.loader.exec_module(diag)
 
 
 class NavigationCaptureTests(unittest.TestCase):
+    def test_physical_capture_reports_missing_linux_evdev_backend(self):
+        if os.name == 'nt':
+            self.assertIsNone(diag.fcntl)
+            with self.assertRaisesRegex(RuntimeError, 'Linux evdev ioctl'):
+                diag.PhysicalKeys()
+        else:
+            self.assertIsNotNone(diag.fcntl)
+
     def setUp(self):
         self.host = 10**12
         self.real = 2 * 10**12

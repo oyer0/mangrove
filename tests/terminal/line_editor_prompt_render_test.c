@@ -156,6 +156,11 @@ mg_result_t terminal_clear_screen(void)
     return MG_OK;
 }
 
+mg_result_t terminal_clear_line(void)
+{
+    return MG_ERR_UNSUPPORTED;
+}
+
 #include "../../libc/src/line_editor.c"
 
 int main(void)

@@ -35,7 +35,7 @@ With Homebrew, install the complete toolchain and image/QEMU dependencies with:
 ```sh
 brew install \
   gcc x86_64-elf-gcc x86_64-elf-binutils mingw-w64 \
-  make qemu dosfstools mtools gptfdisk python socat
+  make qemu dosfstools mtools python socat
 ```
 
 Homebrew provides `x86_64-elf-gcc` and `x86_64-elf-binutils` as maintained
@@ -56,7 +56,7 @@ Verify the available commands and firmware location:
 brew --prefix qemu
 brew --prefix x86_64-elf-gcc
 brew --prefix x86_64-elf-binutils
-command -v gmake python3 qemu-system-x86_64 sgdisk mkfs.fat mmd mcopy
+command -v gmake python3 qemu-system-x86_64 mkfs.fat mmd mcopy
 command -v x86_64-elf-gcc x86_64-elf-ld x86_64-elf-ar x86_64-elf-objcopy
 command -v x86_64-w64-mingw32-gcc x86_64-w64-mingw32-ld
 find "$(brew --prefix gcc)/bin" -maxdepth 1 -name 'gcc-[0-9]*' -print
@@ -81,8 +81,8 @@ gmake run
 `gmake binaries` builds the UEFI loader, ELF kernel, libc, userspace, services,
 and host MGFS tools. `gmake fresh-image` creates the persistent GPT
 development disk, while `gmake usb-image` creates
-`build/Mangrove/MangroveUSB.img`. The macOS image path uses `sgdisk`; Linux
-uses `parted`.
+`build/Mangrove/MangroveUSB.img`. The Python image tools create GPT metadata
+on all supported hosts.
 
 Useful validation commands are:
 
@@ -103,9 +103,9 @@ installed.
 ## QEMU behavior
 
 The Makefile's Darwin QEMU path uses OVMF from the Homebrew QEMU prefix. On
-Intel Macs it selects HVF for the x86-64 guest. On Apple Silicon it selects
-TCG for the x86-64 guest; no KVM path is available on macOS. These are the
-configured platform paths; selecting an accelerator does not establish guest
+Intel Macs it prefers HVF for the x86-64 guest and reports a fallback to TCG
+if HVF is unavailable. On Apple Silicon it selects TCG for the x86-64 guest.
+These are the configured platform paths; selecting an accelerator does not establish guest
 correctness or hardware boot support. QEMU itself can be checked with:
 
 ```sh
@@ -117,10 +117,6 @@ The `run-usb` target is currently an alias of `run`, so it does not select
 
 ## Shell and script differences
 
-The image scripts use POSIX shell, Python, `dd`, FAT tools, and GPT tooling.
-macOS provides many basic shell utilities, but GNU Make is named `gmake`, and
-the GPT/image path uses Homebrew `sgdisk`. Linux-only helpers such as KVM,
-`parted`, and the Linux OVMF paths do not apply on macOS. No persistent macOS
-permission or kernel-module setup is required for the documented tooling;
-Hypervisor Framework availability is checked by the QEMU preflight when HVF
-is selected.
+The image scripts use POSIX shell, Python, `dd`, and FAT tools. GNU Make is
+named `gmake`. The QEMU preflight checks Hypervisor Framework availability
+when HVF is selected.

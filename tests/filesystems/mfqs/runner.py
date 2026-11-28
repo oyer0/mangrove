@@ -8,11 +8,27 @@ from collections import Counter
 import json
 from pathlib import Path
 import platform
-import resource
 import shutil
+import shlex
 import subprocess
 import sys
 import time
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    class _FileTime(ctypes.Structure):
+        _fields_ = [("low", wintypes.DWORD), ("high", wintypes.DWORD)]
+
+    _get_process_times = ctypes.WinDLL("kernel32", use_last_error=True).GetProcessTimes
+    _get_process_times.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(_FileTime), ctypes.POINTER(_FileTime),
+        ctypes.POINTER(_FileTime), ctypes.POINTER(_FileTime),
+    ]
+    _get_process_times.restype = wintypes.BOOL
+else:
+    import resource
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "filesystems/mfqs"))
@@ -31,34 +47,51 @@ LAYOUTS = {"mgfs": ("empty", "preallocated-directory"), "fat32": ("empty", "slac
            "exfat": ("empty", "slack", "chained-slack", "short-valid")}
 FORMAT_ARGS = ["--blocks", "3200", "--uuid",
                "11111111-2222-3333-4444-555555555555", "--format-time-ns", "1"]
+if os.name == "nt":
+    # Windows filesystem fixtures require real instrumentation even when
+    # invoked directly, outside Make's capability-based GCC selection.
+    SANITIZER_FLAGS = ["-fsanitize=address,undefined",
+                       "-fno-sanitize-recover=all"]
+    SANITIZER_NAME = "address,undefined"
+else:
+    _default_sanitizer_flags = ["-fsanitize=address,undefined",
+                                "-fno-sanitize-recover=all"]
+    SANITIZER_FLAGS = shlex.split(os.environ.get(
+        "MANGROVE_SANITIZER_FLAGS", " ".join(_default_sanitizer_flags)))
+    SANITIZER_NAME = os.environ.get(
+        "MANGROVE_SANITIZER_NAME",
+        "address,undefined" if SANITIZER_FLAGS else None)
 
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def build(directory, compiler, driver_source=None, backend="mgfs"):
+def build(directory, compiler, driver_source=None, backend="mgfs",
+          tool_compiler=None):
+    tool_compiler = tool_compiler or compiler
     tools = external_tools(backend) if backend != "mgfs" else {}
     common = [compiler, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
     # heap.h has an unused static declaration; use the established fixture flag.
-    adapter = Path(directory) / "adapter"
+    executable_suffix = ".exe" if os.name == "nt" else ""
+    adapter = Path(directory) / ("adapter" + executable_suffix)
     backend_flags = [] if backend == "mgfs" else ["-DMFQS_" + backend.upper(), "-Wno-type-limits"]
     sources = [str(driver_source or REPOSITORY / ("kernel/src/storage/" + backend + ".c")),
                str(REPOSITORY / "libc/src/utf8.c")]
     if backend == "exfat":
         sources.append(str(REPOSITORY / "libc/src/time_convert.c"))
-    subprocess.run(common + backend_flags + ["-Wno-unused-function", "-fsanitize=address,undefined",
-                   "-fno-sanitize-recover=all",
+    subprocess.run(common + backend_flags + ["-Wno-unused-function"] + SANITIZER_FLAGS + [
                    "-I" + str(REPOSITORY / "kernel/include"),
                    "-I" + str(REPOSITORY / "include"), "-idirafter",
                    str(REPOSITORY / "libc/include"),
                    "-I" + str(REPOSITORY / "kernel/src/storage"),
                    str(ROOT / "filesystems/mfqs/adapter.c"), str(ROOT / "filesystems/mfqs/host.c"),
+                   str(ROOT / "filesystems/mfqs/host_media.c"),
                    str(REPOSITORY / "kernel/src/vfs.c"),
                    *sources, "-o", str(adapter)],
                    check=True, timeout=120)
     for name in (("mkmgfs", "mgfsck") if backend == "mgfs" else ()):
-        tools[name] = Path(directory) / name
+        tools[name] = Path(directory) / (name + executable_suffix)
         # Match the checker target's existing warning selection.
         flags = ["-Wno-parentheses", "-Wno-unused-parameter"] if name == "mgfsck" else []
         sources = [str(REPOSITORY / "tools" / (name + ".c"))]
@@ -66,7 +99,7 @@ def build(directory, compiler, driver_source=None, backend="mgfs"):
         if name == "mkmgfs":
             includes = ["-I" + str(REPOSITORY / "include")]
             sources.append(str(REPOSITORY / "libc/src/utf8.c"))
-        subprocess.run(common + flags + includes + sources +
+        subprocess.run([tool_compiler] + common[1:] + flags + includes + sources +
                        ["-o", str(tools[name])], check=True, timeout=120)
     return adapter, tools
 
@@ -252,8 +285,9 @@ def qualify(directory, adapter, tools, compiler, trace, negative=None, driver_so
                            "libc/src/utf8.c": digest(REPOSITORY / "libc/src/utf8.c"),
                            str(source.relative_to(REPOSITORY)): digest(driver_source or source)},
                        harness_sha256={"tests/filesystems/mfqs/" + name: digest(ROOT / "filesystems/mfqs" / name)
-                           for name in ("adapter.c", "host.c", "host.h", "model.py", "runner.py", "images.py", "mgfs_images.py", "generator.py", "witnesses.py")},
-                       adapter_sha256=digest(adapter), sanitizers="address,undefined",
+                           for name in ("adapter.c", "host.c", "host.h", "host_media.c", "host_media.h", "model.py", "runner.py", "images.py", "mgfs_images.py", "generator.py", "witnesses.py")},
+                       adapter_sha256=digest(adapter),
+                       sanitizers=SANITIZER_NAME,
                        sanitizer_options={name: os.environ.get(name, "default") for name in ("ASAN_OPTIONS", "UBSAN_OPTIONS")})
     if backend == "mgfs":
         driver_text = Path(driver_source or source).read_text()
@@ -279,26 +313,47 @@ def qualify(directory, adapter, tools, compiler, trace, negative=None, driver_so
     (directory / "commands.tsv").write_text(wire)
     try:
         start = time.perf_counter()
-        cpu = resource.getrusage(resource.RUSAGE_CHILDREN)
         adapter_env = os.environ.copy()
         adapter_env.setdefault("ASAN_OPTIONS", "detect_leaks=0")
         with (directory / "observations.tsv").open("w") as stdout, (directory / "adapter.stderr").open("w") as stderr:
-            result = subprocess.run([str(adapter), str(image)], input=wire, text=True,
-                                    stdout=stdout, stderr=stderr, timeout=120,
-                                    env=adapter_env)
-        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+            if os.name != "nt":
+                cpu = resource.getrusage(resource.RUSAGE_CHILDREN)
+            process = subprocess.Popen([str(adapter), str(image)], stdin=subprocess.PIPE,
+                                       text=True, stdout=stdout, stderr=stderr,
+                                       env=adapter_env)
+            try:
+                process.communicate(wire, timeout=120)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+            if os.name == "nt":
+                creation, exit_time = _FileTime(), _FileTime()
+                kernel, user = _FileTime(), _FileTime()
+                if not _get_process_times(process._handle, ctypes.byref(creation),
+                                          ctypes.byref(exit_time), ctypes.byref(kernel),
+                                          ctypes.byref(user)):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                cpu_seconds = (((kernel.high << 32) | kernel.low) +
+                               ((user.high << 32) | user.low)) / 10_000_000
+                returncode = process.returncode
+            else:
+                after = resource.getrusage(resource.RUSAGE_CHILDREN)
+                cpu_seconds = (after.ru_utime + after.ru_stime -
+                               cpu.ru_utime - cpu.ru_stime)
+                returncode = process.returncode
         report["timing"] = dict(adapter_wall_seconds=time.perf_counter() - start,
-            adapter_cpu_seconds=after.ru_utime + after.ru_stime - cpu.ru_utime - cpu.ru_stime)
+                                adapter_cpu_seconds=cpu_seconds)
         output = (directory / "observations.tsv")
         comparison_output = output.read_text() if output.stat().st_size <= MAX_OUTPUT else ""
-        if comparison_output and not result.returncode and negative in ("offset", "count", "status", "pins", "middle", "tail"):
+        if comparison_output and not returncode and negative in ("offset", "count", "status", "pins", "middle", "tail"):
             comparison_output = corrupt_observation(trace, comparison_output, backend, layout, negative)
             (directory / "negative-observations.tsv").write_text(comparison_output)
         if output.stat().st_size > MAX_OUTPUT:
             report["failure"] = dict(kind="protocol", error="output exceeds bound")
-        elif result.returncode:
-            report["failure"] = compare(trace, expected, comparison_output, backend) or dict(kind="adapter", returncode=result.returncode)
-            report["adapter_returncode"] = result.returncode
+        elif returncode:
+            report["failure"] = compare(trace, expected, comparison_output, backend) or dict(kind="adapter", returncode=returncode)
+            report["adapter_returncode"] = returncode
         else:
             report["failure"] = compare(trace, expected, comparison_output, backend)
         metrics = [line[len("MFQS_METRICS "):] for line in
@@ -399,7 +454,9 @@ def main(argv=None):
         trace = (saved["trace"] if args.replay else generated_trace(backend, layout, seed, campaign)
                  if campaign else fixed_trace(backend, initial_files(layout)))
         validate_trace(trace, backend, layout)
-        adapter, tools = build(directory, args.cc, backend=backend)
+        adapter, tools = build(
+            directory, args.cc, backend=backend,
+            tool_compiler=os.environ.get("MANGROVE_FILESYSTEM_TOOLS_CC"))
         report = qualify(directory, adapter, tools, args.cc, trace, args.negative_control,
                          expected_initial=expected_initial, backend=backend, layout=layout, campaign=campaign, seed=seed)
     except (Unavailable, OSError, ValueError, TypeError, KeyError, AssertionError, subprocess.SubprocessError) as error:

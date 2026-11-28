@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
-#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "../shared/host_thread.h"
 
 #include "../../kernel/src/net/e1000.c"
+#define E1000_FIXTURE_STUB_RECEIVE_LINK
+#include "e1000_host_unexercised_stubs.h"
 
 #define WORKER_COUNT 8U
 #define SENDS_PER_WORKER 8U
@@ -46,7 +48,7 @@ static void *send_worker(void *argument)
 
 int main(void)
 {
-    pthread_t workers[WORKER_COUNT];
+    host_thread_t workers[WORKER_COUNT];
     u32 tag_counts[WORKER_COUNT + 1U] = {0};
 
     memset(controllers, 0, sizeof(controllers));
@@ -64,11 +66,11 @@ int main(void)
     }
 
     for (u32 index = 0; index < WORKER_COUNT; index++)
-        assert(pthread_create(&workers[index], NULL, send_worker,
-                              (void *)(uintptr_t)(index + 1U)) == 0);
+        assert(host_thread_create(&workers[index], send_worker,
+                                  (void *)(uintptr_t)(index + 1U)) == 0);
     __atomic_store_n(&start_sends, 1U, __ATOMIC_RELEASE);
     for (u32 index = 0; index < WORKER_COUNT; index++)
-        assert(pthread_join(workers[index], NULL) == 0);
+        assert(host_thread_join(&workers[index]) == 0);
 
     assert(successful_sends == E1000_TX_RING_COUNT);
     assert(controllers[0].tx_producer == 0U);

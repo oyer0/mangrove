@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include "../shared/host_condition.h"
+#include "../shared/host_thread.h"
 #include <net/ipv4.h>
 #include <net/checksum.h>
 #include <net/udp.h>
@@ -12,9 +13,9 @@
 
 #include "../../kernel/src/net/udp.c"
 
-static pthread_mutex_t udp_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t control_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t control_changed = PTHREAD_COND_INITIALIZER;
+static host_mutex_t udp_mutex = HOST_MUTEX_INITIALIZER;
+static host_mutex_t control_mutex = HOST_MUTEX_INITIALIZER;
+static host_condition_t control_changed = HOST_CONDITION_INITIALIZER;
 static _Thread_local bool unregister_thread;
 static bool receive_entered, release_receive, unregister_waiting;
 static _Atomic bool unregister_done;
@@ -24,12 +25,12 @@ u64 spin_lock_irqsave(spinlock_t *lock)
 {
     (void)lock;
     if (unregister_thread) {
-        pthread_mutex_lock(&control_mutex);
+        host_mutex_lock(&control_mutex);
         unregister_waiting = true;
-        pthread_cond_broadcast(&control_changed);
-        pthread_mutex_unlock(&control_mutex);
+        host_condition_broadcast(&control_changed);
+        host_mutex_unlock(&control_mutex);
     }
-    assert(pthread_mutex_lock(&udp_mutex) == 0);
+    assert(host_mutex_lock(&udp_mutex) == 0);
     return 0;
 }
 
@@ -37,7 +38,7 @@ void spin_unlock_irqrestore(spinlock_t *lock, u64 flags)
 {
     (void)lock;
     (void)flags;
-    assert(pthread_mutex_unlock(&udp_mutex) == 0);
+    assert(host_mutex_unlock(&udp_mutex) == 0);
 }
 
 u16 net_checksum(const void *data, usize length)
@@ -87,12 +88,12 @@ static void paused_handler(net_device_t *device, net_ipv4_t source,
     (void)payload;
     (void)length;
     atomic_fetch_add_explicit(&calls, 1U, memory_order_relaxed);
-    pthread_mutex_lock(&control_mutex);
+    host_mutex_lock(&control_mutex);
     receive_entered = true;
-    pthread_cond_broadcast(&control_changed);
+    host_condition_broadcast(&control_changed);
     while (!release_receive)
-        pthread_cond_wait(&control_changed, &control_mutex);
-    pthread_mutex_unlock(&control_mutex);
+        host_condition_wait(&control_changed, &control_mutex);
+    host_mutex_unlock(&control_mutex);
 }
 
 typedef struct { udp_register_result_t result; } register_call_t;
@@ -128,48 +129,48 @@ static void *unregister_paused(void *unused)
 
 int main(void)
 {
-    pthread_t first, second, receiver, unregisterer;
+    host_thread_t first, second, receiver, unregisterer;
     register_call_t a = {0}, b = {0};
 
     udp_init();
     assert(udp_register_handler(0x1234U, paused_handler) == UDP_REGISTERED);
     assert(udp_register_handler(0x1234U, noop_handler) == UDP_REGISTER_PORT_IN_USE);
 
-    assert(pthread_create(&first, NULL, register_same_port, &a) == 0);
-    assert(pthread_create(&second, NULL, register_same_port, &b) == 0);
+    assert(host_thread_create(&first, register_same_port, &a) == 0);
+    assert(host_thread_create(&second, register_same_port, &b) == 0);
     atomic_store_explicit(&start_race, true, memory_order_release);
-    assert(pthread_join(first, NULL) == 0);
-    assert(pthread_join(second, NULL) == 0);
+    assert(host_thread_join(&first) == 0);
+    assert(host_thread_join(&second) == 0);
     assert((a.result == UDP_REGISTERED && b.result == UDP_REGISTER_PORT_IN_USE) ||
            (b.result == UDP_REGISTERED && a.result == UDP_REGISTER_PORT_IN_USE));
     assert(udp_unregister_handler(0x4321U, noop_handler));
 
-    assert(pthread_create(&receiver, NULL, receive_packet, NULL) == 0);
-    pthread_mutex_lock(&control_mutex);
+    assert(host_thread_create(&receiver, receive_packet, NULL) == 0);
+    host_mutex_lock(&control_mutex);
     while (!receive_entered)
-        pthread_cond_wait(&control_changed, &control_mutex);
-    pthread_mutex_unlock(&control_mutex);
+        host_condition_wait(&control_changed, &control_mutex);
+    host_mutex_unlock(&control_mutex);
 
-    assert(pthread_create(&unregisterer, NULL, unregister_paused, NULL) == 0);
-    pthread_mutex_lock(&control_mutex);
+    assert(host_thread_create(&unregisterer, unregister_paused, NULL) == 0);
+    host_mutex_lock(&control_mutex);
     while (!unregister_waiting)
-        pthread_cond_wait(&control_changed, &control_mutex);
-    pthread_mutex_unlock(&control_mutex);
+        host_condition_wait(&control_changed, &control_mutex);
+    host_mutex_unlock(&control_mutex);
     assert(!atomic_load_explicit(&unregister_done, memory_order_acquire));
 
-    pthread_mutex_lock(&control_mutex);
+    host_mutex_lock(&control_mutex);
     release_receive = true;
-    pthread_cond_broadcast(&control_changed);
-    pthread_mutex_unlock(&control_mutex);
-    assert(pthread_join(receiver, NULL) == 0);
-    assert(pthread_join(unregisterer, NULL) == 0);
+    host_condition_broadcast(&control_changed);
+    host_mutex_unlock(&control_mutex);
+    assert(host_thread_join(&receiver) == 0);
+    assert(host_thread_join(&unregisterer) == 0);
     assert(atomic_load_explicit(&unregister_done, memory_order_acquire));
     assert(atomic_load_explicit(&calls, memory_order_relaxed) == 1U);
 
     /* Once unregister returns, no stale callback can run after its owner frees. */
     receive_entered = false;
-    assert(pthread_create(&receiver, NULL, receive_packet, NULL) == 0);
-    assert(pthread_join(receiver, NULL) == 0);
+    assert(host_thread_create(&receiver, receive_packet, NULL) == 0);
+    assert(host_thread_join(&receiver) == 0);
     assert(atomic_load_explicit(&calls, memory_order_relaxed) == 1U);
     return 0;
 }

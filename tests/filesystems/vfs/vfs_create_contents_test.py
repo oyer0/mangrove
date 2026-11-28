@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[3]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 source = (root / "kernel/src/vfs.c").read_text()
 
 
@@ -28,7 +29,9 @@ def function(name):
 prefix = r'''
 #include <assert.h>
 #include <errno.h>
-#include <pthread.h>
+#include "host_mutex.h"
+#include "host_condition.h"
+#include "host_thread.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,10 +42,10 @@ static vfs_super_t super;
 static vfs_node_t parent;
 static vfs_mount_t mounted_child;
 static spinlock_t vfs_metadata_lock;
-static pthread_mutex_t operation_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t metadata_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t race_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t race_condition = PTHREAD_COND_INITIALIZER;
+static host_mutex_t operation_mutex = HOST_MUTEX_INITIALIZER;
+static host_mutex_t metadata_mutex = HOST_MUTEX_INITIALIZER;
+static host_mutex_t race_mutex = HOST_MUTEX_INITIALIZER;
+static host_condition_t race_condition = HOST_CONDITION_INITIALIZER;
 static bool signal_waiter, waiter_ready;
 static bool device_live, mount_child, name_exists, permission;
 static bool pin_live, pin_unresolved, attached, fail_finish;
@@ -56,13 +59,13 @@ static u64 expected_length;
 
 static u64 fixture_spin_lock(spinlock_t *lock) {
     assert(lock == &vfs_metadata_lock);
-    assert(!pthread_mutex_lock(&metadata_mutex));
+    assert(!host_mutex_lock(&metadata_mutex));
     return 0;
 }
 static void fixture_spin_unlock(spinlock_t *lock, u64 flags) {
     (void)flags;
     assert(lock == &vfs_metadata_lock);
-    assert(!pthread_mutex_unlock(&metadata_mutex));
+    assert(!host_mutex_unlock(&metadata_mutex));
 }
 #define spin_lock_irqsave(lock) fixture_spin_lock(lock)
 #define spin_unlock_irqrestore(lock, flags) fixture_spin_unlock(lock, flags)
@@ -106,31 +109,31 @@ bool vfs_super_operation_lock(vfs_super_t *sb) {
     assert(sb == &super);
     if (fail_lock || !vfs_super_is_live(sb)) return false;
     if (signal_waiter) {
-        assert(!pthread_mutex_lock(&race_mutex));
+        assert(!host_mutex_lock(&race_mutex));
         waiter_ready = true;
-        assert(!pthread_cond_signal(&race_condition));
-        assert(!pthread_mutex_unlock(&race_mutex));
+        assert(!host_condition_signal(&race_condition));
+        assert(!host_mutex_unlock(&race_mutex));
     }
-    assert(!pthread_mutex_lock(&operation_mutex));
+    assert(!host_mutex_lock(&operation_mutex));
     if (!vfs_super_is_live(sb)) {
-        assert(!pthread_mutex_unlock(&operation_mutex));
+        assert(!host_mutex_unlock(&operation_mutex));
         return false;
     }
     return true;
 }
 void vfs_super_operation_unlock(vfs_super_t *sb) {
     assert(sb == &super);
-    assert(!pthread_mutex_unlock(&operation_mutex));
+    assert(!host_mutex_unlock(&operation_mutex));
 }
 void mutex_init(mutex_t *lock) { (void)lock; }
 bool mutex_lock(mutex_t *lock) {
     assert(lock == &super.operation_lock || lock);
     if (lock != &super.operation_lock) return true;
-    return pthread_mutex_lock(&operation_mutex) == 0;
+    return host_mutex_lock(&operation_mutex) == 0;
 }
 bool mutex_unlock(mutex_t *lock) {
     if (lock != &super.operation_lock) return true;
-    return pthread_mutex_unlock(&operation_mutex) == 0;
+    return host_mutex_unlock(&operation_mutex) == 0;
 }
 static u32 source(void *context, u64 offset, u8 *buffer, u32 requested) {
     (void)context;
@@ -144,7 +147,7 @@ static int fake_create(vfs_node_t *dir, vfs_node_t *prepared,
                        vfs_file_facts_t *facts, u64 *pin) {
     assert(dir == &parent && strcmp(name, "new") == 0);
     assert(prepared && prepared->fs_data == NULL);
-    assert(pthread_mutex_trylock(&operation_mutex) == EBUSY);
+    assert(host_mutex_trylock(&operation_mutex) == EBUSY);
     assert(length == expected_length && (length == 0 || read_source == source));
     (void)context;
     hook_calls++;
@@ -174,14 +177,14 @@ static void fake_discard(vfs_node_t *node, vfs_super_t *sb) {
 }
 int vfs_recovery_pin_finish_handoff(u64 id) {
     assert(id == 42 && pin_live && !pin_unresolved);
-    assert(!pthread_mutex_trylock(&operation_mutex));
-    assert(!pthread_mutex_unlock(&operation_mutex));
+    assert(!host_mutex_trylock(&operation_mutex));
+    assert(!host_mutex_unlock(&operation_mutex));
     finish_calls++;
     if (remove_during_finish) {
         late_observer = super.nodes; /* lookup admitted just after handoff */
         device_live = false;
         super.state = VFS_SUPER_DEAD;
-        assert(!pthread_mutex_lock(&metadata_mutex));
+        assert(!host_mutex_lock(&metadata_mutex));
         for (vfs_node_t *n = super.nodes; n; ) {
             vfs_node_t *next = n->next_in_super;
             n->super = NULL;
@@ -189,7 +192,7 @@ int vfs_recovery_pin_finish_handoff(u64 id) {
             n = next;
         }
         super.nodes = NULL;
-        assert(!pthread_mutex_unlock(&metadata_mutex));
+        assert(!host_mutex_unlock(&metadata_mutex));
     }
     if (fail_finish) { pin_unresolved = true; return VFS_ERR_UNCERTAIN; }
     attached = pin_live = false;
@@ -337,17 +340,17 @@ int main(void) {
      * normal detached-node rules, since other handles may still retain it. */
     fake_discard(late_observer, &super); kfree(late_observer);
     reset();
-    assert(!pthread_mutex_lock(&operation_mutex));
+    assert(!host_mutex_lock(&operation_mutex));
     signal_waiter = true;
-    pthread_t waiting;
-    assert(!pthread_create(&waiting, NULL, queued_create, NULL));
-    assert(!pthread_mutex_lock(&race_mutex));
+    host_thread_t waiting;
+    assert(!host_thread_create(&waiting, queued_create, NULL));
+    assert(!host_mutex_lock(&race_mutex));
     while (!waiter_ready)
-        assert(!pthread_cond_wait(&race_condition, &race_mutex));
-    assert(!pthread_mutex_unlock(&race_mutex));
+        assert(!host_condition_wait(&race_condition, &race_mutex));
+    assert(!host_mutex_unlock(&race_mutex));
     device_live = false;
-    assert(!pthread_mutex_unlock(&operation_mutex));
-    assert(!pthread_join(waiting, NULL));
+    assert(!host_mutex_unlock(&operation_mutex));
+    assert(!host_thread_join(&waiting));
     assert(!hook_calls && super.reference_count == 1 &&
            allocations == frees && !super.nodes);
     puts("VFS exclusive create: production admission and return-object lifetime passed");
@@ -378,8 +381,8 @@ with tempfile.TemporaryDirectory(prefix="mangrove-vfs-create-") as directory:
     binary = path / "create-test"
     compiler = sys.argv[1] if len(sys.argv) > 1 else "gcc"
     subprocess.run([
-        compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror",
-        "-fsanitize=address,undefined", "-pthread",
+        compiler, "-I" + str(root / "tests/shared"), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+        "-fsanitize=address,undefined", *THREAD_FLAGS,
         "-I" + str(root / "kernel/include"),
         "-I" + str(root / "include"),
         "-idirafter", str(root / "libc/include"),

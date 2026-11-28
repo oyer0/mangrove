@@ -9,8 +9,9 @@ import guest_mgfs_test as guest
 
 run='0123456789abcdef'
 
-def content(phase):
-    rows=guest.expected_operations(phase,run,221)
+def content(phase, trailing_remove_expected=-5):
+    rows=guest.expected_operations(phase,run,221,
+                                   trailing_remove_expected)
     return (f'GUESTFS1 phase={phase} run={run} bytes=8193\n'+
         ''.join(f'OP {i} {name} expected={n} observed={n}\n' for i,(name,n) in enumerate(rows,1))+
         f'GUESTFS1 complete phase={phase} run={run} ops={len(rows)} identifier=221\n')
@@ -23,7 +24,8 @@ for backend,label in secondary.LABELS.items():
             if name=='readonly-state':
                 text+=f'VOLUME1 identity instance=4 parent=5 name=disk2p1 mount=/vol/{label}\n'
             if name=='seed-close' and phase!='denied': text+=content('create' if phase=='create' else 'verify')
-            if name=='denied-mount-still-present': text+=content('verify')
+            if name=='denied-file-still-present':
+                text+=content('verify',-8 if backend=='mgfs' else -5)
             if name=='child-spawn': text+='VOLUME1 child-open-handles-exit\n'
             if name=='remount-identity': text+=content('verify')
         text+=f'VOLUME1 complete phase=volume-{phase} run={run} ops={len(secondary.expected_vops(phase,backend))}\n'
@@ -38,6 +40,15 @@ for backend,label in secondary.LABELS.items():
             negatives += [text.replace('VOLUME1 child-open-handles-exit\n',''),
                 text.replace('busy-file expected=-14 observed=-14','busy-file expected=0 observed=0'),
                 text.replace('not-automounted expected=0 observed=0','not-automounted expected=0 observed=1')]
+        if phase=='denied':
+            trailing_remove_expected=-8 if backend=='mgfs' else -5
+            trailing_remove_wrong=-5 if trailing_remove_expected==-8 else -8
+            negatives.append(text.replace(
+                f'file-trailing-remove expected={trailing_remove_expected} observed={trailing_remove_expected}',
+                f'file-trailing-remove expected={trailing_remove_wrong} observed={trailing_remove_wrong}'))
+            negatives.append(text.replace(
+                'unauthorized-file-remove expected=-8 observed=-8',
+                'unauthorized-file-remove expected=-8 observed=0'))
         for bad in negatives:
             assert bad != text, (backend, phase, 'ineffective negative control')
             try: secondary.validate(bad,phase,run,backend)
@@ -84,13 +95,21 @@ for i,(name,n) in enumerate(secondary.hotplug_rows(True),1):
     text+=f'VOP {i} {name} expected={n} observed={n}\n'
     if name=='initial-gpt-usb':text+='HOTPLUG1 original instance=4 parent=5\n'
     if name=='seed-close':text+=content('create')
-    if name=='offline-stale-cursor':text+=content('create')
+    if name=='offline-stale-replace':text+=content('create')
     if name=='replacement-gpt-usb':text+='HOTPLUG1 replacement instance=8 parent=9\n'
     if name=='stale-lifecycle-preserved':text+=content('verify')
 text+=f'HOTPLUG1 complete run={run} ops={len(secondary.hotplug_rows(True))}\n'
 secondary.validate_hotplug(text,run,events,actions,True)
+cursor = next(line for line in text.splitlines(keepends=True) if ' offline-stale-cursor ' in line)
+replace = next(line for line in text.splitlines(keepends=True) if ' offline-stale-replace ' in line)
+early_content = text.replace(replace+content('create'),replace,1)
+early_content = early_content.replace(cursor,cursor+content('create'),1)
+try: secondary.validate_hotplug(early_content,run,events,actions,True)
+except ValueError: pass
+else: raise AssertionError('content phase preceded stale snapshot and replace checks')
 for step in ('retained-busy','offline-stale-read','offline-stale-write','offline-stale-cursor',
-             'replacement-stale-read','replacement-stale-write','replacement-stale-cursor'):
+             'offline-stale-snapshot','offline-stale-replace','replacement-stale-read',
+             'replacement-stale-write','replacement-stale-cursor'):
     bad=re.sub(r'('+step+r' expected=-?\d+ observed=)-?\d+',r'\g<1>0',text)
     try:secondary.validate_hotplug(bad,run,events,actions,True)
     except ValueError:pass

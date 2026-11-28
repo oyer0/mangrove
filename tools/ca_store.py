@@ -30,13 +30,16 @@ CERTIFICATE = re.compile(
 
 
 def _manifest_for(bundle):
+    # Git may check this tracked text bundle out with CRLF on Windows. The
+    # manifest records the canonical LF bytes used by the source import.
+    bundle = bundle.replace(b"\r\n", b"\n")
     if len(bundle) > MAX_IMPORT_BYTES:
         raise ValueError("CA bundle exceeds the host import bound")
-    snapshot = re.search(rb"^## Certificate data from Mozilla as of: (.+)$",
+    snapshot = re.search(rb"^## Certificate data from Mozilla as of: ([^\r\n]+)\r?$",
                          bundle, re.MULTILINE)
-    source_hash = re.search(rb"^## SHA256: ([0-9a-f]{64})$", bundle,
+    source_hash = re.search(rb"^## SHA256: ([0-9a-f]{64})\r?$", bundle,
                             re.MULTILINE)
-    converter = re.search(rb"^## Conversion done with (mk-ca-bundle\.pl version [0-9]+(?:\.[0-9]+)*)\.$",
+    converter = re.search(rb"^## Conversion done with (mk-ca-bundle\.pl version [0-9]+(?:\.[0-9]+)*)\.\r?$",
                           bundle, re.MULTILINE)
     if not snapshot or not source_hash or not converter:
         raise ValueError("bundle lacks the expected curl/Mozilla provenance header")

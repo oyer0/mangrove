@@ -203,12 +203,14 @@ def main():
     parser.add_argument('--image', type=Path, required=True)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--qemu', default='qemu-system-x86_64')
-    parser.add_argument('--accel', choices=('kvm','tcg'), default=qemu_accel.default_accel())
+    parser.add_argument('--accel', choices=('kvm','tcg','whpx','hvf'))
     parser.add_argument('--mode', choices=('ps2-only','usb-only','both','all'), default='all')
     parser.add_argument('--rounds', type=int, default=20)
     parser.add_argument('--inject-aux', action='store_true',
                         help='inject one AUX output byte through emulated i8042 hardware')
     args = parser.parse_args()
+    if args.accel is None:
+        args.accel = qemu_accel.select_default_accel(args.qemu)
     if not 1 <= args.rounds <= 100: parser.error('--rounds must be in 1..100')
     error = qemu_accel.accel_error(args.accel, qemu=args.qemu)
     if error: parser.error(error)

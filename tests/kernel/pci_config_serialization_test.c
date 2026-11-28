@@ -1,10 +1,18 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
-#include <pthread.h>
-#include <sched.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <address_space.h>
 #include <spinlock.h>
 #include <pci.h>
+#include "../shared/host_thread.h"
+
+#ifdef _WIN32
+/* The PE/COFF link retains the unrelated MSI-X mapping routine. This test
+ * never maps hardware memory; fail closed if that path becomes reachable. */
+void *vmm_map_mmio(phys_addr_t physical_address, u64 size)
+{ (void)physical_address; (void)size; abort(); }
+#endif
 
 #define WORKERS 4U
 #define READS_PER_WORKER 12000U
@@ -48,7 +56,7 @@ void pci_test_outl(u16 port, u32 value)
     if (port == PCI_ADDRESS_PORT) {
         __atomic_store_n(&current_config_address, value, __ATOMIC_RELAXED);
         /* Force a competing CPU between the address and data port accesses. */
-        sched_yield();
+        host_thread_yield();
         return;
     }
 
@@ -75,7 +83,7 @@ u64 spin_lock_irqsave(spinlock_t *lock)
                                         __ATOMIC_ACQUIRE,
                                         __ATOMIC_RELAXED))
             return 0U;
-        sched_yield();
+        host_thread_yield();
     } while (true);
 }
 
@@ -111,20 +119,20 @@ static void *unsafe_read_worker(void *argument)
     return NULL;
 }
 
-static void run_workers(pthread_t threads[WORKERS],
+static void run_workers(host_thread_t threads[WORKERS],
                         pci_device_t devices[WORKERS],
                         void *(*worker)(void *))
 {
     for (u32 index = 0; index < WORKERS; index++)
-        assert(pthread_create(&threads[index], NULL, worker,
-                              &devices[index]) == 0);
+        assert(host_thread_create(&threads[index], worker,
+                                  &devices[index]) == 0);
     for (u32 index = 0; index < WORKERS; index++)
-        assert(pthread_join(threads[index], NULL) == 0);
+        assert(host_thread_join(&threads[index]) == 0);
 }
 
 int main(void)
 {
-    pthread_t threads[WORKERS];
+    host_thread_t threads[WORKERS];
     pci_device_t devices[WORKERS] = {0};
 
     for (u32 index = 0; index < WORKERS; index++) {

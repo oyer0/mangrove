@@ -173,7 +173,7 @@ def main():
     parser.add_argument("--ovmf-code", type=Path, required=True)
     parser.add_argument("--ovmf-vars", type=Path, required=True)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
-    parser.add_argument("--accel", choices=("kvm", "tcg"), required=True)
+    parser.add_argument("--accel", choices=("kvm", "tcg", "whpx", "hvf"), required=True)
     parser.add_argument("--pause-seconds", type=float, default=3.0)
     args = parser.parse_args()
     if qemu_accel.accel_error(args.accel, qemu=args.qemu):

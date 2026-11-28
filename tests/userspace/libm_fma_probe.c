@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "x87_hex.h"
 
 static uint64_t state = UINT64_C(0x464d415f4d414e47);
 static unsigned records;
@@ -44,23 +45,25 @@ static long double x87_value(uint64_t significand, uint16_t exponent)
 }
 
 #define RECORD_F(x, y, z) \
-    do { printf("F fma %a %a %a %a\n", (double)(x), (double)(y), \
+    do { printf("F fma %.13a %.13a %.13a %.13a\n", (double)(x), (double)(y), \
                 (double)(z), (double)fmaf((x), (y), (z))); ++records; } while (0)
 #define RECORD_D(x, y, z) \
-    do { printf("D fma %a %a %a %a\n", (x), (y), (z), fma((x), (y), (z))); \
+    do { printf("D fma %.13a %.13a %.13a %.13a\n", (x), (y), (z), fma((x), (y), (z))); \
          ++records; } while (0)
 #define RECORD_L(x, y, z) \
-    do { printf("L fma %La %La %La %La\n", (x), (y), (z), \
-                fmal((x), (y), (z))); ++records; } while (0)
+    do { printf("L fma %s %s %s %s\n", mg_test_x87_hex(x), \
+                mg_test_x87_hex(y), mg_test_x87_hex(z), \
+                mg_test_x87_hex(fmal((x), (y), (z)))); ++records; } while (0)
 #define RECORD_F_ROUND(mode, x, y, z) \
-    do { printf("F fma-round %a %a %a %d %a\n", (double)(x), (double)(y), \
+    do { printf("F fma-round %.13a %.13a %.13a %d %.13a\n", (double)(x), (double)(y), \
                 (double)(z), (mode), (double)fmaf((x), (y), (z))); ++records; } while (0)
 #define RECORD_D_ROUND(mode, x, y, z) \
-    do { printf("D fma-round %a %a %a %d %a\n", (x), (y), (z), (mode), \
+    do { printf("D fma-round %.13a %.13a %.13a %d %.13a\n", (x), (y), (z), (mode), \
                 fma((x), (y), (z))); ++records; } while (0)
 #define RECORD_L_ROUND(mode, x, y, z) \
-    do { printf("L fma-round %La %La %La %d %La\n", (x), (y), (z), \
-                (mode), fmal((x), (y), (z))); ++records; } while (0)
+    do { printf("L fma-round %s %s %s %d %s\n", mg_test_x87_hex(x), \
+                mg_test_x87_hex(y), mg_test_x87_hex(z), (mode), \
+                mg_test_x87_hex(fmal((x), (y), (z)))); ++records; } while (0)
 
 static int edge_checks(void)
 {

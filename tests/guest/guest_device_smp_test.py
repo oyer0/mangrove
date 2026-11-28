@@ -148,8 +148,7 @@ def main():
     parser.add_argument('--output', type=Path,
                         help='new retained evidence directory')
     artifacts.add_retention_argument(parser)
-    parser.add_argument('--accel', choices=('tcg', 'kvm'),
-                        default=guest.default_accel())
+    parser.add_argument('--accel', choices=('tcg', 'kvm', 'whpx', 'hvf'))
     parser.add_argument('--qemu', default='qemu-system-x86_64')
     parser.add_argument('--ovmf-code', type=Path, default=default_path('code'))
     parser.add_argument('--ovmf-vars', type=Path, default=default_path('vars'))
@@ -157,6 +156,8 @@ def main():
     parser.add_argument('--negative-control', action='store_true',
                         help='run device SMP evidence-validator controls only')
     args = parser.parse_args()
+    if args.accel is None:
+        args.accel = guest.default_accel(args.qemu)
     error = guest.accel_error(args.accel, args.qemu)
     if error:
         parser.error(error)

@@ -4,7 +4,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <pthread.h>
+#include "host_condition.h"
+#include "host_thread.h"
 #include <storage/gpt.h>
 #include <mg/storage.h>
 #include <mangrove_errors.h>
@@ -26,10 +27,24 @@ static bool partial_write, management_blocked, native_swap, system_managed;
 static usize live_requested, peak_requested;
 static unsigned allocations, fail_allocation;
 static FILE *image;
-static pthread_mutex_t metadata = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t pause_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t pause_changed = PTHREAD_COND_INITIALIZER;
+static host_mutex_t metadata = HOST_MUTEX_INITIALIZER;
+static host_mutex_t pause_lock = HOST_MUTEX_INITIALIZER;
+static host_condition_t pause_changed = HOST_CONDITION_INITIALIZER;
 static bool pause_writer, writer_paused, writer_resume;
+
+/* Formatting uses neither filesystem registration nor FAT32 label dispatch. */
+#ifdef FORMAT_BASELINE
+/* PE links can retain the historical label dispatch alongside formatting. */
+bool vfs_filesystem_label(block_device_t *dev, const char *fs_name,
+                          char *out, usize capacity)
+{
+    (void)dev; (void)fs_name; (void)out; (void)capacity;
+    abort();
+}
+#endif
+int vfs_register_fs(vfs_fs_type_t *type) { (void)type; abort(); }
+int fat32_set_label_for_id(block_device_t *dev, u64 id, const char *label)
+{ (void)dev; (void)id; (void)label; abort(); }
 
 #include "format_vfs.inc"
 
@@ -57,8 +72,8 @@ bool mutex_try_lock(mutex_t *lock) {
     lock->owner = (void *)1; return true;
 }
 bool mutex_unlock(mutex_t *lock) { assert(lock->owner); lock->owner = NULL; return true; }
-u64 spin_lock_irqsave(spinlock_t *lock) { (void)lock; assert(!pthread_mutex_lock(&metadata)); return 0; }
-void spin_unlock_irqrestore(spinlock_t *lock, u64 flags) { (void)lock; assert(!flags && !pthread_mutex_unlock(&metadata)); }
+u64 spin_lock_irqsave(spinlock_t *lock) { (void)lock; assert(!host_mutex_lock(&metadata)); return 0; }
+void spin_unlock_irqrestore(spinlock_t *lock, u64 flags) { (void)lock; assert(!flags && !host_mutex_unlock(&metadata)); }
 bool block_io_begin_quiesce(void) {
     if (management_blocked) return false;
     if (replace_admission) { device.id++; replace_admission = false; }
@@ -105,10 +120,10 @@ bool block_write_for_id(block_device_t *dev, u64 id, u64 lba, u32 count, const v
     writes++;
     if (id != 93U) replacement_writes++;
     if (pause_writer && writes == 1U) {
-        assert(!pthread_mutex_lock(&pause_lock)); writer_paused=true;
-        assert(!pthread_cond_broadcast(&pause_changed));
-        while(!writer_resume) assert(!pthread_cond_wait(&pause_changed,&pause_lock));
-        assert(!pthread_mutex_unlock(&pause_lock));
+        assert(!host_mutex_lock(&pause_lock)); writer_paused=true;
+        assert(!host_condition_broadcast(&pause_changed));
+        while(!writer_resume) assert(!host_condition_wait(&pause_changed,&pause_lock));
+        assert(!host_mutex_unlock(&pause_lock));
     }
     bool failed = writes == fail_write;
     usize bytes = failed ? (partial_write ? (usize)count*256U : 0U) : (usize)count*512U;
@@ -373,8 +388,10 @@ static void successful_and_faults(void) {
     prepare(8U);
     assert(storage_format_filesystem_for_id(&device,93U,"exfat")!=VFS_OK && !writes && !recovery_pins && !live_requested);
 }
-static void *format_worker(void *unused) {
-    (void)unused; return (void *)(usize)storage_format_filesystem_for_id(&device,93U,"exfat");
+static void *format_worker(void *argument) {
+    int *result = argument;
+    *result = storage_format_filesystem_for_id(&device,93U,"exfat");
+    return NULL;
 }
 static void registered_ranges(void) {
     static const char *names[]={"fat32","mgfs","exfat"};
@@ -400,14 +417,15 @@ static void registered_ranges(void) {
 }
 static void concurrent_format(void) {
     prepare(12000U); pause_writer=true; writer_paused=writer_resume=false;
-    pthread_t worker; assert(!pthread_create(&worker,NULL,format_worker,NULL));
-    assert(!pthread_mutex_lock(&pause_lock));
-    while(!writer_paused) assert(!pthread_cond_wait(&pause_changed,&pause_lock));
+    int result = VFS_ERR_BUSY;
+    host_thread_t worker; assert(!host_thread_create(&worker,format_worker,&result));
+    assert(!host_mutex_lock(&pause_lock));
+    while(!writer_paused) assert(!host_condition_wait(&pause_changed,&pause_lock));
     assert(storage_format_filesystem_for_id(&device,93U,"mgfs")==VFS_ERR_BUSY);
     assert(vfs_device_already_mounted(&device)); /* Private reservation excludes mounting. */
-    writer_resume=true; assert(!pthread_cond_broadcast(&pause_changed));
-    assert(!pthread_mutex_unlock(&pause_lock));
-    void *result; assert(!pthread_join(worker,&result) && (usize)result==VFS_OK);
+    writer_resume=true; assert(!host_condition_broadcast(&pause_changed));
+    assert(!host_mutex_unlock(&pause_lock));
+    assert(!host_thread_join(&worker) && result==VFS_OK);
     pause_writer=false; assert(!live_requested && !recovery_pins);
 }
 #endif

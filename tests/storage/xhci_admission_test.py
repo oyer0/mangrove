@@ -30,6 +30,8 @@ mutex=re.sub(r'static void mutex_irq_restore\(u64 flags\).*?\n}', 'static void m
 wake=function((ROOT/'kernel/src/scheduler.c').read_text(),'scheduler_mutex_wake')
 block=(ROOT/'kernel/src/block.c').read_text()
 gate=block[block.index('static mutex_t block_io_gate;'):block.index('static bool block_cache_range_overlaps')]
+gate=gate.replace('static mutex_t block_io_gate;',
+                  'static mutex_t block_io_gate={.state_lock=HOST_MUTEX_INITIALIZER};')
 xhci=(ROOT/'kernel/src/usb/xhci.c').read_text()
 structures=xhci[xhci.index('typedef struct {\n    bool pending;'):xhci.index('/* Accessors are implemented below')].replace('static bool g_xhc_init_started;','')
 headers=''.join(stripped((ROOT/'kernel/include/usb'/n).read_text()) for n in ('xhci_trb.h','xhci_context.h','xhci.h','xhci_regs.h','xhci_ring.h'))
@@ -91,7 +93,7 @@ static xhci_controller_t *init(void){
 static void idle(void){assert(!block_io_depth&&!block_io_callbacks&&!block_io_gate.owner&&!block_io_gate.wait_head);}
 int main(void){
  owner.state=service.state=competitor.state=THREAD_STATE_RUNNING;
- pthread_cond_init(&owner.condition,NULL);pthread_cond_init(&service.condition,NULL);pthread_cond_init(&competitor.condition,NULL);
+ assert(!host_condition_init(&owner.condition));assert(!host_condition_init(&service.condition));assert(!host_condition_init(&competitor.condition));
  xhci_controller_t*x=init();
  /* Historical conflict: ordinary BOT transfer owns the single waiter. */
  assert(block_io_acquire());block_callback_enter();
@@ -183,7 +185,7 @@ int main(void){
   assert(block_io_gate.wait_head==&service&&block_io_gate.wait_tail==&service);
   self=&owner;block_callback_leave();block_io_release();self=&service;xhci_process_port_work(x);idle();
  }
- printf("PASS: production xHCI/FIFO/block deferred admission; waiter-before-gate, FIFO/no overtaking, nested release, cancellation, generations, failure cleanup, 10000 repeated handoffs; host-fixture mutex=%zu bytes (pthread lock), controller=%zu\n",sizeof(mutex_t),sizeof(*x));
+ printf("PASS: production xHCI/FIFO/block deferred admission; waiter-before-gate, FIFO/no overtaking, nested release, cancellation, generations, failure cleanup, 10000 repeated handoffs; host-fixture mutex=%zu bytes, controller=%zu\n",sizeof(mutex_t),sizeof(*x));
 }
 '''
 with tempfile.TemporaryDirectory(prefix='mangrove-xhci-admission-') as tmp:
@@ -191,5 +193,8 @@ with tempfile.TemporaryDirectory(prefix='mangrove-xhci-admission-') as tmp:
     types='\n#include <string.h>\ntypedef uint8_t u8;typedef uint16_t u16;typedef uint32_t u32;typedef size_t usize;typedef uintptr_t phys_addr_t;typedef struct{void*virt;u64 phys;}dma_buffer_t;\n#define XHCI_DEVICE_CLASS_HID 1U\ntypedef struct{unsigned unused;}xhci_storage_probe_result_t;\n'
     path.write_text(pre+types+wake+mutex+gate+'\n#undef __atomic_store_n\n'+headers+structures+management_functions+fixture+''.join(function(xhci,n) for n in names)+post)
     exe=path.with_suffix('')
-    subprocess.run([sys.argv[1]if len(sys.argv)>1 else 'cc','-std=c11','-Wall','-Wextra','-Wno-unused-function','-Werror','-pthread','-fsanitize=address,undefined','-fno-sanitize-recover=all',str(path),'-o',str(exe)],check=True)
+    thread_flags = [] if os.name == 'nt' else ['-pthread']
+    subprocess.run([sys.argv[1]if len(sys.argv)>1 else 'cc','-std=c11','-Wall','-Wextra','-Wno-unused-function','-Werror',
+                    *thread_flags,'-I',str(ROOT/'tests/shared'),
+                    '-fsanitize=address,undefined','-fno-sanitize-recover=all',str(path),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'},check=True,timeout=30)

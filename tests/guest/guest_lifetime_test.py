@@ -323,8 +323,7 @@ def independent_payload(data,backend,path,image,output,log):
     if backend=='mgfs':return guest.payload(data,guest.find(data,path)[1])
     if backend=='exfat':return secondary.ExfatReader(data).find(path)['data']
     image.write_bytes(data)
-    guest.command(['mcopy','-i',image,'::'+path,output],log)
-    return output.read_bytes()
+    return guest.read_fat_file(image,path,output,log)
 
 def campaign(args):
     folder=args.output
@@ -443,7 +442,7 @@ def campaign(args):
         # Checker success is recorded, not mistaken for resolution of runtime
         # uncertainty. Failed media is preserved without repair or another boot.
         import subprocess
-        checker=[str(args.build_dir/'mgfsck'),str(retained_image)] if backend=='mgfs' else ['/usr/sbin/fsck.'+('fat' if backend=='fat32' else 'exfat'),'-n',str(retained_image)]
+        checker=[str(args.build_dir/'mgfsck'),str(retained_image)] if backend=='mgfs' else [secondary.host_tool('fsck.'+('fat' if backend=='fat32' else 'exfat')),'-n',str(retained_image)]
         checked=subprocess.run(checker,
                                text=True,capture_output=True,timeout=30)
         (folder/'uncertain-checker.log').write_text(checked.stdout+checked.stderr)
@@ -482,12 +481,14 @@ def main():
     parser.add_argument('--mutation',choices=('write','replace'),default='write')
     parser.add_argument('--replacement-phase',choices=('stage','publication','cleanup'),default='stage')
     parser.add_argument('--run-id')
-    parser.add_argument('--accel',choices=('tcg','kvm'),default=guest.default_accel())
+    parser.add_argument('--accel',choices=('tcg','kvm','whpx','hvf'))
     parser.add_argument('--qemu',default='qemu-system-x86_64')
     parser.add_argument('--timeout',type=int,default=180)
     parser.add_argument('--ovmf-code',type=Path,default=default_path('code'))
     parser.add_argument('--ovmf-vars',type=Path,default=default_path('vars'))
     args=parser.parse_args()
+    if args.accel is None:
+        args.accel = guest.default_accel(args.qemu)
     error=guest.accel_error(args.accel,args.qemu)
     if error: parser.error(error)
     args.build_dir=args.build_dir.resolve()

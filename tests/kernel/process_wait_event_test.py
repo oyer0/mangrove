@@ -10,6 +10,7 @@ import tempfile
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 CC = sys.argv[1] if len(sys.argv) > 1 else 'cc'
 
 
@@ -29,7 +30,10 @@ def function(source, name):
 
 prefix = r'''
 #include <assert.h>
-#include <pthread.h>
+#include "host_mutex.h"
+#include "host_condition.h"
+#include "host_thread.h"
+#include "host_barrier.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -55,7 +59,7 @@ enum { MG_OK=0, MG_ERR_BAD_ARGUMENT=-4, MG_ERR_INVALID_HANDLE=-8,
 #define SCHEDULER_DISPATCH_BLOCK 1
 #define SCHEDULER_DISPATCH_TERMINATE 2
 typedef u32 thread_state_t;
-typedef pthread_mutex_t spinlock_t;
+typedef host_mutex_t spinlock_t;
 typedef u32 thread_priority_t;
 typedef struct process process_t;
 typedef struct kernel_object kernel_object_t;
@@ -111,11 +115,11 @@ struct process {
 };
 typedef struct { u64 blocks, wakeups, sleeping_threads, blocked_threads; }
     scheduler_stats_t;
-static spinlock_t process_registry_lock = PTHREAD_MUTEX_INITIALIZER;
-static spinlock_t scheduler_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t scheduler_cv = PTHREAD_COND_INITIALIZER;
-static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t gate_cv = PTHREAD_COND_INITIALIZER;
+static spinlock_t process_registry_lock = HOST_MUTEX_INITIALIZER;
+static spinlock_t scheduler_lock = HOST_MUTEX_INITIALIZER;
+static host_condition_t scheduler_cv = HOST_CONDITION_INITIALIZER;
+static host_mutex_t gate_lock = HOST_MUTEX_INITIALIZER;
+static host_condition_t gate_cv = HOST_CONDITION_INITIALIZER;
 static scheduler_stats_t scheduler_stats;
 static kernel_thread_t *current_thread, *idle_thread, *sleeping_threads;
 static bool preemption_pending;
@@ -159,18 +163,18 @@ static u64 spin_lock_irqsave(spinlock_t *lock)
 {
     u64 old = tls_if;
     tls_if = false;
-    pthread_mutex_lock(lock);
+    host_mutex_lock(lock);
     tls_lock_depth++;
     return old;
 }
 static void spin_unlock_irqrestore(spinlock_t *lock, u64 flags)
 {
     assert(tls_lock_depth); tls_lock_depth--;
-    pthread_mutex_unlock(lock); tls_if = flags != 0;
+    host_mutex_unlock(lock); tls_if = flags != 0;
 }
 static void spin_lock(spinlock_t *lock)
 {
-    pthread_mutex_lock(lock);
+    host_mutex_lock(lock);
     tls_lock_depth++;
     if (lock == &process_registry_lock && tls_if)
         __atomic_add_fetch(&registry_if_violations,1U,__ATOMIC_RELAXED);
@@ -178,7 +182,7 @@ static void spin_lock(spinlock_t *lock)
 static void spin_unlock(spinlock_t *lock)
 {
     assert(tls_lock_depth); tls_lock_depth--;
-    pthread_mutex_unlock(lock);
+    host_mutex_unlock(lock);
     if (lock == &process_registry_lock && complete_on_registration_unlock &&
         parent.waiting_child == &child) {
         complete_on_registration_unlock = false;
@@ -247,7 +251,7 @@ static bool scheduler_enqueue_locked(kernel_thread_t *thread)
 {
     if (scheduler_enqueue_fails) return false;
     thread->queued=true;
-    pthread_cond_broadcast(&scheduler_cv);
+    host_condition_broadcast(&scheduler_cv);
     return true;
 }
 static u32 cpu_current_index(void) { return 0; }
@@ -267,12 +271,12 @@ static bool scheduler_prepare_dispatch_locked(int action,
         return true;
     }
     assert(action == SCHEDULER_DISPATCH_BLOCK);
-    pthread_mutex_lock(&gate_lock);
+    host_mutex_lock(&gate_lock);
     gate_block_count++;
-    pthread_cond_broadcast(&gate_cv);
-    pthread_mutex_unlock(&gate_lock);
+    host_condition_broadcast(&gate_cv);
+    host_mutex_unlock(&gate_lock);
     while (current_thread->state == THREAD_STATE_BLOCKED)
-        pthread_cond_wait(&scheduler_cv, &scheduler_lock);
+        host_condition_wait(&scheduler_cv, &scheduler_lock);
     assert(current_thread->state == THREAD_STATE_READY &&
            current_thread->queued);
     current_thread->queued=false;
@@ -284,13 +288,13 @@ static void fixture_before_waiter_delivery(process_t *p,
                                            kernel_thread_t *thread)
 {
     (void)p; (void)thread;
-    pthread_mutex_lock(&gate_lock);
+    host_mutex_lock(&gate_lock);
     if (delay_delivery) {
         delivery_entered=true;
-        pthread_cond_broadcast(&gate_cv);
-        while (!release_delivery) pthread_cond_wait(&gate_cv, &gate_lock);
+        host_condition_broadcast(&gate_cv);
+        while (!release_delivery) host_condition_wait(&gate_cv, &gate_lock);
     }
-    pthread_mutex_unlock(&gate_lock);
+    host_mutex_unlock(&gate_lock);
 }
 '''
 
@@ -414,9 +418,10 @@ static void setup(void)
     registry_if_violations=0; dynamic_parent_refs_after_concurrent_owner_drop=0;
     tls_if=true; tls_lock_depth=0;
 }
-static void *wait_call(void *unused)
+typedef struct { void *result; } wait_job_t;
+static void *wait_call(void *argument)
 {
-    (void)unused; tls_current_thread=selected_waiter;
+    tls_current_thread=selected_waiter;
     i32 status=-1;
     int rc=process_wait(&parent,77,&status);
     if (!tls_if || tls_lock_depth)
@@ -424,13 +429,15 @@ static void *wait_call(void *unused)
             rc,tls_if,tls_lock_depth,gate_block_count);
     assert(tls_if && tls_lock_depth==0);
     u64 packed=(u32)rc | ((u64)(u32)status << 32);
-    return (void *)(uintptr_t)packed;
+    void *result = (void *)(uintptr_t)packed;
+    if (argument) ((wait_job_t *)argument)->result = result;
+    return result;
 }
 static void wait_for_block(unsigned count)
 {
-    pthread_mutex_lock(&gate_lock);
-    while (gate_block_count<count) pthread_cond_wait(&gate_cv,&gate_lock);
-    pthread_mutex_unlock(&gate_lock);
+    host_mutex_lock(&gate_lock);
+    while (gate_block_count<count) host_condition_wait(&gate_cv,&gate_lock);
+    host_mutex_unlock(&gate_lock);
 }
 static void *complete_after_block(void *unused)
 {
@@ -546,31 +553,31 @@ int main(int argc,char**argv)
         !parent.waiting_thread&&private_status==-1&&
         child.object.ref_count==private_refs&&tls_if&&!tls_lock_depth);
  setup();
- pthread_t completer,waiter;void*result;
+ host_thread_t completer,waiter;void*result;
  complete_child(&child,&child_thread,23);assert_wait_success(wait_call(NULL));
  setup();complete_on_registration_unlock=true;assert_wait_success(wait_call(NULL));
- setup();assert(!pthread_create(&completer,NULL,complete_after_block,NULL));
- assert_wait_success(wait_call(NULL));pthread_join(completer,NULL);
- setup();assert(!pthread_create(&waiter,NULL,wait_call,NULL));wait_for_block(1);
+ setup();assert(!host_thread_create(&completer, complete_after_block,NULL));
+ assert_wait_success(wait_call(NULL));assert(!host_thread_join(&completer));
+ setup();wait_job_t wait_result={0};assert(!host_thread_create(&waiter, wait_call,&wait_result));wait_for_block(1);
  tls_current_thread=&second_parent_thread;i32 status;
  assert(process_wait(&parent,77,&status)==MG_ERR_BUSY);
- complete_child(&child,&child_thread,23);pthread_join(waiter,&result);assert_wait_success(result);
+ complete_child(&child,&child_thread,23);assert(!host_thread_join(&waiter));assert_wait_success(wait_result.result);
  assert(process_wait(&parent,77,&status)==MG_ERR_INVALID_HANDLE);
- setup();assert(!pthread_create(&completer,NULL,spurious_then_complete,NULL));
- assert_wait_success(wait_call(NULL));pthread_join(completer,NULL);
- setup();assert(!pthread_create(&completer,NULL,terminate_parent_while_waiting,NULL));
- result=wait_call(NULL);pthread_join(completer,NULL);assert((i32)(u32)(uintptr_t)result==MG_ERR_SHUTDOWN);
+ setup();assert(!host_thread_create(&completer, spurious_then_complete,NULL));
+ assert_wait_success(wait_call(NULL));assert(!host_thread_join(&completer));
+ setup();assert(!host_thread_create(&completer, terminate_parent_while_waiting,NULL));
+ result=wait_call(NULL);assert(!host_thread_join(&completer));assert((i32)(u32)(uintptr_t)result==MG_ERR_SHUTDOWN);
  assert(!parent.waiting_thread&&!parent.thread_list_readers);
  /* A scheduled joiner cannot end its registration during completion wake.
   * The registry stays held until the event is published, even if another
   * event would otherwise let the same waiter consume its durable status. */
  setup();delay_delivery=true;
- assert(!pthread_create(&completer,NULL,delayed_completion,NULL));
- assert(!pthread_create(&waiter,NULL,wait_call,NULL));
- pthread_mutex_lock(&gate_lock);while(!delivery_entered)pthread_cond_wait(&gate_cv,&gate_lock);pthread_mutex_unlock(&gate_lock);
- assert(pthread_mutex_trylock(&process_registry_lock)!=0);
- pthread_mutex_lock(&gate_lock);release_delivery=true;pthread_cond_broadcast(&gate_cv);pthread_mutex_unlock(&gate_lock);
- pthread_join(completer,NULL);pthread_join(waiter,&result);assert_wait_success(result);
+ assert(!host_thread_create(&completer, delayed_completion,NULL));
+ wait_job_t delayed_wait_result={0};assert(!host_thread_create(&waiter, wait_call,&delayed_wait_result));
+ host_mutex_lock(&gate_lock);while(!delivery_entered)host_condition_wait(&gate_cv,&gate_lock);host_mutex_unlock(&gate_lock);
+ assert(host_mutex_trylock(&process_registry_lock)!=0);
+ host_mutex_lock(&gate_lock);release_delivery=true;host_condition_broadcast(&gate_cv);host_mutex_unlock(&gate_lock);
+ assert(!host_thread_join(&completer));assert(!host_thread_join(&waiter));assert_wait_success(delayed_wait_result.result);
  assert(!parent_thread.event_wake_pending&&!parent.thread_list_readers&&!parent.waiting_thread);
  /* No pending completion exists after registration ends: another sleep has
   * neither an old pending event nor a delivery pointer waiting to wake it. */
@@ -597,7 +604,8 @@ with HostFixture("process-wait") as fixture:
     binary = fixture.path / "wait"
     path.write_text('#include "' + str(ROOT / "tests/kernel/process_cleanup_fixture.h") + '"\n' + code)
     fixture.run([CC, "-std=gnu17", "-Wall", "-Wextra", "-Werror",
-                 "-Wno-unused-function", "-pthread", "-fsanitize=address,undefined",
+                 "-Wno-unused-function", *THREAD_FLAGS,
+                 "-I", str(ROOT / "tests/shared"), "-fsanitize=address,undefined",
                  str(path), "-o", str(binary)])
     env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0"}
     print(fixture.run([str(binary)], env=env).stdout, end="")

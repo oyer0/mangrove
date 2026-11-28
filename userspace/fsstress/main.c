@@ -12,9 +12,28 @@ static int number(const char *s,uint64_t *n,unsigned base)
 }
 static int root_valid(const char *s)
 {
-    if(*s!='/' || strlen(s)>160 || strlen(s)<4 || s[strlen(s)-1]=='/')return 0;
-    for(const char *p=s;*p;p++)if(!((*p>='a' && *p<='z')||(*p>='A'&&*p<='Z')||(*p>='0'&&*p<='9')||*p=='/'||*p=='-'||*p=='_'))return 0;
-    for(const char *p=s;*p;p++)if(p[0]=='/' && p[1]=='/')return 0;
+    size_t length = strlen(s);
+    if (length < 4 || length > 160 || s[length - 1] == '/') return 0;
+#ifdef FSSTRESS_WINDOWS_HOST
+    /* An explicit local drive keeps the workload out of UNC and
+     * current-drive namespaces. Win32 normalizes terminal dots and spaces. */
+    if (!((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) ||
+        s[1] != ':') return 0;
+    s += 2;
+#endif
+    if (*s != '/') return 0;
+    for (const char *p = s; *p; p++) {
+        if (*p == '/') {
+            if (p[1] == '/') return 0;
+            continue;
+        }
+        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+            (*p >= '0' && *p <= '9') || *p == '-' || *p == '_') continue;
+#ifdef FSSTRESS_WINDOWS_HOST
+        if ((*p == '.' || *p == ' ') && p[1] != '/' && p[1] != '\0') continue;
+#endif
+        return 0;
+    }
     return 1;
 }
 int fs_main(int argc,char **argv)

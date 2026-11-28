@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 CC = sys.argv[1] if len(sys.argv) > 1 else "cc"
 sys.path.insert(0, str(ROOT / "tests/shared"))
 from host_fixture import HostFixture
@@ -30,7 +31,10 @@ def function(path, name):
 
 prefix = r'''
 #include <assert.h>
-#include <pthread.h>
+#include "host_mutex.h"
+#include "host_condition.h"
+#include "host_thread.h"
+#include "host_barrier.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -51,7 +55,7 @@ enum { SCHEDULER_WAKE_FAILED, SCHEDULER_WAKE_DELIVERED,
        SCHEDULER_WAKE_ALREADY_TERMINATED };
 enum { SCHEDULER_DISPATCH_BLOCK };
 typedef int scheduler_wake_result_t;
-typedef pthread_mutex_t spinlock_t;
+typedef host_mutex_t spinlock_t;
 typedef struct process process_t;
 typedef struct kernel_thread kernel_thread_t;
 typedef struct kernel_object {
@@ -79,8 +83,8 @@ struct process {
     process_t *next_all;
     kernel_object_t object;
 };
-static spinlock_t process_registry_lock = PTHREAD_MUTEX_INITIALIZER;
-static spinlock_t scheduler_lock = PTHREAD_MUTEX_INITIALIZER;
+static spinlock_t process_registry_lock = HOST_MUTEX_INITIALIZER;
+static spinlock_t scheduler_lock = HOST_MUTEX_INITIALIZER;
 static kernel_thread_t cleanup_worker;
 static kernel_thread_t *process_cleanup_worker = &cleanup_worker;
 static kernel_thread_t *current_thread = &cleanup_worker, *idle_thread;
@@ -90,9 +94,12 @@ static _Thread_local unsigned held_spinlocks;
 static struct { unsigned blocks, blocked_threads; } scheduler_stats;
 static unsigned scheduler_unblocks, cleanup_completions;
 static unsigned process_destructions;
-static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t gate_cond = PTHREAD_COND_INITIALIZER;
-static pthread_t publication_tid, exit_tid, scan_tid;
+static host_mutex_t gate_lock = HOST_MUTEX_INITIALIZER;
+static host_condition_t gate_cond = HOST_CONDITION_INITIALIZER;
+static _Thread_local char host_thread_identity_token;
+static const void *host_thread_identity(void)
+{ return &host_thread_identity_token; }
+static const void *publication_tid, *exit_tid, *scan_tid;
 static bool publication_tid_valid, exit_tid_valid, scan_tid_valid;
 static bool hold_publication_unlock, publication_at_unlock;
 static bool release_publication, exit_lock_attempted;
@@ -104,45 +111,45 @@ static u64 spin_lock_irqsave(spinlock_t *lock) {
     u64 old = irq_enabled;
     irq_enabled = false;
     if (lock == &process_registry_lock) {
-        pthread_mutex_lock(&gate_lock);
-        if (exit_tid_valid && pthread_equal(pthread_self(), exit_tid)) {
+        host_mutex_lock(&gate_lock);
+        if (exit_tid_valid && host_thread_identity() == exit_tid) {
             exit_lock_attempted = true;
-            pthread_cond_broadcast(&gate_cond);
+            host_condition_broadcast(&gate_cond);
         }
         if (publication_tid_valid &&
-            pthread_equal(pthread_self(), publication_tid)) {
+            host_thread_identity() == publication_tid) {
             publication_lock_attempted = true;
-            pthread_cond_broadcast(&gate_cond);
+            host_condition_broadcast(&gate_cond);
         }
-        pthread_mutex_unlock(&gate_lock);
+        host_mutex_unlock(&gate_lock);
     }
-    assert(pthread_mutex_lock(lock) == 0);
+    assert(host_mutex_lock(lock) == 0);
     held_spinlocks++;
     return old;
 }
 static void spin_unlock_irqrestore(spinlock_t *lock, u64 old) {
     assert(held_spinlocks);
     if (lock == &process_registry_lock) {
-        pthread_mutex_lock(&gate_lock);
+        host_mutex_lock(&gate_lock);
         if (hold_publication_unlock && publication_tid_valid &&
-            pthread_equal(pthread_self(), publication_tid) &&
+            host_thread_identity() == publication_tid &&
             concurrent_process && concurrent_process->launch_ready) {
             publication_at_unlock = true;
-            pthread_cond_broadcast(&gate_cond);
+            host_condition_broadcast(&gate_cond);
             while (!release_publication)
-                pthread_cond_wait(&gate_cond, &gate_lock);
+                host_condition_wait(&gate_cond, &gate_lock);
         }
         if (hold_scan_unlock && scan_tid_valid &&
-            pthread_equal(pthread_self(), scan_tid)) {
+            host_thread_identity() == scan_tid) {
             scan_at_unlock = true;
-            pthread_cond_broadcast(&gate_cond);
+            host_condition_broadcast(&gate_cond);
             while (!release_scan)
-                pthread_cond_wait(&gate_cond, &gate_lock);
+                host_condition_wait(&gate_cond, &gate_lock);
         }
-        pthread_mutex_unlock(&gate_lock);
+        host_mutex_unlock(&gate_lock);
     }
     held_spinlocks--;
-    assert(pthread_mutex_unlock(lock) == 0);
+    assert(host_mutex_unlock(lock) == 0);
     irq_enabled = old != 0;
 }
 static unsigned spinlock_depth_current(void) { return held_spinlocks; }
@@ -217,9 +224,9 @@ static bool worker_scan_once(void) {
 static bool concurrent_scan_result;
 static void *worker_scan_thread_main(void *unused) {
     (void)unused;
-    pthread_mutex_lock(&gate_lock);
-    scan_tid = pthread_self(); scan_tid_valid = true;
-    pthread_mutex_unlock(&gate_lock);
+    host_mutex_lock(&gate_lock);
+    scan_tid = host_thread_identity(); scan_tid_valid = true;
+    host_mutex_unlock(&gate_lock);
     concurrent_scan_result = worker_scan_once();
     return NULL;
 }
@@ -311,19 +318,19 @@ static void test_exit_and_publication_orders(void) {
 }
 static void *publish_thread_main(void *unused) {
     (void)unused;
-    pthread_mutex_lock(&gate_lock);
-    publication_tid = pthread_self();
+    host_mutex_lock(&gate_lock);
+    publication_tid = host_thread_identity();
     publication_tid_valid = true;
-    pthread_mutex_unlock(&gate_lock);
+    host_mutex_unlock(&gate_lock);
     assert(process_publish_launch(concurrent_process));
     return NULL;
 }
 static void *exit_thread_main(void *unused) {
     (void)unused;
-    pthread_mutex_lock(&gate_lock);
-    exit_tid = pthread_self();
+    host_mutex_lock(&gate_lock);
+    exit_tid = host_thread_identity();
     exit_tid_valid = true;
-    pthread_mutex_unlock(&gate_lock);
+    host_mutex_unlock(&gate_lock);
     current_thread = concurrent_thread;
     assert(process_exit(concurrent_process, 37));
     /* Model the existing final scheduler-handoff notification after the
@@ -333,7 +340,7 @@ static void *exit_thread_main(void *unused) {
 }
 static void test_exit_attempted_during_publication(void) {
     process_t p; kernel_thread_t thread;
-    pthread_t publisher, exiter;
+    host_thread_t publisher, exiter;
     init_process(&p, &thread, PROCESS_STATE_ACTIVE, false);
     cleanup_worker.state = THREAD_STATE_RUNNING;
     cleanup_worker.event_wake_pending = false;
@@ -342,22 +349,22 @@ static void test_exit_attempted_during_publication(void) {
     publication_at_unlock = release_publication = exit_lock_attempted = false;
     hold_publication_unlock = true;
 
-    assert(pthread_create(&publisher, NULL, publish_thread_main, NULL) == 0);
-    pthread_mutex_lock(&gate_lock);
+    assert(host_thread_create(&publisher, publish_thread_main, NULL) == 0);
+    host_mutex_lock(&gate_lock);
     while (!publication_at_unlock)
-        pthread_cond_wait(&gate_cond, &gate_lock);
-    pthread_mutex_unlock(&gate_lock);
+        host_condition_wait(&gate_cond, &gate_lock);
+    host_mutex_unlock(&gate_lock);
 
-    assert(pthread_create(&exiter, NULL, exit_thread_main, NULL) == 0);
-    pthread_mutex_lock(&gate_lock);
+    assert(host_thread_create(&exiter, exit_thread_main, NULL) == 0);
+    host_mutex_lock(&gate_lock);
     while (!exit_lock_attempted)
-        pthread_cond_wait(&gate_cond, &gate_lock);
+        host_condition_wait(&gate_cond, &gate_lock);
     release_publication = true;
-    pthread_cond_broadcast(&gate_cond);
-    pthread_mutex_unlock(&gate_lock);
+    host_condition_broadcast(&gate_cond);
+    host_mutex_unlock(&gate_lock);
 
-    assert(pthread_join(publisher, NULL) == 0);
-    assert(pthread_join(exiter, NULL) == 0);
+    assert(host_thread_join(&publisher) == 0);
+    assert(host_thread_join(&exiter) == 0);
     hold_publication_unlock = false;
     assert(p.launch_ready && p.state == PROCESS_STATE_EXITING &&
            cleanup_worker.event_wake_pending);
@@ -370,7 +377,7 @@ static void test_exit_attempted_during_publication(void) {
 }
 static void test_publication_during_worker_scan(void) {
     process_t p; kernel_thread_t thread;
-    pthread_t scanner, publisher;
+    host_thread_t scanner, publisher;
     unsigned completed_before = cleanup_completions;
     unsigned destroyed_before = process_destructions;
     init_process(&p, &thread, PROCESS_STATE_EXITING, false);
@@ -380,20 +387,20 @@ static void test_publication_during_worker_scan(void) {
     scheduler_clear_event_wake(&cleanup_worker);
     hold_scan_unlock = true; scan_at_unlock = release_scan = false;
     publication_tid_valid = false; publication_lock_attempted = false;
-    assert(pthread_create(&scanner, NULL, worker_scan_thread_main, NULL) == 0);
-    pthread_mutex_lock(&gate_lock);
-    while (!scan_at_unlock) pthread_cond_wait(&gate_cond, &gate_lock);
-    pthread_mutex_unlock(&gate_lock);
+    assert(host_thread_create(&scanner, worker_scan_thread_main, NULL) == 0);
+    host_mutex_lock(&gate_lock);
+    while (!scan_at_unlock) host_condition_wait(&gate_cond, &gate_lock);
+    host_mutex_unlock(&gate_lock);
 
-    assert(pthread_create(&publisher, NULL, publish_thread_main, NULL) == 0);
-    pthread_mutex_lock(&gate_lock);
+    assert(host_thread_create(&publisher, publish_thread_main, NULL) == 0);
+    host_mutex_lock(&gate_lock);
     while (!publication_lock_attempted)
-        pthread_cond_wait(&gate_cond, &gate_lock);
+        host_condition_wait(&gate_cond, &gate_lock);
     release_scan = true;
-    pthread_cond_broadcast(&gate_cond);
-    pthread_mutex_unlock(&gate_lock);
-    assert(pthread_join(scanner, NULL) == 0);
-    assert(pthread_join(publisher, NULL) == 0);
+    host_condition_broadcast(&gate_cond);
+    host_mutex_unlock(&gate_lock);
+    assert(host_thread_join(&scanner) == 0);
+    assert(host_thread_join(&publisher) == 0);
     hold_scan_unlock = false; scan_tid_valid = false;
 
     assert(!concurrent_scan_result && p.launch_ready &&
@@ -453,7 +460,8 @@ with HostFixture("launch-publication") as fixture:
     binary = fixture.path / "launch_publication"
     source.write_text('#include "' + str(ROOT / "tests/kernel/process_cleanup_fixture.h") + '"\n' + code)
     fixture.run([CC, "-std=gnu17", "-O1", "-g", "-Wall", "-Wextra",
-                 "-Werror", "-fsanitize=address,undefined", "-pthread",
+                 "-Werror", "-fsanitize=address,undefined", *THREAD_FLAGS,
+                 "-I", str(ROOT / "tests/shared"),
                  str(source), "-o", str(binary)])
     result = fixture.run([str(binary)],
         env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})

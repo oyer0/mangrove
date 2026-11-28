@@ -22,6 +22,13 @@ uint32_t fs_caps(uint32_t profile)
 {
     static const uint32_t caps[]={FS_SAFE,FS_SAFE|FS_GAPS|FS_ASCII_CI,
         FS_SAFE|FS_GAPS|FS_ASCII_CI,FS_GAPS|FS_RESIZE};
+#if defined(FSSTRESS_WINDOWS_HOST)
+    /* The Windows host filesystem performs case-insensitive ASCII lookup by
+     * default. Keep the CASE operation and its identity checks in the plan,
+     * but predict the host's actual lookup semantics. Native Mangrove and
+     * POSIX host plans retain the case-sensitive profile above. */
+    if(profile==3)return FS_GAPS|FS_RESIZE|FS_ASCII_CI;
+#endif
     return profile<4?caps[profile]:0;
 }
 static int parent_live(const fs_shape *s,uint32_t parent)

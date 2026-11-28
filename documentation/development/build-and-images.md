@@ -206,8 +206,8 @@ repository's `tools/` and `share/` resources remain source inputs.
 
 `make usb-image` runs the fresh-image path for a new output image and writes
 the ESP and MGFS root into fixed GPT partition ranges in
-`$(BUILD_DIR)/Mangrove/MangroveUSB.img`. It uses `parted` on Linux and `sgdisk` on
-macOS for GPT creation.
+`$(BUILD_DIR)/Mangrove/MangroveUSB.img`. The Python image tools create the GPT
+on all supported hosts.
 
 The normal output is a compact 264225-sector image (135,283,200 bytes),
 independent of destination capacity. Use the manually invoked

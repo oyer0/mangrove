@@ -1,3 +1,4 @@
 *.inc linguist-language=C
+/tools/fat32_uppercase_15_1.txt text eol=lf
 libmgtls/upstream/wolfssl-5.9.4/** linguist-vendored
 /tests/** -linguist-detectable

@@ -17,7 +17,10 @@ from runner import build, compare, encode, qualify, validate_trace, response
 from witnesses import evidence
 from images import Unavailable, external_tools, initial_files
 
-BASELINE = "487b9bdd6a536820c2f2ffcddcca691568c7de23"
+# These regression controls use the published parents immediately preceding
+# their fixes, so full clones have the immutable historical sources available.
+BASELINE = "e601878467acecb3ecce2e4748c922287c808235"
+ALLOCATION_BASELINE = "2bcd992d2882b729fa0e5ae9f43b2a3ca26e38ce"
 
 
 def release_verified_media(directory):
@@ -199,10 +202,9 @@ def main():
         assert bad["status"] == "FAIL" and bad["failure"]["command"]["op"] == "LIST"
         for name in ("preallocated-fixed", "preallocated-unwitnessed", "preallocated-negative"):
             release_verified_media(directory / name)
-        allocation_baseline = "d49b92aef05be842a823472b17f13b24c28cb712"
         allocation_source = directory / "mgfs-allocation-baseline.c"
         allocation_source.write_bytes(subprocess.check_output(
-            ["git", "show", allocation_baseline + ":kernel/src/storage/mgfs.c"], cwd=ROOT.parent))
+            ["git", "show", ALLOCATION_BASELINE + ":kernel/src/storage/mgfs.c"], cwd=ROOT.parent))
         allocation_build = directory / "allocation-historical-build"
         allocation_build.mkdir()
         allocation_adapter, allocation_tools = build(allocation_build, compiler, allocation_source)
@@ -334,7 +336,7 @@ def main():
                 generated_checks(folder, backend_adapter, backend_tools, compiler, backend, layout)
             extended_check(folder, backend_adapter, backend_tools, compiler, backend)
             if backend == "exfat":
-                ref = "cb29138da7d20f1b0ea3cd96f86e6682d7752311"
+                ref = "a38a15f4cd040461d7560ac187aa461e977e02f3"
                 old_driver = folder / "exfat-baseline.c"
                 old_driver.write_bytes(subprocess.check_output(
                     ["git", "show", ref + ":kernel/src/storage/exfat.c"], cwd=ROOT.parent))

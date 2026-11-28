@@ -5,6 +5,7 @@
 #include <string.h>
 #include <process_arguments.h>
 #include "process_cleanup_fixture.h"
+#include "../shared/host_aligned_alloc.h"
 #include <mg/filesystem.h>
 #define VMM_PAGE_SIZE 4096U
 #define PTE_USER 4U
@@ -153,7 +154,7 @@ static bool readable(const void *p,usize size)
 static void capture_and_map(void)
 {
     usize argc=4096; const char **argv=calloc(argc,sizeof(*argv));assert(argv);
-    char *user_page=aligned_alloc(4096,4096);assert(user_page);memset(user_page,0,4096);
+    char *user_page=host_aligned_alloc(4096,4096);assert(user_page);memset(user_page,0,4096);
     strcpy(user_page,"/bin/fixture");strcpy(user_page+64,"spaces and\nnewlines");strcpy(user_page+128,"中文 café");
     for(usize i=0;i<argc;i++)argv[i]= i%3==0 ? user_page+192 : i%3==1 ? user_page+64 : user_page+128;
     argv[0]=user_page;
@@ -187,7 +188,7 @@ static void capture_and_map(void)
         assert(!live_frames && !child.user_argc && !child.user_argv);
         fail_map=(usize)-1;
     }
-    process_arguments_destroy(&args);free(argv);free(user_page);assert(!live_allocations);
+    process_arguments_destroy(&args);free(argv);host_aligned_free(user_page);assert(!live_allocations);
     printf("4096 arguments: %llu pages; capture and every allocation/frame/map failure PASS\n",pages);
 }
 static void initial_process_argv(void)
@@ -209,7 +210,7 @@ static void initial_process_argv(void)
 static void boundaries(void)
 {
     process_arguments_t args;
-    char *user_page=aligned_alloc(4096,4096);assert(user_page);memset(user_page,0,4096);strcpy(user_page,"/bin/fixture");
+    char *user_page=host_aligned_alloc(4096,4096);assert(user_page);memset(user_page,0,4096);strcpy(user_page,"/bin/fixture");
     const char *argv[]={user_page,user_page+128};
     assert(process_arguments_collect(&args,0,2,readable)==MG_ERR_BAD_ARGUMENT);
     assert(process_arguments_collect(&args,(uintptr_t)argv,0,readable)==MG_ERR_BAD_ARGUMENT);
@@ -219,7 +220,7 @@ static void boundaries(void)
     argv[1]=(void *)0x1000U;assert(process_arguments_collect(&args,(uintptr_t)argv,2,readable)==MG_ERR_BAD_ARGUMENT);
     assert(!live_allocations);
     usize length=MG_PROCESS_ARGUMENT_BYTES_MAX-24U-(strlen(user_page)+1U);
-    char *large=aligned_alloc(4096,MG_PROCESS_ARGUMENT_BYTES_MAX+4096U);assert(large);memset(large,'x',length);large[length-1]=0;
+    char *large=host_aligned_alloc(4096,MG_PROCESS_ARGUMENT_BYTES_MAX+4096U);assert(large);memset(large,'x',length);large[length-1]=0;
     const char *one[]={user_page,large};
     denied_page=((uintptr_t)large)+4096U;
     assert(process_arguments_collect(&args,(uintptr_t)one,2,readable)==MG_ERR_BAD_ARGUMENT);
@@ -234,7 +235,7 @@ static void boundaries(void)
     large[length-1]='x';large[length]=0;
     assert(process_arguments_collect(&args,(uintptr_t)one,2,readable)==MG_ERR_BUFFER_TOO_SMALL);
     assert(!live_allocations);
-    free(large);
+    host_aligned_free(large);
     usize count=MG_PROCESS_MAX_ARGUMENTS-1U;
     const char **many=malloc((count+1U)*sizeof(*many));assert(many);
     many[0]=user_page;for(usize i=1;i<=count;i++)many[i]=user_page+128;
@@ -242,7 +243,7 @@ static void boundaries(void)
     assert(args.argc==count && args.bytes==count+strlen(user_page));
     process_arguments_destroy(&args);
     assert(process_arguments_collect(&args,(uintptr_t)many,count+1U,readable)==MG_ERR_BUFFER_TOO_SMALL);
-    assert(!live_allocations);free(many);free(user_page);
+    assert(!live_allocations);free(many);host_aligned_free(user_page);
     puts("derived argument-count ceiling and empty-argument byte accounting PASS");
     puts("8 MiB packed boundary, multi-megabyte argument, empty strings, invalid pointers and overflow PASS");
 }

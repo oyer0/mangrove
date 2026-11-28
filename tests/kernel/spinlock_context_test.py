@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise production spinlock depth and scheduler preemption guards."""
 from pathlib import Path
+import os
 import re
 import subprocess
 import sys
@@ -9,6 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 CC = sys.argv[1] if len(sys.argv) > 1 else "cc"
+THREAD_FLAGS = [] if os.name == "nt" else ["-pthread"]
 TEMP_ROOT = ROOT / "build/spinlock-context-test-tmp"
 TEMP_ROOT.mkdir(parents=True, exist_ok=True)
 
@@ -35,8 +37,7 @@ def function(path, name):
 prelude = r"""
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
-#include <pthread.h>
-#include <sched.h>
+#include "host_thread.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -214,14 +215,14 @@ int main(void) {
     spin_unlock(&shared);
 
     spin_lock(&shared);
-    pthread_t worker;
-    assert(pthread_create(&worker, NULL, contender, NULL) == 0);
+    host_thread_t worker;
+    assert(host_thread_create(&worker, contender, NULL) == 0);
     while (!atomic_load_explicit(&contender_started, memory_order_acquire))
-        sched_yield();
+        host_thread_yield();
     assert(!spin_try_lock(&shared));
     assert(spinlock_depth_current() == 1U);
     spin_unlock(&shared);
-    assert(pthread_join(worker, NULL) == 0);
+    assert(host_thread_join(&worker) == 0);
     assert(atomic_load_explicit(&contender_acquired, memory_order_acquire));
     assert(spinlock_depth_current() == 0U);
 
@@ -274,8 +275,9 @@ with tempfile.TemporaryDirectory(prefix="mangrove-spinlock-context-",
                       scheduler_code + test)
     executable = Path(temp) / "test"
     subprocess.run(
-        [CC, "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread",
+        [CC, "-std=c11", "-Wall", "-Wextra", "-Werror", *THREAD_FLAGS,
          "-fsanitize=address,undefined", "-Ikernel/include", "-Iinclude",
+         "-Itests/shared",
          str(source), "-o", str(executable)],
         cwd=ROOT,
         check=True,

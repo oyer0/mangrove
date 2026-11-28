@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CC = sys.argv[1] if len(sys.argv) > 1 else "gcc"
 LIBM = Path(sys.argv[2] if len(sys.argv) > 2 else ROOT / "build/userspace/libm.a")
 SANITIZED = "--sanitized" in sys.argv[3:]
+HOST_ABI_FLAGS = ["-DMANGROVE_HOST_LP64_TEST"] if os.name == "nt" else []
 RNDN = 0
 ACCURACY_MAX = {}
 
@@ -28,6 +29,10 @@ class MpfrValue(ctypes.Structure):
 class Mpfr:
     def __init__(self):
         name = ctypes.util.find_library("mpfr")
+        if not name and os.name == "nt":
+            # MSYS2 UCRT64 ships the runtime as libmpfr-6.dll, while
+            # find_library does not search Windows PATH entries for DLLs.
+            name = "libmpfr-6.dll"
         if not name:
             raise RuntimeError("MPFR runtime is required for independent libm qualification")
         self.lib = ctypes.CDLL(name)
@@ -295,6 +300,7 @@ def main():
         flags = [CC, "-no-pie", "-std=gnu17", "-O1", "-Wall", "-Wextra", "-Wformat=2",
                  "-Werror", "-fno-builtin", "-frounding-math",
                  "-ftrapping-math", "-I" + str(ROOT / "libc/include"),
+                 *HOST_ABI_FLAGS,
                  str(ROOT / "tests/userspace/libm_values_probe.c"), str(LIBM),
                  "-o", str(executable)]
         if SANITIZED:

@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[3]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 source = (root / "kernel/src/vfs.c").read_text()
 
 
@@ -32,18 +33,20 @@ def function(name):
 prefix = r'''
 #include <assert.h>
 #include <errno.h>
-#include <pthread.h>
+#include "host_mutex.h"
+#include "host_condition.h"
+#include "host_thread.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <vfs.h>
 #include <process.h>
 #define VFS_FILE_HANDLE_VALID 0x56465348U
-static pthread_mutex_t offset_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t operation_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t metadata_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t race_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t race_ready = PTHREAD_COND_INITIALIZER;
+static host_mutex_t offset_mutex = HOST_MUTEX_INITIALIZER;
+static host_mutex_t operation_mutex = HOST_MUTEX_INITIALIZER;
+static host_mutex_t metadata_mutex = HOST_MUTEX_INITIALIZER;
+static host_mutex_t race_mutex = HOST_MUTEX_INITIALIZER;
+static host_condition_t race_ready = HOST_CONDITION_INITIALIZER;
 static bool race_wait, race_entered;
 static vfs_super_t super;
 static vfs_node_t node;
@@ -65,13 +68,13 @@ static bool snapshot_bad_revision, snapshot_remove_during;
 static bool snapshot_pause, snapshot_entered, snapshot_resume;
 static bool sink_fail, finish_fail;
 static usize streamed_bytes;
-static pthread_cond_t snapshot_ready = PTHREAD_COND_INITIALIZER;
+static host_condition_t snapshot_ready = HOST_CONDITION_INITIALIZER;
 
 static u64 fixture_spin_lock(spinlock_t *lock) {
-    (void)lock; assert(!pthread_mutex_lock(&metadata_mutex)); return 0;
+    (void)lock; assert(!host_mutex_lock(&metadata_mutex)); return 0;
 }
 static void fixture_spin_unlock(spinlock_t *lock, u64 flags) {
-    (void)lock; (void)flags; assert(!pthread_mutex_unlock(&metadata_mutex));
+    (void)lock; (void)flags; assert(!host_mutex_unlock(&metadata_mutex));
 }
 #define spin_lock_irqsave(lock) fixture_spin_lock(lock)
 #define spin_unlock_irqrestore(lock, flags) fixture_spin_unlock(lock, flags)
@@ -81,11 +84,11 @@ void *kmalloc(usize size) { return malloc(size); }
 void kfree(void *ptr) { free(ptr); }
 void mutex_init(mutex_t *lock) { (void)lock; }
 bool mutex_lock(mutex_t *lock) {
-    return pthread_mutex_lock(lock == &super.operation_lock ?
+    return host_mutex_lock(lock == &super.operation_lock ?
                               &operation_mutex : &offset_mutex) == 0;
 }
 bool mutex_unlock(mutex_t *lock) {
-    return pthread_mutex_unlock(lock == &super.operation_lock ?
+    return host_mutex_unlock(lock == &super.operation_lock ?
                                 &operation_mutex : &offset_mutex) == 0;
 }
 bool vfs_super_is_live(const vfs_super_t *sb) {
@@ -105,19 +108,19 @@ void vfs_super_release(vfs_super_t *sb) {
 bool vfs_super_operation_lock(vfs_super_t *sb) {
     if (!vfs_super_is_live(sb)) return false;
     if (race_wait) {
-        assert(!pthread_mutex_lock(&race_mutex));
+        assert(!host_mutex_lock(&race_mutex));
         race_entered = true;
-        assert(!pthread_cond_signal(&race_ready));
-        assert(!pthread_mutex_unlock(&race_mutex));
+        assert(!host_condition_signal(&race_ready));
+        assert(!host_mutex_unlock(&race_mutex));
     }
-    if (pthread_mutex_lock(&operation_mutex)) return false;
+    if (host_mutex_lock(&operation_mutex)) return false;
     if (!vfs_super_is_live(sb)) {
-        assert(!pthread_mutex_unlock(&operation_mutex)); return false;
+        assert(!host_mutex_unlock(&operation_mutex)); return false;
     }
     return true;
 }
 void vfs_super_operation_unlock(vfs_super_t *sb) {
-    assert(sb == &super); assert(!pthread_mutex_unlock(&operation_mutex));
+    assert(sb == &super); assert(!host_mutex_unlock(&operation_mutex));
 }
 process_t *process_current(void) { return current_process ? &process : NULL; }
 bool process_get_credentials(const process_t *p, process_credentials_t *out) {
@@ -158,16 +161,16 @@ static int fake_facts(vfs_node_t *n, vfs_file_facts_t *out) {
 static int fake_snapshot(vfs_node_t *n, char *data, usize capacity,
                          mg_file_lines_state_t *state) {
     assert(n == &node || n == &second_node);
-    assert(pthread_mutex_trylock(&operation_mutex) == EBUSY);
-    assert(pthread_mutex_trylock(&offset_mutex) == EBUSY);
+    assert(host_mutex_trylock(&operation_mutex) == EBUSY);
+    assert(host_mutex_trylock(&offset_mutex) == EBUSY);
     snapshot_calls++;
     if (snapshot_pause) {
-        assert(!pthread_mutex_lock(&race_mutex));
+        assert(!host_mutex_lock(&race_mutex));
         snapshot_entered = true;
-        assert(!pthread_cond_signal(&snapshot_ready));
+        assert(!host_condition_signal(&snapshot_ready));
         while (!snapshot_resume)
-            assert(!pthread_cond_wait(&snapshot_ready, &race_mutex));
-        assert(!pthread_mutex_unlock(&race_mutex));
+            assert(!host_condition_wait(&snapshot_ready, &race_mutex));
+        assert(!host_mutex_unlock(&race_mutex));
     }
     if (snapshot_error) return snapshot_error;
     if (disk_facts.size > capacity) return VFS_ERR_BUFFER_TOO_SMALL;
@@ -186,8 +189,8 @@ static int fake_snapshot_stream(vfs_node_t *n, usize capacity,
                                 mg_file_lines_state_t *state) {
     char chunk[4096];
     assert(n == &node || n == &second_node);
-    assert(pthread_mutex_trylock(&operation_mutex) == EBUSY);
-    assert(pthread_mutex_trylock(&offset_mutex) == EBUSY);
+    assert(host_mutex_trylock(&operation_mutex) == EBUSY);
+    assert(host_mutex_trylock(&offset_mutex) == EBUSY);
     if (snapshot_error) return snapshot_error;
     if (disk_facts.size > capacity) return VFS_ERR_BUFFER_TOO_SMALL;
     memset(chunk, 's', sizeof(chunk));
@@ -226,7 +229,7 @@ static int fake_replace(vfs_super_t *sb, u64 record_id,
                         vfs_replace_source_t read_source, void *context,
                         u64 *out_pin) {
     assert(sb == &super && record_id == node.inode);
-    assert(pthread_mutex_trylock(&operation_mutex) == EBUSY);
+    assert(host_mutex_trylock(&operation_mutex) == EBUSY);
     assert(generation == disk_facts.generation &&
            (length == 0 || read_source == source));
     (void)context; replace_calls++;
@@ -243,8 +246,8 @@ static int fake_replace(vfs_super_t *sb, u64 record_id,
 }
 int vfs_recovery_pin_finish_handoff(u64 pin) {
     assert(pin == 42 && pin_live);
-    assert(!pthread_mutex_trylock(&operation_mutex));
-    assert(!pthread_mutex_unlock(&operation_mutex));
+    assert(!host_mutex_trylock(&operation_mutex));
+    assert(!host_mutex_unlock(&operation_mutex));
     finish_calls++;
     if (fail_finish) return VFS_ERR_UNCERTAIN;
     pin_live = false; return VFS_OK;
@@ -414,18 +417,18 @@ int main(void) {
     super.read_only = true;
     assert(vfs_file_save_check(handle, true, NULL) == VFS_ERR_ACCESS_DENIED);
     super.read_only = false;
-    assert(!pthread_mutex_lock(&operation_mutex));
+    assert(!host_mutex_lock(&operation_mutex));
     race_wait = true;
-    pthread_t queued;
+    host_thread_t queued;
     unsigned prior_facts = facts_calls;
-    assert(!pthread_create(&queued, NULL, queued_check, handle));
-    assert(!pthread_mutex_lock(&race_mutex));
+    assert(!host_thread_create(&queued, queued_check, handle));
+    assert(!host_mutex_lock(&race_mutex));
     while (!race_entered)
-        assert(!pthread_cond_wait(&race_ready, &race_mutex));
-    assert(!pthread_mutex_unlock(&race_mutex));
+        assert(!host_condition_wait(&race_ready, &race_mutex));
+    assert(!host_mutex_unlock(&race_mutex));
     __atomic_store_n(&device_live, false, __ATOMIC_RELEASE);
-    assert(!pthread_mutex_unlock(&operation_mutex));
-    assert(!pthread_join(queued, NULL));
+    assert(!host_mutex_unlock(&operation_mutex));
+    assert(!host_thread_join(&queued));
     assert(facts_calls == prior_facts);
     device_live = false;
     assert(vfs_file_save_check(handle, true, NULL) == VFS_ERR_DEVICE_GONE);
@@ -494,19 +497,19 @@ int main(void) {
 
     reset();
     assert(vfs_open_node(&node, VFS_OPEN_WRITE, &handle) == VFS_OK);
-    assert(!pthread_mutex_lock(&operation_mutex));
+    assert(!host_mutex_lock(&operation_mutex));
     race_wait = true;
-    pthread_t replacing, closing;
-    assert(!pthread_create(&replacing, NULL, queued_replace, handle));
-    assert(!pthread_mutex_lock(&race_mutex));
+    host_thread_t replacing, closing;
+    assert(!host_thread_create(&replacing, queued_replace, handle));
+    assert(!host_mutex_lock(&race_mutex));
     while (!race_entered)
-        assert(!pthread_cond_wait(&race_ready, &race_mutex));
-    assert(!pthread_mutex_unlock(&race_mutex));
-    assert(!pthread_create(&closing, NULL, queued_close, handle));
+        assert(!host_condition_wait(&race_ready, &race_mutex));
+    assert(!host_mutex_unlock(&race_mutex));
+    assert(!host_thread_create(&closing, queued_close, handle));
     __atomic_store_n(&device_live, false, __ATOMIC_RELEASE);
-    assert(!pthread_mutex_unlock(&operation_mutex));
-    assert(!pthread_join(replacing, NULL));
-    assert(!pthread_join(closing, NULL));
+    assert(!host_mutex_unlock(&operation_mutex));
+    assert(!host_thread_join(&replacing));
+    assert(!host_thread_join(&closing));
     assert(!replace_calls && super.reference_count == 1);
 
     reset();
@@ -651,20 +654,19 @@ int main(void) {
     assert(vfs_open_node(&node, VFS_OPEN_RDWR, &handle) == VFS_OK);
     handle->save_generation = 7;
     snapshot_pause = true;
-    pthread_t snapshot_thread, replacement_thread;
-    assert(!pthread_create(&snapshot_thread, NULL, queued_snapshot, handle));
-    assert(!pthread_mutex_lock(&race_mutex));
+    host_thread_t snapshot_thread, replacement_thread;
+    assert(!host_thread_create(&snapshot_thread, queued_snapshot, handle));
+    assert(!host_mutex_lock(&race_mutex));
     while (!snapshot_entered)
-        assert(!pthread_cond_wait(&snapshot_ready, &race_mutex));
-    assert(!pthread_mutex_unlock(&race_mutex));
-    assert(!pthread_create(&replacement_thread, NULL, replace_after_snapshot,
-                           handle));
-    assert(!pthread_mutex_lock(&race_mutex));
+        assert(!host_condition_wait(&snapshot_ready, &race_mutex));
+    assert(!host_mutex_unlock(&race_mutex));
+    assert(!host_thread_create(&replacement_thread, replace_after_snapshot, handle));
+    assert(!host_mutex_lock(&race_mutex));
     snapshot_resume = true;
-    assert(!pthread_cond_broadcast(&snapshot_ready));
-    assert(!pthread_mutex_unlock(&race_mutex));
-    assert(!pthread_join(snapshot_thread, NULL));
-    assert(!pthread_join(replacement_thread, NULL));
+    assert(!host_condition_broadcast(&snapshot_ready));
+    assert(!host_mutex_unlock(&race_mutex));
+    assert(!host_thread_join(&snapshot_thread));
+    assert(!host_thread_join(&replacement_thread));
     assert(handle->save_generation == 9 && replace_calls == 1 &&
            snapshot_calls == 1);
     assert(vfs_close(handle) == VFS_OK && super.reference_count == 1);
@@ -674,17 +676,17 @@ int main(void) {
     disk_facts.permissions |= VFS_PERMISSION_OWNER_READ;
     node.permissions |= VFS_PERMISSION_OWNER_READ;
     assert(vfs_open_node(&node, VFS_OPEN_READ, &handle) == VFS_OK);
-    assert(!pthread_mutex_lock(&operation_mutex));
+    assert(!host_mutex_lock(&operation_mutex));
     race_wait = true;
-    pthread_t disappearing;
-    assert(!pthread_create(&disappearing, NULL, queued_snapshot_dead, handle));
-    assert(!pthread_mutex_lock(&race_mutex));
+    host_thread_t disappearing;
+    assert(!host_thread_create(&disappearing, queued_snapshot_dead, handle));
+    assert(!host_mutex_lock(&race_mutex));
     while (!race_entered)
-        assert(!pthread_cond_wait(&race_ready, &race_mutex));
-    assert(!pthread_mutex_unlock(&race_mutex));
+        assert(!host_condition_wait(&race_ready, &race_mutex));
+    assert(!host_mutex_unlock(&race_mutex));
     device_live = false;
-    assert(!pthread_mutex_unlock(&operation_mutex));
-    assert(!pthread_join(disappearing, NULL));
+    assert(!host_mutex_unlock(&operation_mutex));
+    assert(!host_thread_join(&disappearing));
     assert(handle->save_generation == 7 && !snapshot_calls);
     assert(vfs_close(handle) == VFS_OK && super.reference_count == 1);
 
@@ -706,18 +708,18 @@ int main(void) {
     /* Path metadata waits for a mutation's size update under operation_lock. */
     reset();
     for (int pass = 0; pass < 2; pass++) {
-        assert(!pthread_mutex_lock(&operation_mutex));
+        assert(!host_mutex_lock(&operation_mutex));
         race_wait = true; race_entered = false;
-        pthread_t metadata_thread;
+        host_thread_t metadata_thread;
         replacement_size = pass ? 2 : 8192;
-        assert(!pthread_create(&metadata_thread, NULL, queued_metadata, &node));
-        assert(!pthread_mutex_lock(&race_mutex));
+        assert(!host_thread_create(&metadata_thread, queued_metadata, &node));
+        assert(!host_mutex_lock(&race_mutex));
         while (!race_entered)
-            assert(!pthread_cond_wait(&race_ready, &race_mutex));
-        assert(!pthread_mutex_unlock(&race_mutex));
+            assert(!host_condition_wait(&race_ready, &race_mutex));
+        assert(!host_mutex_unlock(&race_mutex));
         vfs_nodes_update_size(&super, node.inode, replacement_size);
-        assert(!pthread_mutex_unlock(&operation_mutex));
-        assert(!pthread_join(metadata_thread, NULL));
+        assert(!host_mutex_unlock(&operation_mutex));
+        assert(!host_thread_join(&metadata_thread));
         assert(node.size == replacement_size &&
                second_node.size == replacement_size);
     }
@@ -745,8 +747,8 @@ with tempfile.TemporaryDirectory(prefix="mangrove-vfs-facts-") as directory:
     binary = path / "facts-test"
     compiler = sys.argv[1] if len(sys.argv) > 1 else "gcc"
     subprocess.run([
-        compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror",
-        "-fsanitize=address,undefined", "-pthread",
+        compiler, "-I" + str(root / "tests/shared"), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+        "-fsanitize=address,undefined", *THREAD_FLAGS,
         "-I" + str(root / "kernel/include"),
         "-I" + str(root / "include"),
         "-idirafter", str(root / "libc/include"),

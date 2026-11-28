@@ -7,6 +7,7 @@ import os
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 sys.path.insert(0, str(ROOT / 'tests/shared'))
 from host_fixture import HostFixture
 CC = sys.argv[1] if len(sys.argv) > 1 else 'gcc'
@@ -98,11 +99,11 @@ int main(void){process_t p;kernel_thread_t initial;
  local_thread=&initial;assert(process_thread_create(&p,0x400100,0,&handle,&id)==MG_OK);r=p.thread_records;
  assert(process_thread_detach(&p,handle)==MG_OK);complete_publish(r,101);
  p.user_region_reap_pending=true;assert(mutex_lock(&p.memory_lock));
- pthread_t cleaner;block_entered=false;assert(!pthread_create(&cleaner,NULL,dispatch_host,NULL));
- pthread_mutex_lock(&event_lock);while(!block_entered)pthread_cond_wait(&event_changed,&event_lock);pthread_mutex_unlock(&event_lock);
+ host_thread_t cleaner;block_entered=false;assert(!host_thread_create(&cleaner, dispatch_host,NULL));
+ host_mutex_lock(&event_lock);while(!block_entered)host_condition_wait(&event_changed,&event_lock);host_mutex_unlock(&event_lock);
  assert(p.worker_reapers==1&&!process_termination_begin(&p));
  assert(p.state==PROCESS_STATE_ACTIVE&&!p.termination_pending);
- assert(mutex_unlock(&p.memory_lock));pthread_join(cleaner,NULL);
+ assert(mutex_unlock(&p.memory_lock));host_thread_join(&cleaner);
  assert(!p.worker_reapers&&!p.thread_records&&!p.user_regions);
  /* Finite sweeps visit >16 process records without losing continuation work. */
  process_t many[20];kernel_thread_t mains[20];
@@ -127,7 +128,8 @@ with HostFixture('autonomous-reap') as fixture:
     source = fixture.path / 'autonomous.c'
     binary = fixture.path / 'autonomous'
     source.write_text(code)
-    fixture.run([CC, '-std=gnu17', '-O1', '-g', '-pthread', '-Wall', '-Wextra',
+    fixture.run([CC, '-std=gnu17', '-O1', '-g', *THREAD_FLAGS,
+                 '-I', str(ROOT / 'tests/shared'), '-Wall', '-Wextra',
                  '-Werror', '-Wno-unused-function', '-Wno-unused-variable',
                  '-fsanitize=address,undefined', str(source), '-o', str(binary)])
     print(fixture.run([str(binary)], env={**os.environ, 'ASAN_OPTIONS':'detect_leaks=0'}).stdout, end='')

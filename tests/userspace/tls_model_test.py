@@ -25,8 +25,19 @@ with tempfile.TemporaryDirectory(prefix="mangrove-errno-tls-") as folder:
     test_source = test_source.replace("__errno_location",
                                      "mangrove_errno_location")
     cfile.write_text(source + "\n" + test_source)
+    if os.name == "nt":
+        # The reusable barrier uses Vista-era SRW locks and condition
+        # variables. The Windows-hosted GCC sysroot defaults to Server 2003,
+        # so select the required API baseline before any system header loads.
+        host_flags = ["-D_WIN32_WINNT=0x0600"]
+        thread_flags = []
+    else:
+        host_flags = []
+        thread_flags = ["-pthread"]
     subprocess.run([CC, "-std=gnu17", "-O1", "-g", "-Wall", "-Wextra",
-        "-Werror", "-fsanitize=address,undefined", "-pthread", str(cfile),
+        "-Werror", "-fsanitize=address,undefined", *host_flags,
+        *thread_flags,
+        "-I" + str(ROOT / "tests/shared"), str(cfile),
         "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True,
         env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})

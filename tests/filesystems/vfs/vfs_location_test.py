@@ -257,6 +257,7 @@ def main():
                    '-I' + str(ROOT / 'kernel/include'), '-I' + str(ROOT / 'kernel/src'),
                    '-I' + str(ROOT / 'include'), '-idirafter', str(ROOT / 'libc/include'),
                    '-I' + str(ROOT / 'tests/filesystems'), str(source), str(ROOT / 'tests/filesystems/mfqs/host.c'),
+                   str(ROOT / 'tests/filesystems/mfqs/host_media.c'),
                    str(ROOT / 'libc/src/utf8.c'), '-o', str(binary)]
         subprocess.run(command, check=True)
         subprocess.run([str(ROOT / 'build/mkmgfs'), '--blocks', '3200', '--uuid',

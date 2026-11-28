@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 CC = sys.argv[1] if len(sys.argv) > 1 else "cc"
 
 
@@ -42,7 +43,9 @@ component_code = next(line for line in
 
 prefix = r'''
 #include <assert.h>
-#include <pthread.h>
+#include "host_mutex.h"
+#include "host_condition.h"
+#include "host_thread.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -56,8 +59,8 @@ typedef enum {OBJECT_TYPE_INVALID=0, OBJECT_TYPE_PROCESS=1,
               OBJECT_TYPE_THREAD=2, OBJECT_TYPE_FILE=3} kernel_object_type_t;
 typedef struct kernel_object kernel_object_t;
 typedef struct process process_t;
-typedef struct {pthread_mutex_t native;} spinlock_t;
-typedef struct {pthread_mutex_t native;} mutex_t;
+typedef struct {host_mutex_t native;} spinlock_t;
+typedef struct {host_mutex_t native;} mutex_t;
 typedef struct {kernel_object_t *object; u32 rights; u16 generation;
                 bool active, reserved;} process_handle_slot_t;
 typedef struct {u64 offset; u64 save_generation;} vfs_file_handle_t;
@@ -118,16 +121,16 @@ static int allocation_budget=-1, vfs_result;
 static unsigned live_allocations, destroyed, vfs_calls, published;
 static u64 last_length;
 static u64 spin_lock_irqsave(spinlock_t *lock) {
-    assert(!pthread_mutex_lock(&lock->native)); return 0;
+    assert(!host_mutex_lock(&lock->native)); return 0;
 }
 static void spin_unlock_irqrestore(spinlock_t *lock,u64 flags) {
-    (void)flags; assert(!pthread_mutex_unlock(&lock->native));
+    (void)flags; assert(!host_mutex_unlock(&lock->native));
 }
 static bool mutex_lock(mutex_t *mutex) {
-    return pthread_mutex_lock(&mutex->native)==0;
+    return host_mutex_lock(&mutex->native)==0;
 }
 static void mutex_unlock(mutex_t *mutex) {
-    assert(!pthread_mutex_unlock(&mutex->native));
+    assert(!host_mutex_unlock(&mutex->native));
 }
 static bool vmm_user_range_valid(const void *address,usize length) {
     uintptr_t start=(uintptr_t)address, base=(uintptr_t)user_bytes;
@@ -339,12 +342,12 @@ static void *reserve_worker(void *argument) {
 }
 static void test_concurrent_and_teardown(void) {
     reset();
-    pthread_t threads[PROCESS_HANDLE_SLOTS];
+    host_thread_t threads[PROCESS_HANDLE_SLOTS];
     process_handle_t handles[PROCESS_HANDLE_SLOTS]={0};
     for (unsigned i=0;i<PROCESS_HANDLE_SLOTS;i++)
-        assert(!pthread_create(&threads[i],NULL,reserve_worker,&handles[i]));
+        assert(!host_thread_create(&threads[i], reserve_worker, &handles[i]));
     for (unsigned i=0;i<PROCESS_HANDLE_SLOTS;i++)
-        assert(!pthread_join(threads[i],NULL));
+        assert(!host_thread_join(&threads[i]));
     for (unsigned i=0;i<PROCESS_HANDLE_SLOTS;i++) {
         assert(handles[i]);
         for (unsigned j=i+1;j<PROCESS_HANDLE_SLOTS;j++)
@@ -389,8 +392,8 @@ static void test_preflight_failures(void) {
     assert(vfs_calls==0 && destroyed==0); assert_clean();
 }
 int main(void) {
-    assert(!pthread_mutex_init(&process.handle_lock.native,NULL));
-    assert(!pthread_mutex_init(&process.handle_growth_mutex.native,NULL));
+    assert(!host_mutex_init(&process.handle_lock.native));
+    assert(!host_mutex_init(&process.handle_growth_mutex.native));
     test_reservation(); test_exhaustion(); test_concurrent_and_teardown();
     test_preflight_failures();
     test_success(0); test_success(19);
@@ -402,8 +405,8 @@ int main(void) {
     test_failure(VFS_ERR_UNCERTAIN,MG_ERR_UNCERTAIN);
     test_failure(VFS_ERR_ACCESS_DENIED,MG_ERR_ACCESS_DENIED);
     puts("production create syscall and reservation: ok");
-    assert(!pthread_mutex_destroy(&process.handle_growth_mutex.native));
-    assert(!pthread_mutex_destroy(&process.handle_lock.native));
+    assert(!host_mutex_destroy(&process.handle_growth_mutex.native));
+    assert(!host_mutex_destroy(&process.handle_lock.native));
     return 0;
 }
 '''
@@ -414,8 +417,8 @@ with tempfile.TemporaryDirectory(prefix="mangrove-file-create-") as temp:
     src = Path(temp) / "fixture.c"
     binary = Path(temp) / "fixture"
     src.write_text(source)
-    subprocess.run([CC, "-std=c11", "-Wall", "-Wextra", "-Werror",
-                    "-fsanitize=address,undefined", "-pthread", str(src),
+    subprocess.run([CC, "-I" + str(ROOT / "tests/shared"), "-std=c11", "-Wall", "-Wextra", "-Werror",
+                    "-fsanitize=address,undefined", *THREAD_FLAGS, str(src),
                     "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
 
@@ -428,8 +431,8 @@ typedef size_t usize;
 typedef struct mg_file_create_contents_request {
     const char *path; const void *data; usize length; mg_handle_t *out_handle;
 } mg_file_create_contents_request_t;
-static unsigned long number, arg0, arg1, arg2;
-long mg_syscall(unsigned long n,unsigned long a,unsigned long b,unsigned long c) {
+static uintptr_t number, arg0, arg1, arg2;
+intptr_t mg_syscall(uintptr_t n, uintptr_t a, uintptr_t b, uintptr_t c) {
     mg_file_create_contents_request_t *request=(void *)a;
     assert(request->path && request->data && request->length==7);
     assert(request->out_handle);

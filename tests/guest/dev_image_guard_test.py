@@ -4,6 +4,7 @@
 from pathlib import Path
 import hashlib
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -27,23 +28,61 @@ def digest(path):
     return result.digest()
 
 
-with tempfile.TemporaryDirectory(prefix='mangrove-image-guard-') as directory:
+scratch_root = ROOT / 'build' / 'test-tmp'
+scratch_root.mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(prefix='mangrove-image-guard-',
+                                 dir=scratch_root) as directory:
     work = Path(directory)
     tools = work / 'tools'; tools.mkdir()
+    shell = shutil.which('sh') if os.name == 'nt' else '/bin/sh'
+    if not shell:
+        raise RuntimeError('a POSIX shell is required for the image-guard script test')
+    msys_bin = Path(shell).parent if os.name == 'nt' else None
+
+    def command_wrapper(name, executable):
+        command = str(executable).replace('\\', '/')
+        wrapper = tools / name
+        wrapper.write_text('#!/bin/sh\nexec "' + command + '" "$@"\n')
+        wrapper.chmod(0o755)
+
+    def shell_path(path):
+        try:
+            return Path(path).relative_to(ROOT).as_posix()
+        except ValueError:
+            pass
+        value = str(path).replace('\\', '/')
+        if os.name == 'nt' and len(value) >= 3 and value[1:3] == ':/':
+            return '/' + value[0].lower() + value[2:]
+        return value
+
     for name in ('mkdir', 'dirname', 'head', 'grep', 'wc'):
-        target = Path('/usr/bin') / name
-        if not target.exists(): target = Path('/bin') / name
-        (tools / name).symlink_to(target)
-    (tools / 'python3').symlink_to(sys.executable)
-    env = {**os.environ, 'PATH': str(tools)}
+        if os.name == 'nt':
+            target = msys_bin / (name + '.exe')
+            if not target.is_file():
+                raise RuntimeError(f'required shell utility not found: {name}')
+            command_wrapper(name, target)
+        else:
+            target = Path('/usr/bin') / name
+            if not target.exists(): target = Path('/bin') / name
+            (tools / name).symlink_to(target)
+    if os.name == 'nt':
+        command_wrapper('python3', sys.executable)
+    else:
+        (tools / 'python3').symlink_to(sys.executable)
+    tool_path = str(tools)
+    if os.name == 'nt':
+        # Put the instrumented utility wrappers first while retaining MSYS2's
+        # runtime and DLL search paths for the native shell utilities.
+        tool_path += os.pathsep + os.environ.get('PATH', '')
+    env = {**os.environ, 'PATH': tool_path}
     disk = work / 'disk.img'
     root = work / 'root.img'
     disk.write_bytes(b'preserve disk')
     root.write_bytes(b'preserve root')
 
     def update():
-        return subprocess.run(['/bin/sh', str(ROOT / 'scripts/update_dev_image.sh'),
-                               '--disk', str(disk), '--root', str(root)],
+        return subprocess.run([shell, shell_path(ROOT / 'scripts/update_dev_image.sh'),
+                               '--disk', shell_path(disk), '--root', shell_path(root)],
                               cwd=ROOT, env=env, capture_output=True, text=True)
 
     def assert_preserved(result, disk_before=None, root_before=None):
@@ -52,10 +91,31 @@ with tempfile.TemporaryDirectory(prefix='mangrove-image-guard-') as directory:
         if root_before is not None: assert root.read_bytes() == root_before
         return result.stdout + result.stderr
 
-    assert 'lsof is unavailable' in assert_preserved(update(), b'preserve disk', b'preserve root')
-    lsof = tools / 'lsof'; lsof.write_text('#!/bin/sh\nexit 0\n'); lsof.chmod(0o755)
-    assert 'disk is in use' in assert_preserved(update(), b'preserve disk', b'preserve root')
-    lsof.write_text('#!/bin/sh\nexit 1\n')
+    if os.name == 'nt':
+        import ctypes
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32,
+            ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32,
+            ctypes.c_uint32, ctypes.c_void_p]
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        invalid_handle = ctypes.c_void_p(-1).value
+        disk_lock = kernel32.CreateFileW(str(disk), 0x80000000, 0, None,
+                                         3, 0x80, None)
+        if disk_lock == invalid_handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            locked = assert_preserved(update(), root_before=b'preserve root')
+            assert 'Persistent development disk is in use' in locked, locked
+        finally:
+            kernel32.CloseHandle(disk_lock)
+        assert disk.read_bytes() == b'preserve disk'
+    else:
+        first_guard = assert_preserved(update(), b'preserve disk', b'preserve root')
+        assert 'lsof is unavailable' in first_guard, first_guard
+        lsof = tools / 'lsof'; lsof.write_text('#!/bin/sh\nexit 0\n'); lsof.chmod(0o755)
+        assert 'disk is in use' in assert_preserved(update(), b'preserve disk', b'preserve root')
+        lsof.write_text('#!/bin/sh\nexit 1\n')
     root.unlink()
     assert 'Invalid persistent development disk size' in assert_preserved(
         update(), b'preserve disk')
@@ -64,8 +124,8 @@ with tempfile.TemporaryDirectory(prefix='mangrove-image-guard-') as directory:
     old = fixture(1)
     root.write_bytes(old)
     assert 'image preserved' in assert_preserved(update(), root_before=old)
-    make = subprocess.run(['/bin/sh', str(ROOT / 'scripts/make_image.sh'),
-                           '--root', str(root)], cwd=ROOT, env=env,
+    make = subprocess.run([shell, shell_path(ROOT / 'scripts/make_image.sh'),
+                           '--root', shell_path(root)], cwd=ROOT, env=env,
                           capture_output=True, text=True)
     assert 'image preserved' in assert_preserved(make, root_before=old)
 

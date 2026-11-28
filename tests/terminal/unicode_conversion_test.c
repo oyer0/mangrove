@@ -123,6 +123,7 @@ static int test_restartable_conversions(void)
 {
     mbstate_t state = { 0 };
     wchar_t value = 0x55;
+    static const wchar_t wide_a_euro[] = { (wchar_t)'A', 0x20ac, 0 };
     static const char euro[] = { (char)0xe2, (char)0x82, (char)0xac };
     static const char bad[] = { (char)0xe0, (char)0x80 };
     char encoded[5] = { 0 };
@@ -187,7 +188,7 @@ static int test_restartable_conversions(void)
     if (mbsrtowcs(NULL, &(const char *){ "A\342\202\254" }, 0U,
                   &state) != 2U) return 62;
     if (mbstowcs(NULL, "A\342\202\254", 0U) != 2U ||
-        wcstombs(NULL, L"A\u20ac", 0U) != 4U || mbsinit(NULL) != 1)
+        wcstombs(NULL, wide_a_euro, 0U) != 4U || mbsinit(NULL) != 1)
         return 63;
     return 0;
 }
@@ -239,14 +240,26 @@ static int test_string_conversions(void)
 
 static int test_wide_strings(void)
 {
-    wchar_t text[16] = L"A\u20ac";
+    static const wchar_t a_euro[] = { (wchar_t)'A', 0x20ac, 0 };
+    static const wchar_t a_euro_bang[] = { (wchar_t)'A', 0x20ac, '!', 0 };
+    static const wchar_t euro[] = { 0x20ac, 0 };
+    static const wchar_t z_euro[] = { 'Z', 0x20ac, 0 };
+    static const wchar_t wide[] = { 'w', 'i', 'd', 'e', 0 };
+    static const wchar_t wide_text[] = { 'w', 'i', 'd', 'e', ' ', 't', 'e', 'x', 't', 0 };
+    static const wchar_t wide_t[] = { 'w', 'i', 'd', 'e', ' ', 't', 0 };
+    static const wchar_t order[] = { 'o', 'r', 'd', 'e', 'r', 0 };
+    static const wchar_t delimiters[] = { ',', 0 };
+    static const wchar_t red[] = { 'r', 'e', 'd', 0 };
+    static const wchar_t green[] = { 'g', 'r', 'e', 'e', 'n', 0 };
+    static const wchar_t blue[] = { 'b', 'l', 'u', 'e', 0 };
+    wchar_t text[16] = { (wchar_t)'A', 0x20ac, 0 };
     wchar_t copy[16];
-    if (wcslen(text) != 2U || wcscmp(text, L"A\u20ac") != 0 ||
-        wcsncmp(text, L"A\u20ac!", 2U) != 0 ||
+    if (wcslen(text) != 2U || wcscmp(text, a_euro) != 0 ||
+        wcsncmp(text, a_euro_bang, 2U) != 0 ||
         !wcschr(text, (wchar_t)0x20ac) || !wcsrchr(text, L'A') ||
-        wcscspn(text, L"\u20ac") != 1U || wcsspn(text, L"A\u20ac") != 2U)
+        wcscspn(text, euro) != 1U || wcsspn(text, a_euro) != 2U)
         return 80;
-    if (!wcsstr(text, L"\u20ac") || !wcspbrk(text, L"Z\u20ac")) return 81;
+    if (!wcsstr(text, euro) || !wcspbrk(text, z_euro)) return 81;
     wmemcpy(copy, text, 3U);
     if (wmemcmp(copy, text, 3U) || wmemchr(copy, (wchar_t)0x20ac, 3U) !=
         copy + 1U) return 82;
@@ -254,16 +267,17 @@ static int test_wide_strings(void)
     if (wcscmp(copy + 1, text) != 0) return 83;
     wmemset(copy, L'x', 2U);
     if (copy[0] != L'x' || copy[1] != L'x') return 84;
-    wcscpy(copy, L"wide");
-    wcsncat(copy, L" text", 2U);
-    if (wcscmp(copy, L"wide t") != 0) return 85;
-    if (wcsxfrm(NULL, L"order", 0U) != 5U) return 86;
-    wchar_t tokens[] = L",,red,,green,blue,,";
+    wcscpy(copy, wide);
+    wcsncat(copy, wide_text + 4, 2U);
+    if (wcscmp(copy, wide_t) != 0) return 85;
+    if (wcsxfrm(NULL, order, 0U) != 5U) return 86;
+    wchar_t tokens[] = { ',', ',', 'r', 'e', 'd', ',', ',', 'g', 'r', 'e', 'e', 'n',
+                         ',', 'b', 'l', 'u', 'e', ',', ',', 0 };
     wchar_t *state = NULL;
-    if (wcscmp(wcstok(tokens, L",", &state), L"red") != 0 ||
-        wcscmp(wcstok(NULL, L",", &state), L"green") != 0 ||
-        wcscmp(wcstok(NULL, L",", &state), L"blue") != 0 ||
-        wcstok(NULL, L",", &state) != NULL || state != NULL)
+    if (wcscmp(wcstok(tokens, delimiters, &state), red) != 0 ||
+        wcscmp(wcstok(NULL, delimiters, &state), green) != 0 ||
+        wcscmp(wcstok(NULL, delimiters, &state), blue) != 0 ||
+        wcstok(NULL, delimiters, &state) != NULL || state != NULL)
         return 87;
     return 0;
 }

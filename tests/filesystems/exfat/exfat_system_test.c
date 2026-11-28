@@ -2,6 +2,7 @@
 /* Production driver/VFS; controlled credentials, locks, heap, device and pins. */
 #define main exfat_identity_fixture_main
 #define vfs_check_access visibility_driver_access
+#define FS_TEST_REAL_OPERATION_LOCK
 #include "exfat_mount_identity_test.c"
 #undef vfs_check_access
 #undef main

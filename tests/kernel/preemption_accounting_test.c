@@ -1,12 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
 #include <stdbool.h>
-#include <pthread.h>
-#include <sched.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 
+#include "../shared/host_thread.h"
 #include <preemption_count.h>
 
 #define WRITER_COUNT 6U
@@ -23,7 +22,7 @@ static void *writer(void *unused)
     (void)unused;
     atomic_fetch_add_explicit(&ready_writers, 1U, memory_order_release);
     while (!atomic_load_explicit(&begin_writes, memory_order_acquire))
-        sched_yield();
+        host_thread_yield();
 
     for (u32 index = 0; index < INCREMENTS_PER_WRITER; index++) {
         preemption_count_increment(&timer_interrupt_preemptions);
@@ -35,15 +34,15 @@ static void *writer(void *unused)
 
 int main(void)
 {
-    pthread_t writers[WRITER_COUNT];
+    host_thread_t writers[WRITER_COUNT];
     u64 last_timer = 0;
     u64 last_scheduler = 0;
 
     for (u32 index = 0; index < WRITER_COUNT; index++)
-        assert(pthread_create(&writers[index], NULL, writer, NULL) == 0);
+        assert(host_thread_create(&writers[index], writer, NULL) == 0);
     while (atomic_load_explicit(&ready_writers, memory_order_acquire) !=
            WRITER_COUNT)
-        sched_yield();
+        host_thread_yield();
     atomic_store_explicit(&begin_writes, true, memory_order_release);
 
     while (atomic_load_explicit(&completed_writers, memory_order_acquire) !=
@@ -63,7 +62,7 @@ int main(void)
     }
 
     for (u32 index = 0; index < WRITER_COUNT; index++)
-        assert(pthread_join(writers[index], NULL) == 0);
+        assert(host_thread_join(&writers[index]) == 0);
 
     assert(preemption_count_snapshot(&timer_interrupt_preemptions) ==
            (u64)WRITER_COUNT * INCREMENTS_PER_WRITER);

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Independent trace/content/namespace oracle; no driver or C-model calls."""
 import struct
+import os
 MASK=(1<<64)-1
 ACTIONS=('root','mkdir','create','write','read','reopen','truncate','move','unlink','rmdir','snapshot','replace','stale','contents','case','resize','directory-move')
-CAPS=(1,7,7,10)
+CAPS=(1,7,7,14 if os.name=='nt' else 10)
 def random(state):
     state=(state+0x9e3779b97f4a7c15)&MASK;x=state
     x=((x^(x>>30))*0xbf58476d1ce4e5b9)&MASK
@@ -112,7 +113,9 @@ def validate_log(text,trace,mode='execute',failure=None,root=None):
     import re
     header=f"FSBEGIN version=1 mode={mode} profile={trace['profile']} caps={trace['caps']} seed={trace['seed']:016x} ops={trace['count']} control={trace['control']} max_file=65536 model_bytes="
     if not text.startswith(header) or text.count(header)!=1:raise ValueError('missing or wrong tool header')
-    rows=re.findall(r'^FSOP (\d+) action=([\w-]+) id=(\d+) parent=(\d+) offset=(\d+) length=(\d+) data=([0-9a-f]{16}) path=(\S+) destination=(\S+) expected=(-?\d+) observed=(-?\d+) count=(\d+) observed_count=(\d+)$',text,re.M)
+    # The Windows host permits spaces inside path components. Neither host
+    # permits '=' in these paths, so the named field boundaries stay exact.
+    rows=re.findall(r'^FSOP (\d+) action=([\w-]+) id=(\d+) parent=(\d+) offset=(\d+) length=(\d+) data=([0-9a-f]{16}) path=([^=\r\n]+) destination=([^=\r\n]+) expected=(-?\d+) observed=(-?\d+) count=(\d+) observed_count=(\d+)$',text,re.M)
     if len(re.findall('^FSOP ',text,re.M))!=len(rows):raise ValueError('malformed operation')
     if failure is None and mode=='execute' and len(rows)!=trace['count']:raise ValueError('incomplete execution')
     predicted=[];model(trace,predicted)

@@ -27,6 +27,7 @@ static u64 fail_write_lba;
 static unsigned fail_write_number;
 static unsigned fail_bitmap_write_number, bitmap_writes;
 static unsigned writes;
+static unsigned *sector_write_counts;
 static unsigned flushes;
 static exfat_replace_phase_t fail_write_phase;
 static usize fail_write_copy_bytes;
@@ -60,6 +61,18 @@ int vfs_recovery_pin_begin_handoff(vfs_super_t *sb,
     }
     return VFS_OK;
 }
+#if defined(_WIN32) && !defined(FS_TEST_CUSTOM_MANAGEMENT)
+#if defined(EXFAT_REAL_RECOVERY)
+#define FS_TEST_REAL_MANAGEMENT
+#define FS_TEST_REAL_OPERATION_LOCK
+#endif
+#define FS_TEST_EXFAT_FORMATTER
+#include "../../shared/fs_management_unexercised.h"
+#ifndef FS_TEST_REAL_OPERATION_LOCK
+int vfs_recovery_pin_finish_handoff(u64 id) { (void)id; abort(); }
+#endif
+#endif
+
 #ifndef EXFAT_REAL_RECOVERY
 int vfs_recovery_pin_mark_unresolved(u64 id)
 {
@@ -150,6 +163,7 @@ bool block_write_for_id(block_device_t *dev, u64 id, u64 lba, u32 count,
         u64 sector = lba + index;
         const u8 *bytes = (const u8 *)buffer + (usize)index * 512U;
         writes++;
+        if (sector_write_counts) sector_write_counts[sector]++;
         if (sector == fs.boot.heap_offset + 1U) bitmap_writes++;
         if (fail_write || sector == fail_write_lba ||
             writes == fail_write_number ||
@@ -3327,6 +3341,98 @@ static void split_replacement_layouts(void)
     cleanup();
 }
 
+#ifndef EXFAT_PROFILE_SPLIT_OLD_NEW
+#define EXFAT_PROFILE_SPLIT_OLD_NEW(active) ((void)(active))
+#endif
+
+/* Geometry of the split 2 MiB fixture. Even clusters are initially blocked,
+ * forcing 4096 odd old clusters. Removing the blockers leaves fewer than 4096
+ * consecutive free clusters, so the second allocation must use the even ones. */
+enum {
+    SPLIT_ROOT_LBA = 120, SPLIT_STREAM_LBA = 125, SPLIT_FAT_LBA = 24,
+    SPLIT_FAT_SECTORS = 79, SPLIT_BITMAP_LBA = 121, SPLIT_BITMAP_SECTORS = 3,
+    SPLIT_FIRST_FRESH = 8, SPLIT_SECTOR_BYTES = 512,
+    SPLIT_CLUSTERS = 2097152 / SPLIT_SECTOR_BYTES,
+};
+
+static unsigned split_cluster_sector(u32 cluster)
+{
+    return SPLIT_ROOT_LBA + cluster - 2U;
+}
+
+static bool split_cluster_allocated(u32 cluster)
+{
+    u32 bit = cluster - 2U;
+    return !!(media[SPLIT_BITMAP_LBA + bit / 4096U][(bit / 8U) % 512U] &
+              (1U << (bit % 8U)));
+}
+
+static void check_split_replacement_write_budget(const unsigned *observed,
+                                                  unsigned total,
+                                                  const u8 *payload)
+{
+    unsigned fat_limits[SPLIT_FAT_SECTORS] = {0};
+    unsigned bitmap_limits[SPLIT_BITMAP_SECTORS] = {0};
+    unsigned data = 0, fat = 0, bitmap = 0, directory = 0, boot = 0;
+    unsigned cross_sector = 0;
+    const unsigned entries_per_sector = SPLIT_SECTOR_BYTES / sizeof(u32);
+    assert(fs.cluster_bytes == SPLIT_SECTOR_BYTES && fs.boot.fat_count == 1U);
+    assert(MG_FILE_CONTENT_MAX_BYTES == SPLIT_CLUSTERS * SPLIT_SECTOR_BYTES);
+    for (unsigned i = 0; i < SPLIT_CLUSTERS; i++) {
+        u32 fresh = SPLIT_FIRST_FRESH + i * 2U;
+        u32 old = fresh + 1U;
+        unsigned fat_index = fresh / entries_per_sector;
+        unsigned previous_fat = i ? (fresh - 2U) / entries_per_sector : fat_index;
+        unsigned fat_at = (fresh % entries_per_sector) * sizeof(u32);
+        bitmap_limits[(fresh - 2U) / 4096U]++;
+        bitmap_limits[(old - 2U) / 4096U]++;
+        fat_limits[fat_index]++;
+        if (fat_index != previous_fat) {
+            fat_limits[previous_fat]++;
+            cross_sector++;
+        }
+        assert(split_cluster_allocated(fresh) && !split_cluster_allocated(old));
+        assert(exfat_le32(media[SPLIT_FAT_LBA + fat_index] + fat_at) ==
+               (i + 1U == SPLIT_CLUSTERS ? EXFAT_CLUSTER_EOC : fresh + 2U));
+        assert(memcmp(media[split_cluster_sector(fresh)],
+                      payload + i * SPLIT_SECTOR_BYTES, SPLIT_SECTOR_BYTES) == 0);
+    }
+    assert(exfat_le32(media[SPLIT_STREAM_LBA] + 20U) == SPLIT_FIRST_FRESH);
+
+    /* A current FAT-sector write installs the new EOC and may join the
+     * preceding cluster. A FAT-sector crossing requires a separate update.
+     * The budget permits coalescing, but cannot borrow another sector's cap. */
+    for (unsigned lba = 0; lba < TEST_MEDIA_SECTORS; lba++) {
+        unsigned count = observed[lba];
+        if (lba >= SPLIT_FAT_LBA && lba < SPLIT_FAT_LBA + SPLIT_FAT_SECTORS) {
+            assert(count <= fat_limits[lba - SPLIT_FAT_LBA]);
+            fat += count;
+        } else if (lba >= SPLIT_BITMAP_LBA && lba < SPLIT_BITMAP_LBA + SPLIT_BITMAP_SECTORS) {
+            assert(count <= bitmap_limits[lba - SPLIT_BITMAP_LBA]);
+            bitmap += count;
+        } else if (lba == SPLIT_ROOT_LBA || lba == SPLIT_STREAM_LBA) {
+            assert(count <= 1U);
+            directory += count;
+        } else if (lba == 0U || lba == 12U) {
+            /* Dirty both boot copies and mark PercentInUse unknown in main. */
+            assert(count <= (lba == 0U ? 2U : 1U));
+            boot += count;
+        } else if (lba >= split_cluster_sector(SPLIT_FIRST_FRESH) &&
+                   lba < split_cluster_sector(SPLIT_FIRST_FRESH + 2U * SPLIT_CLUSTERS) &&
+                   (lba - split_cluster_sector(SPLIT_FIRST_FRESH)) % 2U == 0U) {
+            assert(count <= 1U);
+            data += count;
+        } else {
+            assert(!count);
+        }
+    }
+    assert(total == data + bitmap + fat + directory + boot);
+    printf("exFAT split old/new write budget: data=%u bitmap=%u FAT=%u "
+           "cross_FAT_sector_links=%u directory=%u boot=%u total=%u ceiling=%u\n",
+           data, bitmap, fat, cross_sector, directory, boot, total,
+           4U * SPLIT_CLUSTERS + cross_sector + 5U);
+}
+
 static void split_replacement_maximum(void)
 {
     setup_large();
@@ -3334,20 +3440,20 @@ static void split_replacement_maximum(void)
     u8 set[(EXFAT_MAX_SECONDARY + 1U) * EXFAT_ENTRY_BYTES];
     u8 count;
     for (u32 at = 0U; at < 96U; at += 32U)
-        media[120][at] = EXFAT_ENTRY_DELETED;
+        media[SPLIT_ROOT_LBA][at] = EXFAT_ENTRY_DELETED;
     for (u32 at = 160U; at < 480U; at += 32U)
-        media[120][at] = EXFAT_ENTRY_DELETED;
-    ((u32 *)media[24])[2] = 7U;
-    ((u32 *)media[24])[7] = EXFAT_CLUSTER_EOC;
-    media[121][0] |= 1U << 5U;
+        media[SPLIT_ROOT_LBA][at] = EXFAT_ENTRY_DELETED;
+    ((u32 *)media[SPLIT_FAT_LBA])[2] = 7U;
+    ((u32 *)media[SPLIT_FAT_LBA])[7] = EXFAT_CLUSTER_EOC;
+    media[SPLIT_BITMAP_LBA][0] |= 1U << 5U;
     root_state.data_length = root_state.valid_data_length = root.size = 1024U;
     assert(exfat_build_file_set(&fs, "large.txt", 0U, 0U, 0U, 0U,
                                 false, set, &count));
-    memcpy(media[120] + 480U, set, 32U);
-    memcpy(media[125], set + 32U, (usize)(count - 1U) * 32U);
-    for (u32 cluster = 8U; cluster <= 10001U; cluster += 2U) {
+    memcpy(media[SPLIT_ROOT_LBA] + 480U, set, 32U);
+    memcpy(media[SPLIT_STREAM_LBA], set + 32U, (usize)(count - 1U) * 32U);
+    for (u32 cluster = SPLIT_FIRST_FRESH; cluster <= 10001U; cluster += 2U) {
         u32 bit = cluster - 2U;
-        media[121U + bit / 4096U][(bit / 8U) % 512U] |=
+        media[SPLIT_BITMAP_LBA + bit / 4096U][(bit / 8U) % 512U] |=
             (u8)(1U << (bit % 8U));
     }
     vfs_node_t *file = exfat_finddir(&root, "large.txt");
@@ -3360,24 +3466,37 @@ static void split_replacement_maximum(void)
         !fs.replace_transaction->new_no_fat);
     finish_pin();
     /* Release the artificial blockers, preserving allocated file clusters. */
-    for (u32 cluster = 8U; cluster <= 10001U; cluster += 2U) {
+    for (u32 cluster = SPLIT_FIRST_FRESH; cluster <= 10001U; cluster += 2U) {
         u32 bit = cluster - 2U;
-        media[121U + bit / 4096U][(bit / 8U) % 512U] &=
+        media[SPLIT_BITMAP_LBA + bit / 4096U][(bit / 8U) % 512U] &=
             (u8)~(1U << (bit % 8U));
+    }
+    for (u32 i = 0U; i < SPLIT_CLUSTERS; i++) {
+        u32 fresh = SPLIT_FIRST_FRESH + i * 2U;
+        assert(!split_cluster_allocated(fresh) && split_cluster_allocated(fresh + 1U));
     }
     fs.allocation_count_valid = false; /* Disposable imported bitmap changed. */
     usize baseline = live_requested;
     peak_requested = baseline;
     unsigned before_reads = reads, before_writes = writes,
              before_flushes = flushes, before_allocations = allocations;
-    clock_t start = clock();
     pin = 0;
+    unsigned *measured = calloc(TEST_MEDIA_SECTORS, sizeof(*measured));
+    assert(measured && !sector_write_counts);
+    sector_write_counts = measured;
+    EXFAT_PROFILE_SPLIT_OLD_NEW(true);
+    clock_t start = clock();
     assert(exfat_replace_locked(&super, file->inode, 2U,
         MG_FILE_CONTENT_MAX_BYTES, replace_source, large, &pin) == VFS_OK);
-    assert(fs.replace_transaction->old_count == 4096U &&
+    clock_t end = clock();
+    EXFAT_PROFILE_SPLIT_OLD_NEW(false);
+    sector_write_counts = NULL;
+    assert(fs.replace_transaction->old_count == SPLIT_CLUSTERS &&
            !fs.replace_transaction->old_no_fat &&
-           fs.replace_transaction->fresh_count == 4096U &&
+           fs.replace_transaction->fresh_count == SPLIT_CLUSTERS &&
            !fs.replace_transaction->new_no_fat);
+    check_split_replacement_write_budget(measured, writes - before_writes, large);
+    free(measured);
     assert(live_requested - baseline ==
            sizeof(exfat_replace_transaction_t) + 8192U * sizeof(u32) +
            sizeof(exfat_boot_cleanup_t) + sizeof(exfat_percent_transaction_t));
@@ -3387,7 +3506,7 @@ static void split_replacement_maximum(void)
            (size_t)(peak_requested - baseline),
            (size_t)(live_requested - baseline), allocations - before_allocations,
            reads - before_reads, writes - before_writes, flushes - before_flushes,
-           1000.0 * (double)(clock() - start) / (double)CLOCKS_PER_SEC,
+           1000.0 * (double)(end - start) / (double)CLOCKS_PER_SEC,
            32U * (sizeof(exfat_replace_transaction_t) + 8192U * sizeof(u32) +
            sizeof(exfat_boot_cleanup_t) + sizeof(exfat_percent_transaction_t)));
     finish_pin();

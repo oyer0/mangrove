@@ -8,6 +8,7 @@ import subprocess
 import sys
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[3]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 sys.path.insert(0,str(ROOT/'tests'/'shared'))
 sys.path.insert(0,str(ROOT/'tests/filesystems/mfqs'))
 import artifact_lifecycle as artifacts
@@ -17,8 +18,8 @@ compiler=sys.argv[1] if len(sys.argv)>1 else 'gcc'
 workspace=artifacts.ArtifactWorkspace(name='fat-handoff')
 folder=workspace.path
 flags=[compiler,'-std=gnu11','-O1','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-type-limits',
-       '-fsanitize=address,undefined','-fno-sanitize-recover=all','-pthread','-DMFQS_ADMISSION_TEST',
-       '-Ikernel/include','-Iinclude','-idirafter','libc/include','-Itests/filesystems']
+       '-fsanitize=address,undefined','-fno-sanitize-recover=all',*THREAD_FLAGS,'-DMFQS_ADMISSION_TEST',
+       '-Ikernel/include','-Iinclude','-idirafter','libc/include','-Itests/filesystems','-Itests/shared']
 env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0','PYTHONDONTWRITEBYTECODE':'1'}
 try:
     workspace.require_free_space(128*1024*1024,
@@ -27,7 +28,7 @@ try:
     subprocess.run(flags+['-D'+n+'=mfqs_'+n for n in renames]+['-c','tests/filesystems/mfqs/host.c','-o',str(folder/'host.o')],cwd=ROOT,check=True)
     for backend in ('fat32','exfat'):
         binary=folder/backend
-        subprocess.run(flags+['-DTEST_'+backend.upper(),'tests/filesystems/mgfs/mgfs_handoff_test.c','kernel/src/vfs.c',str(folder/'host.o'),'libc/src/utf8.c']+(['libc/src/time_convert.c'] if backend=='exfat' else [])+['-o',str(binary)],cwd=ROOT,check=True)
+        subprocess.run(flags+['-DTEST_'+backend.upper(),'tests/filesystems/mgfs/mgfs_handoff_test.c','kernel/src/vfs.c',str(folder/'host.o'),'tests/filesystems/mfqs/host_media.c','libc/src/utf8.c']+(['libc/src/time_convert.c'] if backend=='exfat' else [])+['-o',str(binary)],cwd=ROOT,check=True)
         adapter_dir=folder/(backend+'-adapter');adapter_dir.mkdir()
         adapter,tools=build(adapter_dir,compiler,backend=backend)
         tools.update(external_tools(backend));source=folder/(backend+'-initial.img')

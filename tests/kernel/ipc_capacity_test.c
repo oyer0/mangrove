@@ -6,6 +6,37 @@
 
 #include "../../kernel/src/ipc.c"
 
+#ifdef _WIN32
+/* MinGW's PE linker keeps several IPC syscall sections that ELF discards.
+ * This fixture qualifies the endpoint registry and bounded request/event
+ * queues; syscall dispatch, credentials and scheduler blocking are outside
+ * its exercised surface. Fail if a retained unrelated path is ever reached. */
+bool object_reference(kernel_object_t *object)
+{ (void)object; abort(); }
+kernel_object_t *process_handle_lookup(process_t *process,
+                                       process_handle_t handle,
+                                       kernel_object_type_t type,
+                                       u32 rights)
+{ (void)process; (void)handle; (void)type; (void)rights; abort(); }
+bool process_get_credentials(const process_t *process,
+                             process_credentials_t *credentials)
+{ (void)process; (void)credentials; abort(); }
+kernel_thread_t *thread_current(void) { abort(); }
+bool process_shutdown_requested(const process_t *process)
+{ (void)process; abort(); }
+bool process_take_interrupt(process_t *process)
+{ (void)process; abort(); }
+bool scheduler_block(void) { abort(); }
+u64 timer_uptime_ms(void) { abort(); }
+bool scheduler_sleep(u64 milliseconds) { (void)milliseconds; abort(); }
+process_t *process_current(void) { abort(); }
+bool identity_credentials_valid(const process_credentials_t *credentials)
+{ (void)credentials; abort(); }
+bool identity_credentials_has_privilege(
+    const process_credentials_t *credentials, identity_privilege_t privilege)
+{ (void)credentials; (void)privilege; abort(); }
+#endif
+
 static int fail_kmalloc_after = -1;
 static bool fail_handle_install;
 static process_handle_t next_test_handle = 1U;

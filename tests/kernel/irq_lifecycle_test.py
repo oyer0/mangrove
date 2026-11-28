@@ -10,6 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 CC = sys.argv[1] if len(sys.argv) > 1 else "cc"
+THREAD_FLAGS = [] if os.name == "nt" else ["-pthread"]
 
 
 def function(source, name):
@@ -61,7 +62,7 @@ assert "irq_register_permanent_vector(IRQ_VECTOR_TLB_SHOOTDOWN" in vmm
 with tempfile.TemporaryDirectory(prefix="mangrove-irq-lifecycle-") as temp_dir:
     binary = Path(temp_dir) / "irq-lifecycle-test"
     subprocess.run(
-        [CC, "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread",
+        [CC, "-std=c11", "-Wall", "-Wextra", "-Werror", *THREAD_FLAGS,
          "-fsanitize=address,undefined", "-Ikernel/include", "-Iinclude",
          "tests/kernel/irq_lifecycle_test.c", "-o", str(binary)],
         cwd=ROOT, check=True,

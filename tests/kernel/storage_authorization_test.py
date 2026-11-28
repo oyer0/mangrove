@@ -10,6 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 CC = sys.argv[1] if len(sys.argv) > 1 else "cc"
+THREAD_FLAGS = [] if os.name == "nt" else ["-pthread"]
 
 
 def function(name):
@@ -44,7 +45,9 @@ def function_from(path, name):
 
 prefix = r'''#define _GNU_SOURCE
 #include <assert.h>
-#include <pthread.h>
+#include "host_barrier.h"
+#include "host_mutex.h"
+#include "host_thread.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -53,7 +56,7 @@ typedef uint64_t u64;
 typedef uint32_t u32;
 typedef int32_t i32;
 typedef int64_t i64;
-typedef pthread_mutex_t spinlock_t;
+typedef host_mutex_t spinlock_t;
 enum { PROCESS_STATE_ACTIVE, PROCESS_STATE_EXITING, PROCESS_STATE_TERMINATED };
 enum { MG_OK=0, MG_ERR_BAD_ARGUMENT=-4, MG_ERR_BUSY=-14,
        MG_ERR_ACCESS_DENIED=-8, MG_ERR_PRIVILEGE_REQUIRED=-25 };
@@ -66,12 +69,12 @@ typedef struct process {
     bool storage_management_session;
     bool storage_management_authorizing;
 } process_t;
-static spinlock_t process_registry_lock = PTHREAD_MUTEX_INITIALIZER;
+static spinlock_t process_registry_lock = HOST_MUTEX_INITIALIZER;
 static u64 spin_lock_irqsave(spinlock_t *lock) {
-    assert(pthread_mutex_lock(lock) == 0); return 0;
+    assert(host_mutex_lock(lock) == 0); return 0;
 }
 static void spin_unlock_irqrestore(spinlock_t *lock, u64 flags) {
-    assert(flags == 0); assert(pthread_mutex_unlock(lock) == 0);
+    assert(flags == 0); assert(host_mutex_unlock(lock) == 0);
 }
 '''
 
@@ -122,12 +125,12 @@ for case, storage_call in (
 test = r'''
 enum { OP_FORMAT=1, OP_LABEL=2 };
 static process_t shared_process;
-typedef struct { pthread_barrier_t *start; u64 id; u32 operation; bool result; }
+typedef struct { host_barrier_t *start; u64 id; u32 operation; bool result; }
     consume_case_t;
 static void *concurrent_consume(void *argument) {
     consume_case_t *item = argument;
-    int barrier_result = pthread_barrier_wait(item->start);
-    assert(barrier_result == 0 || barrier_result == PTHREAD_BARRIER_SERIAL_THREAD);
+    int barrier_result = host_barrier_wait(item->start);
+    assert(barrier_result == 0 || barrier_result == HOST_BARRIER_SERIAL_THREAD);
     item->result = process_storage_authorization_consume(
         &shared_process, item->id, item->operation);
     return NULL;
@@ -181,13 +184,13 @@ int main(void) {
            MG_ERR_PRIVILEGE_REQUIRED);
 
     for (unsigned same_owner = 0; same_owner < 2; same_owner++) {
-        pthread_barrier_t barrier;
-        pthread_t workers[2];
+        host_barrier_t barrier;
+        host_thread_t workers[2];
         consume_case_t cases[2];
         const u64 owner = 400U + same_owner;
         prepare_session();
         assert(process_storage_authorization_grant(&shared_process, owner, OP_FORMAT) == MG_OK);
-        assert(pthread_barrier_init(&barrier, NULL, 3) == 0);
+        assert(host_barrier_init(&barrier, NULL, 3) == 0);
         for (unsigned i = 0; i < 2; i++) {
             cases[i] = (consume_case_t){
                 .start=&barrier,
@@ -195,17 +198,17 @@ int main(void) {
                 .operation=OP_FORMAT,
                 .result=false,
             };
-            assert(pthread_create(&workers[i], NULL, concurrent_consume,
-                                 &cases[i]) == 0);
+            assert(host_thread_create(&workers[i], concurrent_consume,
+                                      &cases[i]) == 0);
         }
-        int barrier_result = pthread_barrier_wait(&barrier);
-        assert(barrier_result == 0 || barrier_result == PTHREAD_BARRIER_SERIAL_THREAD);
-        for (unsigned i = 0; i < 2; i++) assert(pthread_join(workers[i], NULL) == 0);
+        int barrier_result = host_barrier_wait(&barrier);
+        assert(barrier_result == 0 || barrier_result == HOST_BARRIER_SERIAL_THREAD);
+        for (unsigned i = 0; i < 2; i++) assert(host_thread_join(&workers[i]) == 0);
         assert((unsigned)cases[0].result + (unsigned)cases[1].result == 1U);
         if (!same_owner) assert(cases[0].result && !cases[1].result);
         assert(!shared_process.storage_authorized_operation &&
                !shared_process.storage_authorized_thread_id);
-        assert(pthread_barrier_destroy(&barrier) == 0);
+        assert(host_barrier_destroy(&barrier) == 0);
     }
 
     prepare_session();
@@ -254,7 +257,8 @@ with tempfile.TemporaryDirectory(prefix="mangrove-storage-auth-") as temporary:
     source.write_text(prefix + production + test)
     subprocess.run([
         CC, "-std=gnu17", "-Wall", "-Wextra", "-Werror", "-O1", "-g",
-        "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-pthread",
+        "-fsanitize=address,undefined", "-fno-sanitize-recover=all", *THREAD_FLAGS,
+        "-I" + str(ROOT / "tests/shared"),
         str(source), "-o", str(binary),
     ], check=True)
     environment = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0"}

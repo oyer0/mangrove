@@ -4,7 +4,9 @@
 
 import json
 import os
+import queue
 import select
+import threading
 import time
 from pathlib import Path
 
@@ -37,6 +39,12 @@ class QMP:
         self._receive_buffer = bytearray()
         self._next_id = 1
         self._closed = False
+        self._pipe_chunks = None
+        if os.name == 'nt':
+            self._pipe_chunks = queue.Queue()
+            self._reader_thread = threading.Thread(
+                target=self._read_pipe, daemon=True)
+            self._reader_thread.start()
         try:
             greeting = self.receive(
                 time.monotonic() + self.timeout, 'QMP greeting')
@@ -47,6 +55,17 @@ class QMP:
         except Exception:
             self.close()
             raise
+
+    def _read_pipe(self):
+        descriptor = self.reader.fileno()
+        try:
+            while True:
+                chunk = os.read(descriptor, 4096)
+                self._pipe_chunks.put(chunk if chunk else None)
+                if not chunk:
+                    return
+        except OSError as error:
+            self._pipe_chunks.put(error)
 
     @staticmethod
     def _decode_line(line, operation):
@@ -77,6 +96,17 @@ class QMP:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise QMPTimeout(f'{operation}: timed out waiting for QMP')
+            if self._pipe_chunks is not None:
+                try:
+                    chunk = self._pipe_chunks.get(timeout=remaining)
+                except queue.Empty as error:
+                    raise QMPTimeout(f'{operation}: timed out waiting for QMP') from error
+                if chunk is None:
+                    raise QMPError(f'{operation}: QMP stream closed')
+                if isinstance(chunk, OSError):
+                    raise QMPError(f'{operation}: QMP read failed: {chunk}') from chunk
+                self._receive_buffer.extend(chunk)
+                continue
             try:
                 readable, _, _ = select.select([descriptor], [], [], remaining)
             except (OSError, ValueError) as error:
@@ -94,6 +124,15 @@ class QMP:
             self._receive_buffer.extend(chunk)
 
     def _send(self, payload, deadline, operation):
+        if self._pipe_chunks is not None:
+            if time.monotonic() >= deadline:
+                raise QMPTimeout(f'{operation}: timed out writing QMP request')
+            try:
+                self.writer.write(payload)
+                self.writer.flush()
+            except OSError as error:
+                raise QMPError(f'{operation}: QMP write failed: {error}') from error
+            return
         descriptor = self.writer.fileno()
         offset = 0
         while offset < len(payload):
@@ -182,16 +221,28 @@ class QMP:
 
     def drain_events(self):
         """Collect immediately available final events after the process stops."""
-        descriptor = self.reader.fileno()
         drained = bytearray(self._receive_buffer)
         self._receive_buffer.clear()
-        while select.select([descriptor], [], [], 0)[0]:
-            chunk = os.read(descriptor, min(4096, MAX_QMP_LINE + 1 - len(drained)))
-            if not chunk:
-                break
-            drained.extend(chunk)
-            if len(drained) > MAX_QMP_LINE:
-                raise QMPError('QMP final event data exceeded the size bound')
+        if self._pipe_chunks is not None:
+            while True:
+                try:
+                    chunk = self._pipe_chunks.get_nowait()
+                except queue.Empty:
+                    break
+                if chunk is None or isinstance(chunk, OSError):
+                    break
+                drained.extend(chunk)
+                if len(drained) > MAX_QMP_LINE:
+                    raise QMPError('QMP final event data exceeded the size bound')
+        else:
+            descriptor = self.reader.fileno()
+            while select.select([descriptor], [], [], 0)[0]:
+                chunk = os.read(descriptor, min(4096, MAX_QMP_LINE + 1 - len(drained)))
+                if not chunk:
+                    break
+                drained.extend(chunk)
+                if len(drained) > MAX_QMP_LINE:
+                    raise QMPError('QMP final event data exceeded the size bound')
         lines = drained.splitlines()
         if drained and not drained.endswith(b'\n'):
             raise QMPError('QMP ended with a truncated final response')

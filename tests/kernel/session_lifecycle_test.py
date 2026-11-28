@@ -21,7 +21,8 @@ def fn(name):
     raise ValueError(name)
 prefix=r'''
 #include <assert.h>
-#include <pthread.h>
+#include "host_condition.h"
+#include "host_thread.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -42,7 +43,7 @@ enum {PROCESS_STATE_ACTIVE,PROCESS_STATE_EXITING,PROCESS_STATE_TERMINATED};
 enum {THREAD_PROCESS_ATTACHED,THREAD_PROCESS_EXIT_REQUESTED};
 #define IDENTITY_PRIVILEGE_MANAGE_SESSIONS 1
 #define PROCESS_NO_SESSION 0U
-typedef pthread_mutex_t spinlock_t;
+typedef host_mutex_t spinlock_t;
 typedef struct process process_t;
 typedef struct {u32 refs;} kernel_object_t;
 typedef struct kernel_thread {u64 id;process_t *process;struct kernel_thread*process_next;
@@ -57,7 +58,7 @@ struct process {u64 pid,session_id;u32 service_id;int state;bool system_service,
 typedef struct {process_t*child;process_handle_t handle;u64 pid,attempt;}process_session_launch_t;
 typedef struct {mg_session_id_t id;process_handle_t shell;}mg_session_info_t;
 typedef struct {u64 id;u32 uid,role,state,activity;char username[32];}mg_session_status_t;
-static spinlock_t process_registry_lock=PTHREAD_MUTEX_INITIALIZER;
+static spinlock_t process_registry_lock=HOST_MUTEX_INITIALIZER;
 static process_t *all_processes;
 static process_t frontend,backend,clipboard;
 static kernel_thread_t initial;
@@ -65,8 +66,8 @@ static _Thread_local kernel_thread_t *self;
 static _Thread_local unsigned lock_depth;
 static _Thread_local bool irq=true;
 static _Thread_local bool activation_pause,creation_return_pause;
-static pthread_mutex_t gate=PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t changed=PTHREAD_COND_INITIALIZER;
+static host_mutex_t gate=HOST_MUTEX_INITIALIZER;
+static host_condition_t changed=HOST_CONDITION_INITIALIZER;
 static unsigned pause_stage,fail_stage;
 static bool paused,resume_launch;
 static unsigned children,destructions,wakes,cancel_wakes,retire_calls;
@@ -75,18 +76,18 @@ static unsigned process_cleanup_work_pending;
 static u64 process_worker_reap_generation;
 static bool process_cleanup_worker_ready=true;
 static bool process_cleanup_worker_wake(process_t*p){(void)p;__atomic_fetch_add(&wakes,1,__ATOMIC_RELAXED);return true;}
-static void pause_here(unsigned stage){pthread_mutex_lock(&gate);
- if(pause_stage==stage){paused=true;pthread_cond_broadcast(&changed);
- while(!resume_launch)pthread_cond_wait(&changed,&gate);}
- pthread_mutex_unlock(&gate);}
+static void pause_here(unsigned stage){assert(!host_mutex_lock(&gate));
+ if(pause_stage==stage){paused=true;assert(!host_condition_broadcast(&changed));
+ while(!resume_launch)assert(!host_condition_wait(&changed,&gate));}
+ assert(!host_mutex_unlock(&gate));}
 static u64 spin_lock_irqsave(spinlock_t*l){u64 old=irq;irq=false;
- assert(!pthread_mutex_lock(l));lock_depth++;return old;}
+ assert(!host_mutex_lock(l));lock_depth++;return old;}
 static void spin_unlock_irqrestore(spinlock_t*l,u64 flags){assert(lock_depth);lock_depth--;
- assert(!pthread_mutex_unlock(l));irq=flags!=0;
+ assert(!host_mutex_unlock(l));irq=flags!=0;
  /* Activation pause is after session unlock but before registry unlock. */
  if(activation_pause&&l!=&process_registry_lock){activation_pause=false;pause_here(3);}
  if(creation_return_pause&&l==&process_registry_lock){creation_return_pause=false;pause_here(4);}}
-static void spinlock_init(spinlock_t*l){assert(!pthread_mutex_init(l,NULL));}
+static void spinlock_init(spinlock_t*l){assert(!host_mutex_init(l));}
 static void panic(const char*s){fprintf(stderr,"panic %s\n",s);abort();}
 static kernel_thread_t*thread_current(void){return self;}
 static bool process_get_credentials(process_t*p,process_credentials_t*c)
@@ -160,8 +161,8 @@ static u64 create(const char*name){mg_session_info_t info={0};
  assert(session_create_process(&backend,1,name,&info)==MG_OK&&info.id&&!info.shell);return info.id;}
 static session_record_t*find(u64 id){return session_find(id);}
 static void ready(void){paused=false;resume_launch=false;fail_stage=pause_stage=0;}
-static void wait_pause(void){pthread_mutex_lock(&gate);while(!paused)pthread_cond_wait(&changed,&gate);pthread_mutex_unlock(&gate);}
-static void release_pause(void){pthread_mutex_lock(&gate);resume_launch=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&gate);}
+static void wait_pause(void){assert(!host_mutex_lock(&gate));while(!paused)assert(!host_condition_wait(&changed,&gate));assert(!host_mutex_unlock(&gate));}
+static void release_pause(void){assert(!host_mutex_lock(&gate));resume_launch=true;assert(!host_condition_broadcast(&changed));assert(!host_mutex_unlock(&gate));}
 struct call {u64 id;int result;u32 handle;};
 static void*launch_host(void*raw){struct call*c=raw;kernel_thread_t creator={.id=17,.process=&frontend};self=&creator;
  c->result=session_launch_process(&frontend,c->id,&c->handle);return NULL;}
@@ -190,36 +191,36 @@ int main(void){frontend=(process_t){.pid=7,.state=PROCESS_STATE_ACTIVE,.launch_r
  assert(session_create_process(&backend,1,"first",&full)==MG_ERR_SHUTDOWN);
  frontend.state=PROCESS_STATE_ACTIVE;
  /* Activation wins: registry still excludes exit through publication. */
- ready();pause_stage=3;pthread_t t;u64 activated=0;assert(!pthread_create(&t,NULL,activate_host,&activated));wait_pause();
- assert(pthread_mutex_trylock(&process_registry_lock)==EBUSY);release_pause();pthread_join(t,NULL);
+ ready();pause_stage=3;host_thread_t t;u64 activated=0;assert(!host_thread_create(&t,activate_host,&activated));wait_pause();
+ assert(host_mutex_trylock(&process_registry_lock)==EBUSY);release_pause();assert(!host_thread_join(&t));
  frontend.state=PROCESS_STATE_TERMINATED;session_process_exited(&frontend);dispatch();assert(!find(activated));frontend.state=PROCESS_STATE_ACTIVE;
  /* Slot retirement/reuse after registry unlock cannot change the creator's
   * copied identity. This is the exact old escaped-slot counterexample. */
  ready();pause_stage=4;activated=0;
- assert(!pthread_create(&t,NULL,activate_host,&activated));wait_pause();
+ assert(!host_thread_create(&t,activate_host,&activated));wait_pause();
  u64 retired=0;for(unsigned i=0;i<SESSION_MAX_ACTIVE;i++)if(session_records[i].active)retired=session_records[i].id;
  assert(retired&&session_end_process(&backend,retired)==MG_ERR_BUSY);dispatch();
  u64 replacement=create("other");assert(replacement!=retired&&find(replacement)->identity.uid==22);
- release_pause();pthread_join(t,NULL);assert(activated==retired&&find(replacement)->identity.uid==22);
+ release_pause();assert(!host_thread_join(&t));assert(activated==retired&&find(replacement)->identity.uid==22);
  assert(session_end_process(&backend,replacement)==MG_ERR_BUSY);dispatch();
  /* Simultaneous creators always receive distinct monotonic identities. */
- ready();pthread_t second;u64 created[2]={0};
- assert(!pthread_create(&t,NULL,activate_host,&created[0]));
- assert(!pthread_create(&second,NULL,activate_host,&created[1]));
- pthread_join(t,NULL);pthread_join(second,NULL);assert(created[0]&&created[1]&&created[0]!=created[1]);
+ ready();host_thread_t second;u64 created[2]={0};
+ assert(!host_thread_create(&t,activate_host,&created[0]));
+ assert(!host_thread_create(&second,activate_host,&created[1]));
+ assert(!host_thread_join(&t));assert(!host_thread_join(&second));assert(created[0]&&created[1]&&created[0]!=created[1]);
  for(unsigned i=0;i<2;i++)assert(session_end_process(&backend,created[i])==MG_ERR_BUSY);
  dispatch();
  /* Exclusive PREPARING reservation rejects a second launch. Retirement wins
   * before permit, waits on creator, then observes complete rollback. */
- id=create("first");ready();pause_stage=1;struct call call={.id=id};assert(!pthread_create(&t,NULL,launch_host,&call));wait_pause();
+ id=create("first");ready();pause_stage=1;struct call call={.id=id};assert(!host_thread_create(&t,launch_host,&call));wait_pause();
  u32 handle=0;assert(session_launch_process(&frontend,id,&handle)==MG_ERR_BUSY);
  assert(session_end_process(&backend,id)==MG_ERR_BUSY);assert(dispatch()==1&&find(id));
  unsigned prior=retire_calls;for(unsigned i=0;i<10;i++)assert(session_end_process(&backend,id)==MG_ERR_BUSY);
- assert(!dispatch()&&retire_calls==prior);release_pause();pthread_join(t,NULL);assert(call.result==MG_ERR_SHUTDOWN);dispatch();assert(!find(id));
+ assert(!dispatch()&&retire_calls==prior);release_pause();assert(!host_thread_join(&t));assert(call.result==MG_ERR_SHUTDOWN);dispatch();assert(!find(id));
  /* Permit wins: even ENDING cannot steal the committed obligation. */
- id=create("first");ready();pause_stage=2;call=(struct call){.id=id};assert(!pthread_create(&t,NULL,launch_host,&call));wait_pause();
+ id=create("first");ready();pause_stage=2;call=(struct call){.id=id};assert(!host_thread_create(&t,launch_host,&call));wait_pause();
  assert(session_end_process(&backend,id)==MG_ERR_BUSY);assert(dispatch()==1&&find(id)->launch_phase==SESSION_LAUNCH_COMMITTED);
- release_pause();pthread_join(t,NULL);assert(call.result==MG_OK&&call.handle&&find(id)->shell_pid==call.handle);
+ release_pause();assert(!host_thread_join(&t));assert(call.result==MG_OK&&call.handle&&find(id)->shell_pid==call.handle);
  dispatch();assert(find(id)&&find(id)->state==MG_SESSION_STATE_ENDING&&cancel_wakes);
  assert(!dispatch());finish_member(id);dispatch();assert(!find(id));
  /* Failure before and after permit releases token; no slot gets stranded. */
@@ -245,6 +246,8 @@ int main(void){frontend=(process_t){.pid=7,.state=PROCESS_STATE_ACTIVE,.launch_r
 with HostFixture('session-lifecycle') as fixture:
     source=fixture.path/'session.c';source.write_text(code)
     binary=fixture.path/'session'
-    fixture.run([CC,'-std=gnu17','-O1','-g','-Wall','-Wextra','-Werror','-pthread',
-        '-fsanitize=address,undefined','-I'+str(ROOT/'kernel/include'),str(source),'-o',str(binary)])
+    thread_flags = [] if os.name == 'nt' else ['-pthread']
+    fixture.run([CC,'-std=gnu17','-O1','-g','-Wall','-Wextra','-Werror',*thread_flags,
+        '-fsanitize=address,undefined','-I'+str(ROOT/'tests/shared'),
+        '-I'+str(ROOT/'kernel/include'),str(source),'-o',str(binary)])
     print(fixture.run([str(binary)],env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'}).stdout,end='')

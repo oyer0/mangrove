@@ -7,6 +7,7 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 sys.path.insert(0, str(ROOT / "tests/shared"))
 from host_fixture import HostFixture
 CC = sys.argv[1] if len(sys.argv) > 1 else "cc"
@@ -56,7 +57,10 @@ assert entry.index("call scheduler_syscall_enter") < entry.index("call syscall_d
 prefix = r'''
 #include <assert.h>
 #include <errno.h>
-#include <pthread.h>
+#include "host_mutex.h"
+#include "host_condition.h"
+#include "host_thread.h"
+#include "host_barrier.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -70,7 +74,7 @@ typedef size_t usize;
 typedef u64 mg_session_id_t;
 #define PROCESS_NO_SESSION ((mg_session_id_t)0)
 #define PROCESS_HANDOFF_RELEASE_BATCH 16U
-typedef pthread_mutex_t spinlock_t;
+typedef host_mutex_t spinlock_t;
 enum {THREAD_STATE_RUNNING, THREAD_STATE_READY, THREAD_STATE_BLOCKED,
       THREAD_STATE_TERMINATED};
 typedef enum {SCHEDULER_WAKE_FAILED=0, SCHEDULER_WAKE_DELIVERED,
@@ -138,8 +142,8 @@ struct process {
     kernel_object_t object;
     terminal_output_state_t terminal_output;
 };
-static spinlock_t process_registry_lock=PTHREAD_MUTEX_INITIALIZER;
-static spinlock_t scheduler_lock=PTHREAD_MUTEX_INITIALIZER;
+static spinlock_t process_registry_lock=HOST_MUTEX_INITIALIZER;
+static spinlock_t scheduler_lock=HOST_MUTEX_INITIALIZER;
 static _Thread_local kernel_thread_t *local_thread;
 static bool allow_object_reference=true;
 static bool stack_release_context=true;
@@ -160,9 +164,9 @@ static void process_worker_records_release_all(process_t *process)
 {assert(process && !process->thread_records && !process->worker_reapers);}
 static void process_unlink_locked(process_t *process);
 static u64 spin_lock_irqsave(spinlock_t *lock)
-{assert(pthread_mutex_lock(lock)==0);return 0;}
+{assert(host_mutex_lock(lock)==0);return 0;}
 static void spin_unlock_irqrestore(spinlock_t *lock,u64 flags)
-{(void)flags;assert(pthread_mutex_unlock(lock)==0);}
+{(void)flags;assert(host_mutex_unlock(lock)==0);}
 static kernel_thread_t *thread_current(void){return local_thread;}
 static bool object_reference(kernel_object_t *object)
 {if(!allow_object_reference)return false;
@@ -351,30 +355,30 @@ static void finish_thread(process_t *process,kernel_thread_t *thread,
     process_scheduler_handoff_complete(thread);
 }
 typedef struct {process_t *process;kernel_thread_t *thread;
-                pthread_barrier_t *barrier;i32 status;} exit_request_t;
+                host_barrier_t *barrier;i32 status;} exit_request_t;
 static void *concurrent_exit(void *argument)
 {
     exit_request_t *request=argument;local_thread=request->thread;
-    int result=pthread_barrier_wait(request->barrier);
-    assert(result==0 || result==PTHREAD_BARRIER_SERIAL_THREAD);
+    int result=host_barrier_wait(request->barrier);
+    assert(result==0 || result==HOST_BARRIER_SERIAL_THREAD);
     assert(process_exit(request->process,request->status));
     return NULL;
 }
-typedef struct {process_t *process;pthread_barrier_t *barrier;bool admitted;}
+typedef struct {process_t *process;host_barrier_t *barrier;bool admitted;}
         admission_request_t;
 static void *concurrent_admission(void *argument)
 {
     admission_request_t *request=argument;
-    int result=pthread_barrier_wait(request->barrier);
-    assert(result==0 || result==PTHREAD_BARRIER_SERIAL_THREAD);
+    int result=host_barrier_wait(request->barrier);
+    assert(result==0 || result==HOST_BARRIER_SERIAL_THREAD);
     request->admitted=process_syscall_enter(request->process);
     return NULL;
 }
 static void *concurrent_process_exit(void *argument)
 {
     exit_request_t *request=argument;local_thread=request->thread;
-    int result=pthread_barrier_wait(request->barrier);
-    assert(result==0 || result==PTHREAD_BARRIER_SERIAL_THREAD);
+    int result=host_barrier_wait(request->barrier);
+    assert(result==0 || result==HOST_BARRIER_SERIAL_THREAD);
     assert(process_exit(request->process,request->status));
     return NULL;
 }
@@ -514,21 +518,21 @@ int main(void)
     reset_process(&process,&initial,&worker);
     assert(process_attach_thread(&process,&initial));
     assert(process_attach_thread(&process,&worker));
-    pthread_barrier_t admission_barrier;
-    assert(pthread_barrier_init(&admission_barrier,NULL,3)==0);
+    host_barrier_t admission_barrier;
+    assert(host_barrier_init(&admission_barrier,NULL,3)==0);
     admission_request_t admission={&process,&admission_barrier,false};
     exit_request_t racing_exit={&process,&initial,&admission_barrier,14};
-    pthread_t admission_thread, exit_thread;
-    assert(pthread_create(&admission_thread,NULL,concurrent_admission,
+    host_thread_t admission_thread, exit_thread;
+    assert(host_thread_create(&admission_thread, concurrent_admission,
                           &admission)==0);
-    assert(pthread_create(&exit_thread,NULL,concurrent_process_exit,
+    assert(host_thread_create(&exit_thread, concurrent_process_exit,
                           &racing_exit)==0);
-    int admission_result=pthread_barrier_wait(&admission_barrier);
+    int admission_result=host_barrier_wait(&admission_barrier);
     assert(admission_result==0 ||
-           admission_result==PTHREAD_BARRIER_SERIAL_THREAD);
-    assert(pthread_join(admission_thread,NULL)==0 &&
-           pthread_join(exit_thread,NULL)==0);
-    assert(pthread_barrier_destroy(&admission_barrier)==0);
+           admission_result==HOST_BARRIER_SERIAL_THREAD);
+    assert(host_thread_join(&admission_thread)==0 &&
+           host_thread_join(&exit_thread)==0);
+    assert(host_barrier_destroy(&admission_barrier)==0);
     assert(process.state==PROCESS_STATE_EXITING &&
            process.active_syscalls==(admission.admitted?1U:0U));
     if (admission.admitted) process_syscall_leave(&process);
@@ -604,17 +608,17 @@ int main(void)
     assert(process_attach_thread(&process,&initial));
     assert(process_attach_thread(&process,&worker));
     thread_running(&initial,0);thread_running(&worker,1);
-    pthread_barrier_t barrier;
-    assert(pthread_barrier_init(&barrier,NULL,3)==0);
+    host_barrier_t barrier;
+    assert(host_barrier_init(&barrier,NULL,3)==0);
     exit_request_t a={&process,&initial,&barrier,31};
     exit_request_t b={&process,&worker,&barrier,32};
-    pthread_t first,second;
-    assert(pthread_create(&first,NULL,concurrent_exit,&a)==0);
-    assert(pthread_create(&second,NULL,concurrent_exit,&b)==0);
-    int barrier_result=pthread_barrier_wait(&barrier);
-    assert(barrier_result==0 || barrier_result==PTHREAD_BARRIER_SERIAL_THREAD);
-    assert(pthread_join(first,NULL)==0 && pthread_join(second,NULL)==0);
-    assert(pthread_barrier_destroy(&barrier)==0);
+    host_thread_t first,second;
+    assert(host_thread_create(&first, concurrent_exit,&a)==0);
+    assert(host_thread_create(&second, concurrent_exit,&b)==0);
+    int barrier_result=host_barrier_wait(&barrier);
+    assert(barrier_result==0 || barrier_result==HOST_BARRIER_SERIAL_THREAD);
+    assert(host_thread_join(&first)==0 && host_thread_join(&second)==0);
+    assert(host_barrier_destroy(&barrier)==0);
     assert(process.state==PROCESS_STATE_EXITING && process.exit_requested &&
            (process.exit_status==31 || process.exit_status==32) &&
            process_thread_exit_requested(&initial) &&
@@ -670,7 +674,8 @@ with HostFixture("process-thread-lifecycle") as workspace:
     binary = Path(directory) / "process_thread_lifecycle"
     path.write_text('#include "' + str(ROOT / "tests/kernel/process_cleanup_fixture.h") + '"\n' + code)
     workspace.run([CC, "-std=gnu17", "-Wall", "-Wextra", "-Werror",
-                    "-fsanitize=address,undefined", "-pthread", str(path),
+                    "-fsanitize=address,undefined", *THREAD_FLAGS, str(path),
+                    "-I", str(ROOT / "tests/shared"),
                     "-o", str(binary)], check=True)
     env = os.environ.copy()
     env["ASAN_OPTIONS"] = "detect_leaks=0"

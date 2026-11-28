@@ -66,6 +66,46 @@ void vfs_super_operation_pause(vfs_super_t *sb) { (void)mutex_unlock(&sb->operat
 bool vfs_super_operation_guard_release(vfs_super_t *sb) { (void)sb; return true; }
 '''
 
+dependencies += r'''
+#include <storage/format_internal.h>
+/* The FAT32 and exFAT mounted operation tables retain their separate volume-
+ * label paths. This fixture qualifies mounted read-only mutations, not
+ * storage-global unmounted label transactions; fail closed if either
+ * unrelated path is entered and assert both stay untouched below. */
+static unsigned unsupported_label_calls;
+bool block_device_snapshot(const block_device_t *device, block_device_t *out)
+{ (void)device; (void)out; unsupported_label_calls++; return false; }
+int storage_management_range_preflight(block_device_t *device, u64 expected_id,
+                                       u64 lba, u64 count)
+{ (void)device; (void)expected_id; (void)lba; (void)count; unsupported_label_calls++; return VFS_ERR_ACCESS_DENIED; }
+int vfs_recovery_private_begin(block_device_t *device, u64 expected_id,
+        const vfs_super_ops_t *ops, vfs_recovery_handoff_t handoff,
+        void *context, vfs_super_t **out_sb, u64 *out_id)
+{ (void)device; (void)expected_id; (void)ops; (void)handoff; (void)context;
+  if (out_sb) *out_sb = NULL;
+  if (out_id) *out_id = 0;
+  unsupported_label_calls++;
+  return VFS_ERR_ACCESS_DENIED; }
+void vfs_recovery_private_release(vfs_super_t *sb)
+{ (void)sb; unsupported_label_calls++; }
+bool storage_mutation_begin(void) { unsupported_label_calls++; return false; }
+void storage_mutation_end(void) { unsupported_label_calls++; }
+int storage_format_execute_for_id(block_device_t *device, u64 expected_id,
+        const char *filesystem, storage_format_writer_t writer)
+{ (void)device; (void)expected_id; (void)filesystem; (void)writer;
+  unsupported_label_calls++; return VFS_ERR_ACCESS_DENIED; }
+const block_device_t *storage_format_target(const storage_format_context_t *context)
+{ (void)context; unsupported_label_calls++; return NULL; }
+bool storage_format_read(storage_format_context_t *context, u64 lba,
+                         u32 count, void *buffer)
+{ (void)context; (void)lba; (void)count; (void)buffer;
+  unsupported_label_calls++; return false; }
+bool storage_format_write(storage_format_context_t *context, u64 lba,
+                          u32 count, const void *buffer)
+{ (void)context; (void)lba; (void)count; (void)buffer;
+  unsupported_label_calls++; return false; }
+'''
+
 dependencies += empty_namespace_dependencies(source)
 
 names = (
@@ -116,6 +156,7 @@ int main(void) {
     assert(!writes && !flushes && allocations == allocations_before && live_requested == heap);
     assert(!memcmp(&original, &fs, sizeof(fs)) && !memcmp(&before, file, sizeof(before)));
     assert(!memcmp(media_before, media, sizeof(media)) && !handle.offset && handle.save_generation == 1);
+    assert(unsupported_label_calls == 0);
     /* Mount-slot removal cannot erase policy; stale handles still report device loss. */
     online = false;
     assert(super.read_only && vfs_file_write_status(&handle, 1, "x", &bytes) == VFS_ERR_DEVICE_GONE && !bytes);
@@ -136,7 +177,10 @@ with tempfile.TemporaryDirectory(prefix="mangrove-read-only-") as directory:
     ):
         fixture = Path(directory) / (driver + ".c")
         binary = Path(directory) / driver
-        include = '#define main driver_fixture_main\n#include "' + str(root / "tests" / "filesystems" / driver / (driver + "_mount_identity_test.c")) + '"\n#undef main\n'
+        include = ('#define FS_TEST_CUSTOM_MANAGEMENT\n'
+                   '#define main driver_fixture_main\n#include "' +
+                   (root / "tests" / "filesystems" / driver / (driver + "_mount_identity_test.c")).as_posix() +
+                   '"\n#undef main\n')
         code = tail.replace("SETUP_FILE", setup).replace("DRIVER_POLICY", policy)
         code = code.replace("LOW_LEVEL", low_level).replace("FILE_NAME", '"' + filename + '"').replace("DRIVER", driver)
         extra = "" if driver == "fat32" else 'int vfs_recovery_pin_finish_handoff(u64 pin) { (void)pin; assert(false); return VFS_ERR_UNCERTAIN; }\n'

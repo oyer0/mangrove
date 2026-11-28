@@ -2,36 +2,36 @@
 /* Complete production device.c and mutex.c; discovery, IRQs and scheduler
  * parking use controlled host dependencies. No filesystem mutation is mocked. */
 #include <assert.h>
-#include <pthread.h>
-#include <sched.h>
 #include <stdio.h>
 #include <string.h>
 #include <scheduler.h>
+#include "host_condition.h"
+#include "host_thread.h"
 #include "../../kernel/src/device.c"
 
-static pthread_mutex_t mapping_lock=PTHREAD_MUTEX_INITIALIZER;
-static struct { spinlock_t *key; pthread_mutex_t lock; } mappings[16];
+static host_mutex_t mapping_lock=HOST_MUTEX_INITIALIZER;
+static struct { spinlock_t *key; host_mutex_t lock; } mappings[16];
 static _Thread_local kernel_thread_t *self;
 static _Thread_local bool fail_park, no_identity;
-static pthread_cond_t parked=PTHREAD_COND_INITIALIZER;
+static host_condition_t parked=HOST_CONDITION_INITIALIZER;
 spinlock_t scheduler_lock;
 static unsigned waiting, attempts;
-static pthread_mutex_t control=PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t changed=PTHREAD_COND_INITIALIZER;
+static host_mutex_t control=HOST_MUTEX_INITIALIZER;
+static host_condition_t changed=HOST_CONDITION_INITIALIZER;
 
-static pthread_mutex_t *native(spinlock_t *key)
+static host_mutex_t *native(spinlock_t *key)
 {
-    assert(!pthread_mutex_lock(&mapping_lock));
+    assert(!host_mutex_lock(&mapping_lock));
     unsigned i;
     for(i=0;i<16;i++) if (!mappings[i].key || mappings[i].key==key) break;
     assert(i<16);
     if (!mappings[i].key) {
-        mappings[i].key=key;assert(!pthread_mutex_init(&mappings[i].lock,NULL));
+        mappings[i].key=key;assert(!host_mutex_init(&mappings[i].lock));
     }
-    assert(!pthread_mutex_unlock(&mapping_lock));return &mappings[i].lock;
+    assert(!host_mutex_unlock(&mapping_lock));return &mappings[i].lock;
 }
-void spin_lock(spinlock_t *key) { assert(!pthread_mutex_lock(native(key))); }
-void spin_unlock(spinlock_t *key) { assert(!pthread_mutex_unlock(native(key))); }
+void spin_lock(spinlock_t *key) { assert(!host_mutex_lock(native(key))); }
+void spin_unlock(spinlock_t *key) { assert(!host_mutex_unlock(native(key))); }
 void spinlock_init(spinlock_t *key) { key->value=0;(void)native(key); }
 u64 spin_lock_irqsave(spinlock_t *key) { spin_lock(key);return 0; }
 void spin_unlock_irqrestore(spinlock_t *key,u64 flags) { (void)flags;spin_unlock(key); }
@@ -39,7 +39,7 @@ kernel_thread_t *thread_current(void) { return no_identity?NULL:self; }
 static bool scheduler_unblock_locked(kernel_thread_t *thread)
 {
     if (thread->state!=THREAD_STATE_BLOCKED) return false;
-    thread->state=THREAD_STATE_READY;pthread_cond_broadcast(&parked);return true;
+    thread->state=THREAD_STATE_READY;host_condition_broadcast(&parked);return true;
 }
 bool scheduler_block(void)
 {
@@ -49,12 +49,12 @@ bool scheduler_block(void)
         spin_unlock(&scheduler_lock);return true;
     }
     self->state=THREAD_STATE_BLOCKED;
-    assert(!pthread_mutex_lock(&control));waiting++;attempts++;
-    pthread_cond_broadcast(&changed);pthread_mutex_unlock(&control);
+    assert(!host_mutex_lock(&control));waiting++;attempts++;
+    host_condition_broadcast(&changed);host_mutex_unlock(&control);
     while(self->state==THREAD_STATE_BLOCKED)
-        assert(!pthread_cond_wait(&parked,native(&scheduler_lock)));
+        assert(!host_condition_wait(&parked,native(&scheduler_lock)));
     self->state=THREAD_STATE_RUNNING;
-    assert(!pthread_mutex_lock(&control));waiting--;pthread_mutex_unlock(&control);
+    assert(!host_mutex_lock(&control));waiting--;host_mutex_unlock(&control);
     spin_unlock(&scheduler_lock);return true;
 }
 /* scheduler_mutex_wake() is compiled from the production scheduler by the runner. */
@@ -84,37 +84,37 @@ block_device_t *block_get_device(u32 index)
 { return duplicate_capture ? &disks[0] : index<disk_count ? &disks[index]:NULL; }
 bool block_device_snapshot(const block_device_t *device,block_device_t *out)
 {
-    assert(!pthread_mutex_lock(&control));
+    assert(!host_mutex_lock(&control));
     bool found=device && device->registered;
     if (found) *out=*device;
-    pthread_mutex_unlock(&control);return found;
+    host_mutex_unlock(&control);return found;
 }
 bool block_device_id_is_live(u64 id)
 {
-    assert(!pthread_mutex_lock(&control));bool live=false;
+    assert(!host_mutex_lock(&control));bool live=false;
     for(unsigned i=0;i<disk_count;i++) if (disks[i].id==id && disks[i].registered && disks[i].online) live=true;
-    pthread_mutex_unlock(&control);return live;
+    host_mutex_unlock(&control);return live;
 }
 bool block_device_automount_suppressed(u64 id) { (void)id;return false; }
 const char *block_type_name(block_device_type_t type) { (void)type;return "usb"; }
 bool gpt_get_partition_info(block_device_t *dev,gpt_partition_info_t *out)
 {
-    assert(!pthread_mutex_lock(&control));
+    assert(!host_mutex_lock(&control));
     bool found=dev->type==BLOCK_DEVICE_PARTITION && disks[0].id==partition.parent_id && disks[0].online;
     if(found) *out=partition;
-    pthread_mutex_unlock(&control);return found;
+    host_mutex_unlock(&control);return found;
 }
 bool gpt_partition_is_esp(const gpt_partition_info_t *p) { (void)p;return false; }
 const char *vfs_probe_filesystem_for_id(block_device_t *device,u64 id)
 {
-    assert(!pthread_mutex_lock(&control));probes++;
+    assert(!host_mutex_lock(&control));probes++;
     bool recurse=nested;nested=false;
     if(pause_probe) {
-        pause_probe=false;entered=true;pthread_cond_broadcast(&changed);
-        while(!release_probe) assert(!pthread_cond_wait(&changed,&control));
+        pause_probe=false;entered=true;host_condition_broadcast(&changed);
+        while(!release_probe) assert(!host_condition_wait(&changed,&control));
     }
     bool valid=device->id==id && device->online && !bad_probe;
-    pthread_mutex_unlock(&control);
+    host_mutex_unlock(&control);
     if(recurse) {
         mg_device_info_t out={.id=123};u32 total=123;u64 generation=123;
         assert(device_snapshot_read(MG_DEVICE_FILTER_BLOCKS,0,0,0,&out,1,&total,&generation)==MG_ERR_BUSY);
@@ -156,15 +156,15 @@ static void set_disk(u64 id)
         .sector_count=131072,.registered=true,.online=true};disk_count=1;
 }
 static void wait_for_probe(void)
-{ pthread_mutex_lock(&control);while(!entered)pthread_cond_wait(&changed,&control);pthread_mutex_unlock(&control); }
+{ host_mutex_lock(&control);while(!entered)host_condition_wait(&changed,&control);host_mutex_unlock(&control); }
 static void wait_for_waiters(unsigned count)
-{ pthread_mutex_lock(&control);while(waiting<count)pthread_cond_wait(&changed,&control);pthread_mutex_unlock(&control); }
+{ host_mutex_lock(&control);while(waiting<count)host_condition_wait(&changed,&control);host_mutex_unlock(&control); }
 static void unpause(void)
-{ pthread_mutex_lock(&control);release_probe=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&control); }
-static pthread_t start_paused(call_t *call)
+{ host_mutex_lock(&control);release_probe=true;host_condition_broadcast(&changed);host_mutex_unlock(&control); }
+static host_thread_t start_paused(call_t *call)
 {
-    pthread_t thread;entered=release_probe=false;pause_probe=true;
-    assert(!pthread_create(&thread,NULL,reader,call));wait_for_probe();return thread;
+    host_thread_t thread;entered=release_probe=false;pause_probe=true;
+    assert(!host_thread_create(&thread, reader, call));wait_for_probe();return thread;
 }
 static void *stress(void *unused)
 {
@@ -195,13 +195,13 @@ int main(void)
     assert(base.result==1 && base.total==1 && base.out[0].disk_number==1);
     puts("preserved nested-refresh reproducer: recursion rejected, unique ID, original snapshot intact");
     call_t a=fresh(0),b=fresh(0),c=fresh(base.generation);
-    pthread_t ta=start_paused(&a),tb,tc;
-    assert(!pthread_create(&tb,NULL,reader,&b));wait_for_waiters(1);
-    assert(!pthread_create(&tc,NULL,reader,&c));wait_for_waiters(2);
+    host_thread_t ta=start_paused(&a),tb,tc;
+    assert(!host_thread_create(&tb, reader, &b));wait_for_waiters(1);
+    assert(!host_thread_create(&tc, reader, &c));wait_for_waiters(2);
     /* Interrupted parking cannot leak admission or change the old generation. */
     fail_park=true;call_t cancelled=read_now(0);fail_park=false;
     assert(cancelled.result==MG_ERR_BUSY && cancelled.total==123 && cancelled.out[0].id==123);
-    unpause();pthread_join(ta,NULL);pthread_join(tb,NULL);pthread_join(tc,NULL);
+    unpause();host_thread_join(&ta);host_thread_join(&tb);host_thread_join(&tc);
     assert(a.result==1 && b.result==1 && a.total==1 && b.total==1);
     assert(a.out[0].id==b.out[0].id && a.out[0].disk_number==b.out[0].disk_number);
     assert(a.generation==base.generation+1 && b.generation==a.generation+1);
@@ -219,9 +219,9 @@ int main(void)
     /* Retire or replace the registration while the filesystem probe sleeps. */
     for(unsigned replace=0;replace<2;replace++) {
         set_disk(10);a=fresh(0);ta=start_paused(&a);
-        pthread_mutex_lock(&control);disks[0].online=false;
+        host_mutex_lock(&control);disks[0].online=false;
         if(replace) {disks[0].id=11;disks[0].online=true;}
-        pthread_mutex_unlock(&control);unpause();pthread_join(ta,NULL);
+        host_mutex_unlock(&control);unpause();host_thread_join(&ta);
         assert(a.result==0 && a.total==0);
         if(replace) {same=read_now(0);assert(same.result==1 && same.out[0].id==block_id(&disks[0]) && same.out[0].disk_number==2);}
     }
@@ -235,8 +235,8 @@ int main(void)
     /* A parent that disappears mid-probe cannot survive as a valid GPT relation. */
     set_disk(20);disk_count=2;disks[1]=disks[0];disks[1].id=21;disks[1].type=BLOCK_DEVICE_PARTITION;
     partition=(gpt_partition_info_t){.parent=&disks[0],.parent_id=20,.number=1,.first_lba=1,.last_lba=100};
-    a=fresh(0);ta=start_paused(&a);pthread_mutex_lock(&control);disks[0].online=false;
-    pthread_mutex_unlock(&control);unpause();pthread_join(ta,NULL);
+    a=fresh(0);ta=start_paused(&a);host_mutex_lock(&control);disks[0].online=false;
+    host_mutex_unlock(&control);unpause();host_thread_join(&ta);
     for(unsigned i=0;i<a.total;i++) assert(a.out[i].category!=MG_DEVICE_CATEGORY_PARTITION);
     set_disk(10);same=read_now(0);assert(same.out[0].disk_number==1);
     /* Exhaustion never reuses another registration's presentation number. */
@@ -244,9 +244,9 @@ int main(void)
     assert(same.result==1 && same.out[0].disk_number==0);
     set_disk(10);same=read_now(0);assert(same.out[0].disk_number==1);
     puts("probe failure, offline/replaced registration, parent liveness and presentation-ID exhaustion passed");
-    before=snapshot_generation;pthread_t threads[4];
-    for(unsigned i=0;i<4;i++) assert(!pthread_create(&threads[i],NULL,stress,NULL));
-    for(unsigned i=0;i<4;i++) assert(!pthread_join(threads[i],NULL));
+    before=snapshot_generation;host_thread_t threads[4];
+    for(unsigned i=0;i<4;i++) assert(!host_thread_create(&threads[i], stress, NULL));
+    for(unsigned i=0;i<4;i++) assert(!host_thread_join(&threads[i]));
     assert(snapshot_generation==before+512);
     puts("512 contended refreshes: unique entries, stable presentation IDs, monotonic completed generations");
 #ifndef SNAPSHOT_LEGACY_CONTROL

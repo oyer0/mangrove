@@ -5,6 +5,9 @@ procedures. Source code is authoritative for implementation details.
 
 ## User guides
 
+- [Windows development setup](development/windows.md): PowerShell entry point,
+  MSYS2 host tools, ELF and UEFI toolchains, virtual disks, and QEMU.
+
 - [Shoot shell](shell/README.md): overview and supported execution model.
   - [Command language](shell/language.md): quoting, variables, blocks, scripts,
     command execution, and output redirection.

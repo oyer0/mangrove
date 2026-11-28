@@ -6,13 +6,18 @@
 #if !defined(__x86_64__)
 #error Mangrove scaling and remainder require the x86-64 x87 ABI
 #endif
+#if defined(MANGROVE_HOST_LP64_TEST)
+_Static_assert(sizeof(int64_t) == 8,
+               "LP64 math host adapters require 64-bit fixed-width integers");
+#else
 _Static_assert(sizeof(long) == sizeof(int64_t),
                "scalbln requires the x86-64 LP64 long ABI");
+#endif
 
 /* FSCALE changes only the exponent.  Keeping the operation in the target
  * extended format lets float and double results be rounded once on return,
  * while long double is evaluated directly at x87 precision. */
-static long double mg_x87_scale(long double value, long exponent)
+static long double mg_x87_scale(long double value, int64_t exponent)
 {
     long double result;
     __asm__ volatile("fldt %[value]\n\t"
@@ -105,7 +110,7 @@ static unsigned mg_quotient_low(long double x, long double y)
     return quotient;
 }
 
-static long double mg_scale_checked(long double x, long n, int category)
+static long double mg_scale_checked(long double x, int64_t n, int category)
 {
     if (category == FP_NAN)
         return x + x;
@@ -114,16 +119,33 @@ static long double mg_scale_checked(long double x, long n, int category)
     return mg_x87_scale(x, n);
 }
 
-float scalblnf(float x, long n)
+static float mg_scalblnf_core(float x, int64_t n)
 { return (float)mg_scale_checked((long double)x, n, __mg_fpclassifyf(x)); }
-double scalbln(double x, long n)
+static double mg_scalbln_core(double x, int64_t n)
 { return (double)mg_scale_checked((long double)x, n, __mg_fpclassify(x)); }
-long double scalblnl(long double x, long n)
+static long double mg_scalblnl_core(long double x, int64_t n)
 { return mg_scale_checked(x, n, __mg_fpclassifyl(x)); }
+
+float scalblnf(float x, long n)
+{ return mg_scalblnf_core(x, (int64_t)n); }
+double scalbln(double x, long n)
+{ return mg_scalbln_core(x, (int64_t)n); }
+long double scalblnl(long double x, long n)
+{ return mg_scalblnl_core(x, (int64_t)n); }
+
+#if defined(MANGROVE_HOST_LP64_TEST)
+float __mg_host_scalblnf(float x, int64_t n)
+{ return mg_scalblnf_core(x, n); }
+double __mg_host_scalbln(double x, int64_t n)
+{ return mg_scalbln_core(x, n); }
+long double __mg_host_scalblnl(long double x, int64_t n)
+{ return mg_scalblnl_core(x, n); }
+#endif
 
 float scalbnf(float x, int n) { return scalblnf(x, (long)n); }
 double scalbn(double x, int n) { return scalbln(x, (long)n); }
-long double scalbnl(long double x, int n) { return scalblnl(x, (long)n); }
+long double scalbnl(long double x, int n)
+{ return scalblnl(x, (long)n); }
 float ldexpf(float x, int n) { return scalbnf(x, n); }
 double ldexp(double x, int n) { return scalbn(x, n); }
 long double ldexpl(long double x, int n) { return scalbnl(x, n); }

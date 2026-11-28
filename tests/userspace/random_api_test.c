@@ -2,13 +2,14 @@
 #include <mg/random.h>
 
 #include <assert.h>
+#include <stdint.h>
 #include <stdio.h>
 
-static unsigned long observed_number, observed_arg0, observed_arg1, observed_arg2;
-static long next_result;
+static uintptr_t observed_number, observed_arg0, observed_arg1, observed_arg2;
+static intptr_t next_result;
 
-long mg_syscall(unsigned long number, unsigned long arg0, unsigned long arg1,
-                unsigned long arg2)
+intptr_t mg_syscall(uintptr_t number, uintptr_t arg0, uintptr_t arg1,
+                    uintptr_t arg2)
 {
     observed_number = number;
     observed_arg0 = arg0;
@@ -26,7 +27,7 @@ int main(void)
     assert(mg_random_status() == MG_ERR_ENTROPY_UNAVAILABLE);
     next_result = MG_OK;
     assert(mg_random_bytes(bytes, sizeof(bytes)) == MG_OK);
-    assert(observed_number == 101 && observed_arg0 == (unsigned long)bytes &&
+    assert(observed_number == 101 && observed_arg0 == (uintptr_t)bytes &&
            observed_arg1 == sizeof(bytes) && observed_arg2 == 0);
     assert(mg_random_bytes(NULL, 0) == MG_OK);
     assert(observed_number == 101 && observed_arg0 == 0 && observed_arg1 == 0);

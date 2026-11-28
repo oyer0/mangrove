@@ -22,10 +22,39 @@ from unittest.mock import patch
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+sys.path.insert(0, str(ROOT / 'tests' / 'shared'))
+from host_positional_io import install as install_positional_io
+from create_usb_image_file import resize_sparse_image
+install_positional_io()
+if not hasattr(os, 'makedev'):
+    os.makedev = lambda major, minor: (major << 8) | minor
+    os.major = lambda device: int(device) >> 8
+    os.minor = lambda device: int(device) & 0xff
+if os.name == 'nt':
+    _path_div = Path.__truediv__
+    def _windows_sysfs_path(path, component):
+        if (path.name == 'block' and path.parent.name == 'dev' and
+                path.parent.parent.name == 'sys' and
+                isinstance(component, str) and ':' in component):
+            component = component.replace(':', '_')
+        return _path_div(path, component)
+    Path.__truediv__ = _windows_sysfs_path
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('flash_usb', ROOT/'tools/flash_usb.py')
 flash = importlib.util.module_from_spec(spec); sys.modules[spec.name] = flash
 spec.loader.exec_module(flash)
+
+
+def directory_link(link, target):
+    if os.name != 'nt':
+        link.symlink_to(target)
+        return
+    command = f'cmd.exe /d /s /c mklink /J "{link}" "{target}"'
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        raise OSError(result.stderr or result.stdout or
+                      'creating test directory junction failed')
 
 
 def rejected(function, text=None):
@@ -102,7 +131,7 @@ def transfer_tests(work, snapshot, gpt):
             target = work/f'target-{sectors}.img'
             size = sectors*512
             with target.open('w+b') as output:
-                output.truncate(size)
+                resize_sparse_image(output.fileno(), size)
                 # Stale bytes cover payload, old GPT, and new GPT locations.
                 for pos in (0, 2048*512, 133120*512, flash.COMPACT_BYTES-16896,
                             size-16896, size-512):
@@ -173,7 +202,7 @@ class FakeLinux:
         (self.sys/'dev/block').mkdir(parents=True); (self.proc/'self').mkdir(parents=True)
         self.dev.mkdir(); (self.sys/'bus/usb').mkdir(parents=True)
         self.usb = self.sys/'devices/usb/1-1'; self.usb.mkdir(parents=True)
-        (self.usb/'subsystem').symlink_to(self.sys/'bus/usb')
+        directory_link(self.usb/'subsystem', self.sys/'bus/usb')
         for name,value in (('idVendor','0781'),('idProduct','5567'),('serial','serial-123')):
             (self.usb/name).write_text(value)
         self.disk = self.node(self.usb/'host/block/usb','8:0')
@@ -190,7 +219,7 @@ class FakeLinux:
         path.mkdir(parents=True); (path/'dev').write_text(number)
         (path/'slaves').mkdir(); (path/'holders').mkdir()
         if partition:(path/'partition').write_text('1')
-        (self.sys/'dev/block'/number).symlink_to(path)
+        directory_link(self.sys/'dev/block'/number, path)
         return path
     def mount(self,number,source='/dev/rootfs',fstype='ext4'):
         (self.proc/'self/mountinfo').write_text(f'1 0 {number} / / rw - {fstype} {source} rw\n')
@@ -223,7 +252,7 @@ def policy_tests(work):
     case(lambda e:e.mount('0:100','/dev/rootfs','btrfs'))
     def dm_root(e):
         dm=e.node(e.sys/'devices/dm','253:0')
-        (dm/'slaves/usb1').symlink_to(e.part); e.mount('253:0')
+        directory_link(dm/'slaves/usb1', e.part); e.mount('253:0')
     case(dm_root,'system filesystem')
     def btrfs_member(e):
         member=e.sys/'fs/btrfs/id/devices/1';member.mkdir(parents=True)
@@ -257,11 +286,16 @@ def cli_tests(work, image, checker):
     env=FakeLinux(work/'cli-linux')
     size=30629376*512
     with env.path.open('r+b') as disk:
-        disk.truncate(size);disk.write(b'P'*512)
+        resize_sparse_image(disk.fileno(), size)
+        disk.write(b'P'*512)
     real_open,real_stat,real_inspect=os.open,os.fstat,flash.inspect_device
     active={'fd':None};flags_seen=[];invalidations=[]
     def opened(path,flags,*args,**kwargs):
-        fd=real_open(path,flags,*args,**kwargs)
+        native_flags=flags
+        if os.name == 'nt':
+            native_flags &= ~(0x20000|0x80000)
+            native_flags |= getattr(os,'O_BINARY',0)
+        fd=real_open(path,native_flags,*args,**kwargs)
         if Path(path)==env.path:
             flags_seen.append(flags);active['fd']=fd
         elif fd==active['fd']:
@@ -275,13 +309,20 @@ def cli_tests(work, image, checker):
     scratch=work/'cli-success-scratch';scratch.mkdir()
     argv=['--image',str(image),'--device',str(env.path),
           '--expect-model','Cruzer Blade','--mgfsck',str(checker)]
+    no_follow_flag = getattr(os, 'O_NOFOLLOW', 0x20000)
+    cloexec_flag = getattr(os, 'O_CLOEXEC', 0x80000)
+    simulated_sys = SimpleNamespace(platform='linux', stdout=sys.stdout,
+                                    stderr=sys.stderr)
     with patch.dict(os.environ,{'TMPDIR':str(scratch)}), \
+         patch.object(flash,'sys',simulated_sys), \
          patch.object(flash,'inspect_device',side_effect=lambda *a,**k:real_inspect(
              env.path,expect_model='Cruzer Blade',sys_root=env.sys,proc_root=env.proc,stat_path=env.stat)), \
          patch.object(flash,'geometry',return_value=(size,512,512,0)), \
          patch.object(flash.os,'open',side_effect=opened), \
          patch.object(flash.os,'fstat',side_effect=fd_stat), \
-         patch.object(flash.fcntl,'ioctl',side_effect=lambda fd,command:invalidations.append(command)):
+         patch.object(flash.fcntl,'ioctl',side_effect=lambda fd,command:invalidations.append(command)), \
+         patch.object(os,'O_NOFOLLOW',no_follow_flag,create=True), \
+         patch.object(os,'O_CLOEXEC',cloexec_flag,create=True):
         for accept in (False,True):
             active['fd']=None
             stdout=io.StringIO()
@@ -296,7 +337,7 @@ def cli_tests(work, image, checker):
                 with env.path.open('rb') as disk:assert disk.read(512)==b'P'*512
     assert len(flags_seen)==2 and invalidations==[0x1261]
     for flags in flags_seen:
-        assert flags & os.O_EXCL and flags & os.O_NOFOLLOW and not flags & (os.O_TRUNC|os.O_CREAT)
+        assert flags & os.O_EXCL and flags & no_follow_flag and not flags & (os.O_TRUNC|os.O_CREAT)
     with env.path.open('rb') as disk:
         observed=flash.load_gpt(lambda o,n:flash.read_exact(disk.fileno(),o,n),size)
         assert observed.sectors==30629376
@@ -309,12 +350,33 @@ def main():
     parser.add_argument('--mgfsck',type=Path,required=True)
     parser.add_argument('--output',type=Path)
     args=parser.parse_args()
+    if os.name == 'nt' and flash.fcntl is None:
+        # The fixture models Linux block-cache operations over regular images.
+        # It never opens a physical device; native source-image opens below
+        # retain Windows reparse and share-mode checks.
+        flash.fcntl=SimpleNamespace(LOCK_SH=1,LOCK_EX=2,LOCK_NB=4,
+                                    flock=lambda *_:None,ioctl=lambda *_:None)
     scratch=Path(os.environ.get('TMPDIR',ROOT/'build/flash-usb-tests'))
     scratch.mkdir(parents=True,exist_ok=True)
     if args.output: args.output.mkdir(parents=True,exist_ok=False)
     with tempfile.TemporaryDirectory(prefix='test-',dir=scratch) as temp:
         work=Path(temp);image=fixture_image(work,args.mkmgfs.resolve())
         snapdir=work/'snapshot';snapdir.mkdir()
+        if os.name == 'nt':
+            junction_target=work/'junction-target';junction_target.mkdir()
+            junction=work/'junction-image'
+            directory_link(junction,junction_target)
+            try:
+                try:
+                    flash._open_windows_snapshot(junction)
+                except (OSError, flash.FlashError):
+                    pass
+                else:
+                    raise AssertionError('Windows image opener followed a directory junction')
+                rejected(lambda:flash.snapshot_image(
+                    junction,snapdir,args.mgfsck.resolve()),'regular file')
+            finally:
+                junction.rmdir()
         snapshot,gpt,digest=flash.snapshot_image(image,snapdir,args.mgfsck.resolve())
         assert digest==hashlib.sha256(image.read_bytes()).hexdigest()
         summaries=transfer_tests(work,snapshot,gpt)

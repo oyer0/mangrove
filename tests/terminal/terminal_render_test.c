@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Deterministic framebuffer-pixel fixture for the production terminal source. */
 #include <assert.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../shared/host_thread.h"
 #include <spinlock.h>
 #include <timer.h>
 #include <terminal_kernel.h>
@@ -72,6 +72,29 @@ static bool terminal_test_timeout_when_empty;
 kernel_thread_t *thread_current(void)
 {
     return &mock_input_thread;
+}
+
+kernel_thread_t *thread_create_with_priority(const char *name,
+                                             thread_entry_t entry,
+                                             void *argument,
+                                             thread_priority_t priority)
+{
+    (void)name;
+    (void)entry;
+    (void)argument;
+    (void)priority;
+    return NULL;
+}
+
+bool scheduler_sleep(u64 milliseconds)
+{
+    (void)milliseconds;
+    return false;
+}
+
+bool scheduler_yield(void)
+{
+    return false;
 }
 
 static render_measurement_t render_measurement(void)
@@ -2915,21 +2938,21 @@ static void test_concurrent_process_style_state(void)
         {.process_id = 102U, .color = TERMINAL_COLOR_RED,
          .letter = 'R', .result = 0},
     };
-    pthread_t threads[2];
+    host_thread_t threads[2];
 
     initialize(116U, 92U);
     terminal_output_state_init(&writers[0].state);
     terminal_output_state_init(&writers[1].state);
     concurrent_writers_ready = 0U;
     concurrent_writers_go = 0U;
-    assert(pthread_create(&threads[0], NULL, concurrent_style_writer,
-                          &writers[0]) == 0);
-    assert(pthread_create(&threads[1], NULL, concurrent_style_writer,
-                          &writers[1]) == 0);
+    assert(host_thread_create(&threads[0], concurrent_style_writer,
+                              &writers[0]) == 0);
+    assert(host_thread_create(&threads[1], concurrent_style_writer,
+                              &writers[1]) == 0);
     while (__atomic_load_n(&concurrent_writers_ready, __ATOMIC_ACQUIRE) != 2U) { }
     __atomic_store_n(&concurrent_writers_go, 1U, __ATOMIC_RELEASE);
-    assert(pthread_join(threads[0], NULL) == 0);
-    assert(pthread_join(threads[1], NULL) == 0);
+    assert(host_thread_join(&threads[0]) == 0);
+    assert(host_thread_join(&threads[1]) == 0);
     assert(writers[0].result > 0 && writers[1].result > 0);
 
     u32 first = screen_cell(0U, 0U)->codepoint;

@@ -120,6 +120,24 @@ unsigned long strtoul(const char *text, char **end, int base)
     return (unsigned long)unsigned_value(parsed, ULONG_MAX, end);
 }
 
+#if defined(MANGROVE_HOST_LP64_TEST)
+/* The Windows host ABI has a 32-bit long. These test-only entry points run
+ * the exact conversion core with Mangrove's LP64 limits so the native host
+ * oracle can qualify target strtol/strtoul range and saturation behavior. */
+int64_t __mg_host_strtol64(const char *text, char **end, int base)
+{
+    parsed_integer_t parsed = parse_integer(text, base,
+                                             (uintmax_t)INT64_MAX + 1U);
+    return signed_value(parsed, INT64_MIN, INT64_MAX, end);
+}
+
+uint64_t __mg_host_strtoul64(const char *text, char **end, int base)
+{
+    parsed_integer_t parsed = parse_integer(text, base, UINT64_MAX);
+    return unsigned_value(parsed, UINT64_MAX, end);
+}
+#endif
+
 long long strtoll(const char *text, char **end, int base)
 {
     parsed_integer_t parsed = parse_integer(text, base,

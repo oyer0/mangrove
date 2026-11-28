@@ -5,13 +5,13 @@ Offline fixture encoder and independent mgfsck; no namespace/mutation mocks.
 """
 import os
 from pathlib import Path
-import resource
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tests/filesystems/mfqs'))
 sys.path.insert(0, str(ROOT / 'tests/shared'))
+import host_resources as resource
 import artifact_lifecycle as artifacts
 from runner import build, FORMAT_ARGS
 from images import create
@@ -31,7 +31,8 @@ try:
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-DMFQS_ADMISSION_TEST',
         '-I'+str(ROOT/'kernel/include'), '-I'+str(ROOT/'include'), '-idirafter',str(ROOT/'libc/include'),
         '-I'+str(ROOT/'kernel/src/storage'),str(ROOT/'tests/filesystems/mgfs/mgfs_directory_allocation_test.c'),
-        str(ROOT/'tests/filesystems/mfqs/host.c'),str(ROOT/'kernel/src/vfs.c'),
+        str(ROOT/'tests/filesystems/mfqs/host.c'),str(ROOT/'tests/filesystems/mfqs/host_media.c'),
+        str(ROOT/'kernel/src/vfs.c'),
         str(ROOT/'libc/src/utf8.c'),'-o',str(binary)],check=True)
     create(image, 'mgfs', 'empty', tools, FORMAT_ARGS)
 

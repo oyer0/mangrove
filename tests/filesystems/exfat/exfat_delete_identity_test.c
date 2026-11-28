@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Production exFAT and extracted VFS dispatch; controlled media/heap/pins. */
 /* The runner omits the names fixture's entry point in its temporary copy. */
+#define FS_TEST_REAL_OPERATION_LOCK
 #include "exfat_names_test.c"
 #include "delete_vfs.inc"
 
@@ -225,7 +226,11 @@ static void external_image(const char *path, const char *name, bool directory, b
 int main(int argc, char **argv)
 {
     if (argc == 6 && !strcmp(argv[1], "--image")) {
-        external_image(argv[2], argv[3], atoi(argv[4]), atoi(argv[5])); return 0;
+        /* Native Windows argv may use an ANSI code page. Select the same
+         * fixture name with an ASCII argument and pass UTF-8 to Mangrove. */
+        assert(!strcmp(argv[3], "0") || !strcmp(argv[3], "1"));
+        const char *name = *argv[3] == '1' ? "CAF\xc3\x89.TXT" : "SAME.TXT";
+        external_image(argv[2], name, atoi(argv[4]), atoi(argv[5])); return 0;
     }
 #ifdef EXFAT_DELETE_BASELINE
     baseline_tests();

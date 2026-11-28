@@ -3,6 +3,8 @@
 """Production byte-string APIs, exact reference checks and historical ASan control."""
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -79,7 +81,7 @@ int main(void){
 with tempfile.TemporaryDirectory(prefix='mangrove-libc-string-') as name:
     folder=Path(name);fixture=folder/'test.c';fixture.write_text(CODE)
     old=folder/'historical.c'
-    old.write_bytes(subprocess.check_output(['git','show','87db3a58a42604a2ef29e4d818f9006cfafe3823:libc/src/string.c'],cwd=ROOT))
+    old.write_bytes(subprocess.check_output(['git','show','e28b0b2f107dc759948672820fac285d7ad5587e:libc/src/string.c'],cwd=ROOT))
     legacy_include=folder/'legacy-include';legacy_include.mkdir()
     (legacy_include/'string.h').write_text(r'''#pragma once
 #include <stdint.h>
@@ -135,7 +137,39 @@ int main(void) {
         result=subprocess.run([str(binary)],text=True,capture_output=True,timeout=15,
             env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
         if historical:
-            assert result.returncode and 'AddressSanitizer: heap-buffer-overflow' in result.stderr and 'probe_strncat' in result.stderr,result.stderr
+            assert result.returncode and 'AddressSanitizer: heap-buffer-overflow' in result.stderr,result.stderr
+            if os.name == 'nt':
+                executable = binary.with_suffix('.exe')
+                frame = re.search(re.escape(binary.name) + r'(?:\.exe)?\+0x([0-9a-f]+)',
+                                  result.stderr, re.IGNORECASE)
+                assert frame, result.stderr
+                objdump = shutil.which('objdump')
+                nm = shutil.which('nm')
+                assert objdump and nm, 'GNU objdump and nm are required for Windows ASan attribution'
+                headers = subprocess.check_output([objdump, '-p', str(executable)],
+                                                  text=True)
+                image_base = re.search(r'ImageBase\s+([0-9a-f]+)', headers,
+                                       re.IGNORECASE)
+                assert image_base, headers
+                pc = int(image_base.group(1), 16) + int(frame.group(1), 16)
+                symbols = subprocess.check_output([nm, '-n', str(executable)],
+                                                   text=True)
+                text_symbols = []
+                for line in symbols.splitlines():
+                    entry = re.fullmatch(r'\s*([0-9a-fA-F]+)\s+([tT])\s+(\S+)', line)
+                    if entry:
+                        text_symbols.append((int(entry.group(1), 16),
+                                             entry.group(3)))
+                index = next((i for i, (_, name) in enumerate(text_symbols)
+                              if name == 'probe_strncat'), None)
+                assert index is not None, symbols
+                start = text_symbols[index][0]
+                end = next((address for address, _ in text_symbols[index + 1:]
+                            if address > start), None)
+                assert end is not None and start <= pc < end, \
+                    f'ASan PC {hex(pc)} is outside probe_strncat [{hex(start)}, {hex(end or 0)})'
+            else:
+                assert 'probe_strncat' in result.stderr,result.stderr
             print('Historical production control: exact-bound source overread detected by ASan')
         else:
             assert not result.returncode and not result.stderr,result.stdout+result.stderr

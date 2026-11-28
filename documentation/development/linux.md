@@ -12,15 +12,15 @@ sudo apt-get install \
   build-essential binutils \
   gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 \
   make qemu-system-x86 ovmf python3 \
-  dosfstools mtools parted gptfdisk socat psmisc lsof
+  dosfstools mtools socat psmisc lsof
 ```
 
 The host compiler and GNU binutils provide GCC, `ld.bfd`, `ar`, and
 `objcopy`. The MinGW-w64 packages provide the UEFI commands
 `x86_64-w64-mingw32-gcc` and `x86_64-w64-mingw32-ld`.
 
-`parted` is used to create the GPT in the USB image. `gptfdisk` supplies
-`sgdisk` for optional host-side GPT inspection. `socat` is useful for
+The Python image tools create GPT metadata. The optional `gptfdisk` package
+supplies `sgdisk` for independent GPT inspection. `socat` is useful for
 headless QEMU monitor and capture workflows, while `psmisc` and `lsof` help
 the persistent-image update script detect an image that is still in use.
 
@@ -31,7 +31,7 @@ Run the following before the first build:
 ```sh
 command -v gcc ld.bfd ar objcopy
 command -v x86_64-w64-mingw32-gcc x86_64-w64-mingw32-ld
-command -v make python3 qemu-system-x86_64 mkfs.fat mmd mcopy parted
+command -v make python3 qemu-system-x86_64 mkfs.fat mmd mcopy
 test -r "$(python3 tests/guest/ovmf_firmware.py --kind code)"
 test -r "$(python3 tests/guest/ovmf_firmware.py --kind vars)"
 ```
@@ -51,12 +51,12 @@ make usb-image
 make run
 ```
 
-`make run` currently requires KVM on Linux because the Makefile selects the
-KVM accelerator and checks that `/dev/kvm` is readable and writable. Add your
-account to the host's `kvm` group if required, then start a new login session.
-Image creation and host-side tests do not require KVM. A manual QEMU TCG
-invocation is possible for debugging, but there is no supported no-KVM Linux
-override in the current Makefile.
+`make run` prefers KVM and checks whether QEMU can initialize it using
+`/dev/kvm`. The automatic selection reports and uses TCG if KVM is unavailable.
+Use `make run QEMU_ACCEL=kvm` to require KVM or `QEMU_ACCEL=tcg` to request
+software emulation. Add your account to the host's `kvm` group if required,
+then start a new login session. Image creation and host-side tests do not
+require KVM.
 
 The Makefile discovers installed OVMF code and variable-store files on Linux.
 It recognizes both the Arch package layout under `edk2/x64` and the Debian

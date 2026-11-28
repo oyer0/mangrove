@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Production recursive block gate and mutex with pthread scheduler fixture.
+"""Production recursive block gate and mutex with host-thread scheduler fixture.
 Verifies callback draining/admission and contention, not hardware quiescence.
 """
 from pathlib import Path
 import ast
+import os
 import re
 import subprocess
 import sys
@@ -29,7 +30,38 @@ gate = re.sub(r'static void block_io_irq_restore\(u64 flags\)\n\{.*?\n}', 'stati
 if 'static void block_callback_enter' not in gate:
     gate += 'static void block_callback_enter(void){}\nstatic void block_callback_leave(void){}\n'
 if 'static mutex_t block_io_gate;' in gate:
-    gate = gate.replace('static mutex_t block_io_gate;', 'static mutex_t block_io_gate = {.state_lock=PTHREAD_MUTEX_INITIALIZER};')
+    gate = gate.replace('static mutex_t block_io_gate;', 'static mutex_t block_io_gate = {.state_lock=HOST_MUTEX_INITIALIZER};')
+
+def host_thread_source(source):
+    """Map the reused POSIX scheduler fixture to the shared host adapters."""
+    replacements = (
+        ('#include <pthread.h>', '#include "host_condition.h"\n#include "host_thread.h"'),
+        ('#include <sched.h>', ''),
+        ('pthread_mutex_t', 'host_mutex_t'),
+        ('pthread_cond_t', 'host_condition_t'),
+        ('pthread_t', 'host_thread_t'),
+        ('PTHREAD_MUTEX_INITIALIZER', 'HOST_MUTEX_INITIALIZER'),
+        ('PTHREAD_COND_INITIALIZER', 'HOST_CONDITION_INITIALIZER'),
+        ('pthread_mutex_lock', 'host_mutex_lock'),
+        ('pthread_mutex_unlock', 'host_mutex_unlock'),
+        ('pthread_cond_wait', 'host_condition_wait'),
+        ('pthread_cond_signal', 'host_condition_signal'),
+        ('pthread_cond_broadcast', 'host_condition_broadcast'),
+    )
+    for old, new in replacements:
+        source = source.replace(old, new)
+    source = re.sub(r'pthread_mutex_init\(([^,]+),\s*NULL\)',
+                    r'host_mutex_init(\1)', source)
+    source = re.sub(r'pthread_cond_init\(([^,]+),\s*NULL\)',
+                    r'host_condition_init(\1)', source)
+    source = re.sub(r'pthread_create\(([^,]+),\s*NULL,\s*([^,]+),\s*([^)]+)\)',
+                    r'host_thread_create(\1, \2, \3)', source)
+    source = re.sub(r'pthread_join\(([^,]+),\s*NULL\)',
+                    r'host_thread_join(&\1)', source)
+    if 'pthread_' in source or 'PTHREAD_' in source:
+        raise ValueError('unconverted pthread API in generated block-gate fixture')
+    return source
+
 post = r'''
 static unsigned count;
 static void *worker(void *arg){self=arg;
@@ -64,7 +96,13 @@ int main(void){
 '''
 with tempfile.TemporaryDirectory(prefix='mangrove-block-gate-') as d:
     c = Path(d) / 'test.c'
-    c.write_text(pre + '\ntypedef unsigned u32;\n#define BLOCK_MAX_DEVICES 32\n' + wake + '\n' + mutex + gate + post)
+    fixture = pre + '\ntypedef unsigned u32;\n#define BLOCK_MAX_DEVICES 32\n' + wake + '\n' + mutex + gate + post
+    c.write_text(host_thread_source(fixture))
     exe = Path(d) / 'test'
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-pthread', '-fsanitize=address,undefined', str(c), '-o', str(exe)], check=True)
+    compiler = os.environ.get('MANGROVE_HOST_CC') or os.environ.get('MANGROVE_SANITIZER_CC', 'gcc')
+    thread_flags = [] if os.name == 'nt' else ['-pthread']
+    subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror',
+                    *thread_flags, '-fsanitize=address,undefined',
+                    '-I' + str(ROOT / 'tests/shared'), str(c), '-o', str(exe)],
+                   check=True)
     subprocess.run([str(exe)], check=True, timeout=30)

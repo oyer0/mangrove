@@ -10,6 +10,8 @@
 #endif
 #include E1000_DRIVER_SOURCE
 
+#include "e1000_host_unexercised_stubs.h"
+
 static u8 mmio[2][E1000_MMIO_SIZE];
 static e1000_rx_descriptor_t rx_ring[2][E1000_RX_RING_COUNT];
 static u8 rx_buffer[2][E1000_BUFFER_SIZE];

@@ -15,11 +15,12 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tests/filesystems/mfqs'))
 sys.path.insert(0, str(ROOT / 'tests/shared'))
 import artifact_lifecycle as artifacts
-from runner import build, FORMAT_ARGS
+from runner import build, FORMAT_ARGS, SANITIZER_FLAGS
 from images import create
 from mgfs_images import seal, U64
 
 CC = sys.argv[1] if len(sys.argv) > 1 else 'cc'
+TOOLS_CC = os.environ.get('MANGROVE_FILESYSTEM_TOOLS_CC', CC)
 ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'}
 workspace = artifacts.ArtifactWorkspace(name='mgfs-checker-records')
 folder = workspace.path
@@ -27,17 +28,18 @@ image = folder / 'media.img'
 try:
     workspace.require_free_space(256 * 1024 * 1024,
                                  'MGFS checker-record regression')
-    adapter, tools = build(folder, CC)
-    flags = [CC, '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-             '-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+    adapter, tools = build(folder, CC, tool_compiler=TOOLS_CC)
+    flags = [CC, '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror'] + SANITIZER_FLAGS
     subprocess.run(flags + ['-Wno-parentheses', '-Wno-unused-parameter',
         str(ROOT / 'tools/mgfsck.c'), '-o', str(tools['mgfsck'])], check=True)
     binary = folder / 'capacity'
-    subprocess.run(flags + ['-Wno-unused-function',
+    binary_flags = [CC, '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror'] + SANITIZER_FLAGS
+    subprocess.run(binary_flags + ['-Wno-unused-function',
         '-I' + str(ROOT / 'kernel/include'), '-I' + str(ROOT / 'include'),
         '-idirafter', str(ROOT / 'libc/include'),
         str(ROOT / 'tests/filesystems/mgfs/mgfs_checker_records_test.c'),
         str(ROOT / 'tests/filesystems/mfqs/host.c'),
+        str(ROOT / 'tests/filesystems/mfqs/host_media.c'),
         str(ROOT / 'kernel/src/vfs.c'), str(ROOT / 'libc/src/utf8.c'),
         '-o', str(binary)], check=True)
     create(image, 'mgfs', 'empty', tools, FORMAT_ARGS)
@@ -209,9 +211,11 @@ try:
     struct.pack_into('<Q', data, directory_at + 16, 2)
     seal(data, directory_at, (32 + U64(data, directory_at + 8) + 7) & ~7, 24)
     check(data, warning=f'Record {start + 1} is allocated but unreachable')
+    coverage = ('ASan/UBSan; LSan disabled' if SANITIZER_FLAGS else
+                'sanitizers unavailable for this Windows GCC target')
     print(f'MGFS checker Records: {cases} checks passed; production capacity, '
           'unchanged full-table failures, slot reuse, 64-bit IDs, ownership, '
-          'enumeration and corruption controls; ASan/UBSan; LSan disabled')
+          f'enumeration and corruption controls; {coverage}')
 except BaseException as error:
     if image.is_file():
         workspace.set_failure_media(image)
