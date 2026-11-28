@@ -18,7 +18,9 @@ UNICODE_SHA256 = "2fc713e6a31a87c4850a37fe2caffa4218180fadb5de86b43a143ddb4581fb
 
 
 def read_pairs():
-    data = SOURCE.read_bytes()
+    # Git may check out the pinned text with CRLF on Windows. Hash its
+    # canonical LF representation, including all other bytes.
+    data = SOURCE.read_bytes().replace(b"\r\n", b"\n")
     if hashlib.sha256(data).hexdigest() != SOURCE_SHA256:
         raise ValueError("pinned simple-uppercase input checksum mismatch")
     pairs = [tuple(int(v, 16) for v in line.split(";"))

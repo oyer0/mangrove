@@ -1,6 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Appended to production block/GPT/mutex sources by storage_coherency_test.py.
  * Only the media backend, scheduler/IRQ fixture and VFS policy are simulated. */
+#ifdef _WIN32
+#define image_seek _fseeki64
+#define image_tell _ftelli64
+#else
+#define image_seek fseeko
+#define image_tell ftello
+#endif
 static FILE *image_file;
 static u64 image_sectors;
 static u64 failing_lba = ~(u64)0;
@@ -26,7 +33,8 @@ static bool image_read(block_device_t *device, u64 lba, u32 count, void *buffer)
         return false;
     }
     memset(bytes, 0, (usize)count * 512U);
-    assert(fseek(image_file, (long)(lba * 512U), SEEK_SET) == 0);
+    assert(lba <= INT64_MAX / 512U);
+    assert(image_seek(image_file, (int64_t)(lba * 512U), SEEK_SET) == 0);
     (void)fread(bytes, 1, (usize)count * 512U, image_file);
     assert(!ferror(image_file)); /* The larger backing's unwritten tail is zero. */
     if (image_fault == BLANK_IMAGE) {
@@ -83,17 +91,18 @@ int main(int argc, char **argv)
 {
     assert(argc == 2);
     kernel_thread_t thread = {.state=THREAD_STATE_RUNNING,
-                             .condition=PTHREAD_COND_INITIALIZER};
+                             .condition=HOST_CONDITION_INITIALIZER};
     self = &thread;
     image_file = fopen(argv[1], "rb"); assert(image_file);
-    assert(fseek(image_file, 0, SEEK_END) == 0);
-    long image_bytes = ftell(image_file); assert(image_bytes > 0 && image_bytes % 512 == 0);
+    assert(image_seek(image_file, 0, SEEK_END) == 0);
+    int64_t image_bytes = image_tell(image_file);
+    assert(image_bytes > 0 && image_bytes % 512 == 0);
     image_sectors = (u64)image_bytes / 512U;
     u8 header[512];
-    assert(fseek(image_file, 512, SEEK_SET) == 0 && fread(header, 1, 512, image_file) == 512);
+    assert(image_seek(image_file, 512, SEEK_SET) == 0 && fread(header, 1, 512, image_file) == 512);
     entries_lba = le64(header + 72U); alternate_lba = le64(header + 32U);
     assert(alternate_lba == image_sectors - 1U);
-    assert(fseek(image_file, (long)(alternate_lba * 512U), SEEK_SET) == 0);
+    assert(image_seek(image_file, (int64_t)(alternate_lba * 512U), SEEK_SET) == 0);
     assert(fread(header, 1, 512, image_file) == 512);
     alternate_entries_lba = le64(header + 72U);
 
@@ -117,7 +126,7 @@ int main(int argc, char **argv)
             u8 sector[512], expected[512]; roots++;
             assert(part.first_lba == 133120U && part.last_lba == 264191U);
             assert(device->sector_count == 131072U && block_read(device, 0, 1, sector));
-            assert(fseek(image_file, (long)(part.first_lba * 512U), SEEK_SET) == 0);
+            assert(image_seek(image_file, (int64_t)(part.first_lba * 512U), SEEK_SET) == 0);
             assert(fread(expected, 1, 512, image_file) == 512 && !memcmp(expected, sector, 512));
         }
     }
@@ -151,7 +160,7 @@ int main(int argc, char **argv)
     failing_lba = ~(u64)0;
     for (unsigned fault = PRIMARY_CRC; fault <= OVERLAPPING_ENTRIES; fault++) {
         image_fault = fault;
-        assert(fseek(image_file, (long)(entries_lba * 512U), SEEK_SET) == 0);
+        assert(image_seek(image_file, (int64_t)(entries_lba * 512U), SEEK_SET) == 0);
         assert(fread(changed_entries, 1, sizeof(changed_entries), image_file) == sizeof(changed_entries));
         if (fault == DIFFERENT_ARRAYS) changed_entries[56] ^= 1U;
         if (fault == OVERLAPPING_ENTRIES)

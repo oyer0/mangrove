@@ -7,7 +7,7 @@ import os
 import struct
 import sys
 
-from copy_partition import load_root_partition, SECTOR_SIZE
+from copy_partition import load_root_partition, pread, SECTOR_SIZE
 
 
 def check(path, gpt_root=False):
@@ -17,7 +17,7 @@ def check(path, gpt_root=False):
         if gpt_root:
             start, _ = load_root_partition(fd, os.fstat(fd).st_size)
             offset = start * SECTOR_SIZE
-        header = os.pread(fd, 24, offset)
+        header = pread(fd, 24, offset)
         if (len(header) != 24 or header[:8] != b"MGFSv1\0\0" or
                 struct.unpack_from("<QQ", header, 8) != (1, 2)):
             raise RuntimeError("unsupported MGFS format (requires 1.2)")

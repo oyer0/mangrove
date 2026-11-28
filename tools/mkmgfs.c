@@ -1,16 +1,24 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#endif
 
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#ifdef _WIN32
+#include <io.h>
+#include <sys/stat.h>
+#else
 #include <unistd.h>
+#endif
 #include <mg/utf8.h>
 
 #define MGFS_BLOCK_BYTES                 UINT64_C(4096)
@@ -69,6 +77,89 @@
 #define SUPER_LABEL_CHECKSUM_OFFSET      280U
 #define SUPER_LABEL_BYTES                63U
 #define SUPER_LABEL_EXTENSION_BYTES      88U
+
+static int open_image(const char *path)
+{
+#ifdef _WIN32
+    return _open(path, _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY,
+                 _S_IREAD | _S_IWRITE);
+#else
+    return open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+#endif
+}
+
+static int resize_image(int fd, uint64_t size)
+{
+#ifdef _WIN32
+    int error = _chsize_s(fd, (__int64)size);
+    if (error != 0) {
+        errno = error;
+        return -1;
+    }
+    return 0;
+#else
+    return ftruncate(fd, (off_t)size);
+#endif
+}
+
+static int flush_image(int fd)
+{
+#ifdef _WIN32
+    return _commit(fd);
+#else
+    return fsync(fd);
+#endif
+}
+
+static int close_image(int fd)
+{
+#ifdef _WIN32
+    return _close(fd);
+#else
+    return close(fd);
+#endif
+}
+
+/* Preserve pwrite's file-position behavior for this sequential formatter.
+ * The descriptor is private to the formatter and is not shared with writers. */
+static int64_t write_image_at(int fd, const void *buffer, size_t size,
+                              uint64_t offset)
+{
+#ifdef _WIN32
+    __int64 previous = _lseeki64(fd, 0, SEEK_CUR);
+    size_t completed = 0;
+    int write_error = 0;
+    if (previous < 0 || offset > (uint64_t)INT64_MAX ||
+        _lseeki64(fd, (__int64)offset, SEEK_SET) < 0) {
+        return -1;
+    }
+    while (completed < size) {
+        size_t remaining = size - completed;
+        unsigned int amount = remaining > (size_t)INT_MAX
+            ? (unsigned int)INT_MAX : (unsigned int)remaining;
+        int result = _write(fd, (const unsigned char *)buffer + completed,
+                            amount);
+        if (result < 0) {
+            write_error = errno;
+            break;
+        }
+        if (result == 0) {
+            write_error = EIO;
+            break;
+        }
+        completed += (size_t)result;
+    }
+    if (_lseeki64(fd, previous, SEEK_SET) < 0) return -1;
+    if (write_error) {
+        errno = write_error;
+        return -1;
+    }
+    return (int64_t)completed;
+#else
+    ssize_t result = pwrite(fd, buffer, size, (off_t)offset);
+    return (int64_t)result;
+#endif
+}
 
 #define METADATA_KIND_OFFSET             0U
 #define METADATA_REGION_INDEX_OFFSET     8U
@@ -319,9 +410,9 @@ static bool write_exact_block(int fd, uint64_t block_number, const uint8_t block
     }
 
     while (completed < (size_t)MGFS_BLOCK_BYTES) {
-        ssize_t written = pwrite(fd, block + completed,
-                                 (size_t)MGFS_BLOCK_BYTES - completed,
-                                 (off_t)(byte_offset + completed));
+        int64_t written = write_image_at(
+            fd, block + completed,
+            (size_t)MGFS_BLOCK_BYTES - completed, byte_offset + completed);
         if (written < 0) {
             if (errno == EINTR) {
                 continue;
@@ -524,13 +615,13 @@ int main(int argc, char **argv)
     }
 
     image_bytes = total_blocks * MGFS_BLOCK_BYTES;
-    fd = open(argv[7], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    fd = open_image(argv[7]);
     if (fd < 0) {
         perror("mkmgfs: open");
         return EXIT_FAILURE;
     }
 
-    if (ftruncate(fd, (off_t)image_bytes) != 0) {
+    if (resize_image(fd, image_bytes) != 0) {
         perror("mkmgfs: resize");
         goto out;
     }
@@ -543,7 +634,7 @@ int main(int argc, char **argv)
         goto out;
     }
 
-    if (fsync(fd) != 0) {
+    if (flush_image(fd) != 0) {
         perror("mkmgfs: sync");
         goto out;
     }
@@ -551,7 +642,7 @@ int main(int argc, char **argv)
     result = EXIT_SUCCESS;
 
 out:
-    if (close(fd) != 0 && result == EXIT_SUCCESS) {
+    if (close_image(fd) != 0 && result == EXIT_SUCCESS) {
         perror("mkmgfs: close");
         result = EXIT_FAILURE;
     }

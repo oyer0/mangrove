@@ -2125,6 +2125,8 @@ check-image-deps:
 		echo "Missing image-build tools:$$missing" >&2; \
 		if [ "$(UNAME)" = Darwin ]; then \
 			echo "Install them with: brew install dosfstools mtools" >&2; \
+		elif echo "$(UNAME)" | grep -q '_NT'; then \
+			echo "Install with: pacman -S --needed dosfstools mingw-w64-ucrt-x86_64-mtools mingw-w64-ucrt-x86_64-python" >&2; \
 		else \
 			echo "On Debian/Ubuntu, install them with: sudo apt-get install dosfstools mtools python3" >&2; \
 		fi; \
@@ -2134,6 +2136,8 @@ check-image-deps:
 		echo "Missing UEFI firmware: $(OVMF_VARS_SOURCE)" >&2; \
 		if [ "$(UNAME)" = Darwin ]; then \
 			echo "Install it with: brew install qemu" >&2; \
+		elif echo "$(UNAME)" | grep -q '_NT'; then \
+			echo "Set OVMF_CODE_SOURCE and OVMF_VARS_SOURCE or install firmware under build/firmware" >&2; \
 		else \
 			echo "On Debian/Ubuntu, install it with: sudo apt-get install ovmf" >&2; \
 		fi; \
@@ -2141,19 +2145,7 @@ check-image-deps:
 	fi
 
 check-usb-deps: check-image-deps
-	@if [ "$(UNAME)" = Darwin ]; then \
-		if ! command -v sgdisk >/dev/null 2>&1; then \
-			echo "Missing macOS USB-image tool: sgdisk" >&2; \
-			echo "Install it with: brew install gptfdisk" >&2; \
-			exit 1; \
-		fi; \
-	elif [ "$(UNAME)" = Linux ]; then \
-		if ! command -v parted >/dev/null 2>&1; then \
-			echo "Missing Linux USB-image tool: parted" >&2; \
-			echo "On Debian/Ubuntu, install it with: sudo apt-get install parted" >&2; \
-			exit 1; \
-		fi; \
-	else \
+	@if [ "$(UNAME)" != Darwin ] && [ "$(UNAME)" != Linux ] && ! echo "$(UNAME)" | grep -q '_NT'; then \
 		echo "Unsupported host OS for usb-image: $(UNAME)" >&2; \
 		exit 1; \
 	fi
@@ -2212,20 +2204,6 @@ flash-image: check-usb-deps binaries $(MKMGFS) $(OVMF_VARS)
 	./scripts/make_image.sh --build-dir "$(BUILD_DIR)" --fresh --root "$(FLASH_ROOT_IMAGE)" --autologin developer
 	@mkdir -p $(MANGROVE_DIR)
 	@python3 tools/create_usb_image_file.py --sectors "$(USB_IMAGE_SECTORS)" "$(USB_IMAGE)"
-ifeq ($(UNAME),Darwin)
-	@sgdisk --zap-all \
-		--new=1:2048:133119 --typecode=1:EF00 --change-name=1:MANGROVE_ESP \
-		--new=2:133120:264191 --typecode=2:8300 --change-name=2:MANGROVE_ROOT \
-		$(USB_IMAGE) >/dev/null 2>&1 || { \
-			echo "sgdisk failed while creating the GPT in $(USB_IMAGE)" >&2; \
-			exit 1; \
-		}
-else
-	@parted -s -a minimal $(USB_IMAGE) mklabel gpt
-	@parted -s -a minimal $(USB_IMAGE) mkpart MANGROVE_ESP fat32 2048s 133119s
-	@parted -s -a minimal $(USB_IMAGE) set 1 esp on
-	@parted -s -a minimal $(USB_IMAGE) mkpart MANGROVE_ROOT 133120s 264191s
-endif
 	@dd if=$(MANGROVE_DIR)/Boot.img of=$(USB_IMAGE) bs=512 seek=2048 conv=notrunc 2>/dev/null
 	@dd if=$(FLASH_ROOT_IMAGE) of=$(USB_IMAGE) bs=512 seek=133120 conv=notrunc 2>/dev/null
 	@echo "Created $(USB_IMAGE) ($(USB_IMAGE_SECTORS) sectors)"
