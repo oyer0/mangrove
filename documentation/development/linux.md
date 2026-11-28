@@ -23,6 +23,10 @@ The Python image tools create GPT metadata. The optional `gptfdisk` package
 supplies `sgdisk` for independent GPT inspection. `socat` is useful for
 headless QEMU monitor and capture workflows, while `psmisc` and `lsof` help
 the persistent-image update script detect an image that is still in use.
+The comprehensive guest profile's active-I/O removal check also requires a
+QEMU build with the `simple` tracing backend and the storage/USB trace events
+listed in the [MTS inventory](test-suite.md). Some distribution QEMU builds
+omit this capability even when ordinary KVM guest tests work.
 
 ## Verify the toolchain
 
