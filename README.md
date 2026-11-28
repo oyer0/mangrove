@@ -24,7 +24,9 @@ desktop operating system.
 The build uses GCC, GNU binutils, and MinGW-w64. Linux uses the host GNU tools
 for ELF targets. macOS uses Homebrew GNU Make (`gmake`) and the
 `x86_64-elf` cross-toolchain. See the [Linux](documentation/development/linux.md)
-and [macOS](documentation/development/macos.md) setup instructions.
+and [macOS](documentation/development/macos.md) setup instructions. Windows
+development uses the PowerShell entry point described in
+[Windows development](documentation/development/windows.md).
 
 ```sh
 make -B -j4 binaries
@@ -36,7 +38,8 @@ make run
 Use `gmake` instead of `make` on macOS. `make fresh-image` recreates the
 persistent development image; `make usb-image` writes
 `build/Mangrove/MangroveUSB.img`. `make run` boots the development image in
-QEMU with OVMF. Linux uses KVM; macOS selects its platform accelerator.
+QEMU with OVMF. The launcher prefers KVM on Linux, WHPX on Windows, and HVF on
+supported Intel Macs, with TCG available as a fallback.
 
 ## Testing
 

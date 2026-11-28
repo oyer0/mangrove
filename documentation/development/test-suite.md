@@ -59,30 +59,28 @@ execution; each existing tool retains its own model, assertions and evidence.
 
 ## Routine and comprehensive commands
 
-On Debian use GNU `make`; on macOS use Homebrew GNU `gmake`. Host portability
-and toolchain details remain in [focused tests](tests.md). The aggregate guest
-profiles currently require the Debian runner environment: several existing
-media checks use `/usr/sbin` tool paths. Choosing firmware paths alone does not
-establish macOS guest support.
+On Linux use GNU `make`. On macOS use Homebrew GNU `gmake`. On Windows use
+the [PowerShell entry point](windows.md) or GNU Make with the documented
+local toolchain environment. See [focused tests](tests.md) for host
+dependencies. Guest profiles also need usable QEMU firmware, independent
+filesystem tools and, for the math oracle, compatible MPFR and MPC libraries.
 
 | Command | Required work | Cost and exclusions |
 | --- | --- | --- |
 | `make test` | Existing host groups, in their established order, plus inexpensive MTS orchestration controls. Includes focused libc bounds regressions, MFQS fixed/quick/extended/replay/negative controls and host fsstress tests. | No guest boots. This is the full current host profile, not a reduced smoke profile. |
 | `make test-guest` | Isolated forced UTC-trusted build; one root-MGFS create/second-boot verify/wrong-content campaign; one complete secondary-volume campaign per MGFS/FAT32/exFAT. | 27 boots, including secondary read-only, authorization, missing service/device/label and wrong-content controls. Not a quick command. No randomized guest stress, application UI, hotplug or injected recovery faults. |
+| `make test-guest MTS_COMPREHENSIVE=1` | Isolated build and all comprehensive guest groups. | Same guest matrix and disk budget as `test-all`. |
 | `make test-all` | Host suite; isolated forced build; comprehensive guest groups listed below. | Roughly 140 boots, potentially hours under TCG. Explicitly expensive; hardware/manual tools remain excluded. |
 
 All aggregate groups run serially, including their QEMU campaigns. A guest
 build uses `-B -j4`, `RTC_UTC_TRUST=1` and existing `binaries fstest fsstress
 fsstress-host mkmgfs mgfsck` targets. Guests explicitly use a UTC RTC. No
-canonical image target is invoked. Linux guest profiles default to KVM;
-select TCG explicitly with `MTS_ACCEL=tcg` or `--accel tcg`. Other hosts retain
-their existing TCG default. If KVM is selected but QEMU lacks KVM support or
-`/dev/kvm` cannot be opened, the runner fails before guest setup with an
-actionable diagnostic and does not fall back to TCG. In Codex, use the approved
-elevated execution path when the ordinary sandbox hides `/dev/kvm`; do not
-change host device permissions.
-Individual Make targets accept their corresponding `*_ACCEL` variable, and
-direct Python runners accept `--accel tcg` or `--accel kvm`.
+canonical image target is invoked. Guest profiles prefer KVM on Linux, WHPX on
+Windows and HVF on Intel macOS when QEMU can initialize the backend. Automatic
+selection reports a TCG fallback when hardware acceleration is unavailable.
+An explicitly selected backend must pass preflight before guest setup.
+Use `MTS_ACCEL` for MTS, the corresponding `*_ACCEL` variable for individual
+Make targets, or `--accel` for direct Python runners.
 
 ```sh
 ASAN_OPTIONS=detect_leaks=0 make test
@@ -103,6 +101,8 @@ under `build/test-retained`. Aggregate runs set `TMPDIR` to their private
 or standard guest, 64 GiB for comprehensive execution. These are conservative
 admission budgets, not measured peak usage or guarantees against other writers
 exhausting the disk. Individual runners also enforce their existing budgets.
+On Windows, guest MTS needs `MTS_OUTPUT` or the selected temporary root on the
+checkout volume because the isolated build uses a path relative to the checkout.
 Do not run independent campaigns concurrently against the same build or media.
 
 Make host-test executables are generated under the ignored `build/host-tests/`
@@ -125,7 +125,7 @@ The aggregate CLI is `python3 tests/guest/mts.py host|guest|all`. It also accept
 `--ovmf-vars`. Make supplies its existing `OVMF_CODE_SOURCE` and
 `OVMF_VARS_SOURCE`. Required host tools
 include GNU compilers/binutils and Python; guest/media groups additionally need
-QEMU x86-64, OVMF, `sgdisk`, dosfstools, mtools and exfatprogs. On Debian media
+QEMU x86-64, OVMF, dosfstools, mtools and exfatprogs. On Debian media
 tools may live under `/usr/sbin`, which MTS adds to its child search path.
 Makefile toolchain admission still happens before the orchestration starts;
 a parse-time toolchain failure has a Make diagnostic and no MTS report.

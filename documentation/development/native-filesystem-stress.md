@@ -21,6 +21,14 @@ build/fsstress/fsstress-host verify /tmp/stress-work /tmp/stress.trace
 The POSIX profile requires a case-sensitive host filesystem; a differently
 configured volume needs its own declared capability profile.
 
+The Windows host adapter uses native Win32 file, directory, identity and clock
+APIs. Its host profile declares Windows' default case-insensitive ASCII lookup,
+so `CASE` still verifies lookup and file identity against actual host behavior.
+Windows also refuses to move a directory with an open child even when that file
+handle allows delete sharing. The adapter suspends such handles for the move,
+then reopens the same file identities at the new paths and restores their file
+offsets, preserving the POSIX operation contract exercised by the stress core.
+
 The native executable is `build/fsstress/fsstress.elf`; it is deliberately absent
 from normal release payloads. Install it explicitly in disposable guest media.
 Native usage has the same arguments, with profile `mgfs`, `fat32` or `exfat` and

@@ -3,9 +3,9 @@
 `make test-guest-mgfs` explicitly builds an isolated system and runs two fresh
 QEMU campaigns. It never invokes `make run`, opens `.mangrove/`, or installs
 `fstest` in the normal image manifest. Dependencies are QEMU x86-64, OVMF,
-`sgdisk`, `mkfs.fat`, mtools, and the normal GNU build tools. Firmware is
-discovered from the Arch or Debian package layout; `OVMF_CODE_SOURCE` and
-`OVMF_VARS_SOURCE` can override either path. Run from the repository root:
+`mkfs.fat`, mtools, and the normal GNU build tools. The firmware helper checks
+installed package and QEMU locations. `OVMF_CODE_SOURCE` and `OVMF_VARS_SOURCE`
+can override either path. Run from the repository root:
 
 ```sh
 make test-guest-mgfs \
@@ -14,9 +14,10 @@ make test-guest-mgfs \
   GUEST_MGFS_ACCEL=tcg
 ```
 
-The output directory must not exist. KVM is an explicit alternative when
-available; TCG needs no `/dev/kvm`. For firmware overrides, one campaign, or
-an exact run identifier, invoke `tests/guest/guest_mgfs_test.py --help` after building
+The output directory must not exist. The default accelerator is the available
+host-preferred backend. This example explicitly requests TCG. For firmware
+overrides, one campaign, or an exact run identifier, invoke
+`tests/guest/guest_mgfs_test.py --help` after building
 `binaries fstest mkmgfs mgfsck` with the selected `BUILD_DIR`. A direct runner
 build must set `RTC_UTC_TRUST=1`, for example:
 
