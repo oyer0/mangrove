@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compare production heap and slab paths under one bounded host adapter."""
 import argparse
-import copy
 import hashlib
 import json
 import os
@@ -10,10 +9,17 @@ from pathlib import Path
 import platform
 import statistics
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-DENSE_BASELINE_REVISION = "9d1c03a182dbc4f42337bb8accc368c958025533"
+sys.path.insert(0, str(ROOT / "tests/shared"))
+from windows_process import install_test_process_policy
+from slab_population import parse_population, validate_population_negative_controls
+
+install_test_process_policy(ROOT / "tests/shared")
+
+DENSE_BASELINE_REVISION = "f34a6534dfe122939403a5c54e614cbf2bb7decc"
 
 
 def digest(path):
@@ -39,6 +45,30 @@ def percentile(values, percent):
     ordered = sorted(values)
     rank = max(0, (len(ordered) * percent + 99) // 100 - 1)
     return ordered[rank]
+
+
+def allowed_host_cpus():
+    if hasattr(os, "sched_getaffinity"):
+        return sorted(os.sched_getaffinity(0))
+    if os.name != "nt":
+        return []
+
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    current_process = kernel32.GetCurrentProcess
+    current_process.argtypes = []
+    current_process.restype = wintypes.HANDLE
+    affinity = kernel32.GetProcessAffinityMask
+    mask_pointer = ctypes.POINTER(ctypes.c_size_t)
+    affinity.argtypes = [wintypes.HANDLE, mask_pointer, mask_pointer]
+    affinity.restype = wintypes.BOOL
+    allowed, system = ctypes.c_size_t(), ctypes.c_size_t()
+    if not affinity(current_process(), ctypes.byref(allowed), ctypes.byref(system)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return [cpu for cpu in range(allowed.value.bit_length())
+            if allowed.value & (1 << cpu)]
 
 
 def validate_classifier_samples(samples, sample_count, lookups):
@@ -174,149 +204,6 @@ def validate_concurrent_negative_controls():
         raise SystemExit("concurrent-evidence negative control was accepted")
 
 
-def expected_population_payload_checksum():
-    requests = (16, 32, 72, 128, 192, 256, 384, 385)
-    checksum = 0
-    for index in range(1024):
-        request = requests[index % len(requests)]
-        tag = (index * 37 + request) & 0xff
-        checksum += (tag << 8) | (tag ^ 0xa7)
-        if index & 1:
-            replacement_tag = (tag + 53) & 0xff
-            checksum += (replacement_tag << 8) | (replacement_tag ^ 0xa7)
-    return checksum
-
-
-def validate_population_result(mode, result):
-    expected_phases = {
-        "fill-live-set": (1024, 187520),
-        "free-short-lived-half": (512, 84992),
-        "replace-short-lived-half": (512, 187520),
-        "release-all": (1024, 0),
-    }
-    phases = {record["phase"]: record for record in result["phases"]}
-    if (set(phases) != set(expected_phases) or
-            result.get("checksum") != expected_population_payload_checksum()):
-        raise ValueError("population phases or payload checksum are invalid")
-    for phase, (operations, live_requested) in expected_phases.items():
-        record = phases[phase]
-        if (record["operations"] != operations or
-                record["live_requested_bytes"] != live_requested or
-                record["elapsed_ns"] <= 0 or
-                min(record["slab_free_slot_capacity_bytes"],
-                    record["slab_cached_slot_capacity_bytes"],
-                    record["slab_backing_bytes"]) < 0 or
-                record["heap_used_payload_bytes"] +
-                    record["heap_free_payload_bytes"] !=
-                    record["heap_total_payload_bytes"] or
-                record["heap_largest_free_block_bytes"] >
-                    record["heap_free_payload_bytes"] or
-                (record["heap_free_payload_bytes"] == 0) !=
-                    (record["heap_free_block_count"] == 0) or
-                record["heap_mapped_virtual_bytes"] <
-                    record["heap_total_payload_bytes"] or
-                record["slab_backing_bytes"] % 4096 != 0 or
-                record["slab_backing_bytes"] >
-                    record["heap_used_payload_bytes"] or
-                record["slab_free_slot_capacity_bytes"] +
-                    record["slab_cached_slot_capacity_bytes"] >
-                    record["slab_backing_bytes"]):
-            raise ValueError(
-                "population/fragmentation accounting is inconsistent")
-        if mode == "heap" and any(record[field] != 0 for field in (
-                "slab_free_slot_capacity_bytes",
-                "slab_cached_slot_capacity_bytes", "slab_backing_bytes")):
-            raise ValueError("heap phase reported slab-owned capacity")
-
-    before = result["resources"]["before-drain"]
-    after = result["resources"]["after-drain"]
-    for resources in (before, after):
-        if (resources["heap_used_payload_bytes"] >
-                resources["heap_total_payload_bytes"] or
-                resources["heap_mapped_virtual_bytes"] <
-                resources["heap_total_payload_bytes"] or
-                resources["backing_allocations"] <
-                resources["backing_releases"]):
-            raise ValueError("population resource counters are impossible")
-    classifier = result["classifier"]
-    for phase, resources in (("before-drain", before), ("after-drain", after)):
-        snapshot = classifier[phase]
-        if (snapshot["retained_payload_bytes"] !=
-                resources["classifier_retained_bytes"] or
-                snapshot["retained_payload_bytes"] >
-                snapshot["peak_payload_bytes"]):
-            raise ValueError("classifier memory accounting is inconsistent")
-    if (before["heap_mapped_virtual_bytes"] !=
-            after["heap_mapped_virtual_bytes"]):
-        raise ValueError("draining unexpectedly changed mapped heap extent")
-
-    slab_state_fields = ("live_slots", "cached_slots", "partial_slabs",
-                         "full_slabs", "empty_slabs")
-    if mode == "heap":
-        for resources in (before, after):
-            if (resources["heap_used_payload_bytes"] != 0 or
-                    resources["classifier_retained_bytes"] != 0 or
-                    any(resources[field] != 0 for field in slab_state_fields) or
-                    resources["backing_allocations"] != 0 or
-                    resources["backing_releases"] != 0):
-                raise ValueError("heap mode reported slab-owned memory")
-        if result.get("drained_cache_objects", 0) != 0:
-            raise ValueError("heap mode reported a slab cache drain")
-    else:
-        if before["classifier_retained_bytes"] == 0:
-            raise ValueError("slab mode omitted classifier ownership")
-        if before["live_slots"] != 0:
-            raise ValueError("caller objects remain live after population")
-        if mode == "slab":
-            if (any(before[field] != 0 for field in slab_state_fields) or
-                    before["backing_allocations"] !=
-                    before["backing_releases"] or
-                    any(after[field] != 0 for field in slab_state_fields) or
-                    after["backing_allocations"] != after["backing_releases"]):
-                raise ValueError("shared slab retirement is incomplete")
-        elif mode == "cpu-slab":
-            if (before["cached_slots"] == 0 or before["partial_slabs"] == 0 or
-                    before["backing_allocations"] -
-                    before["backing_releases"] != before["partial_slabs"] or
-                    result.get("drained_cache_objects") !=
-                    before["cached_slots"]):
-                raise ValueError("per-CPU retained ownership is inconsistent")
-            if (any(after[field] != 0 for field in slab_state_fields) or
-                    after["backing_allocations"] !=
-                    after["backing_releases"]):
-                raise ValueError("per-CPU drain left slab ownership behind")
-        else:
-            raise ValueError("unknown population allocator mode")
-
-
-def validate_population_negative_controls(result):
-    validate_population_result("cpu-slab", result)
-    bad = copy.deepcopy(result)
-    bad["resources"]["after-drain"]["cached_slots"] = 1
-    try:
-        validate_population_result("cpu-slab", bad)
-    except ValueError:
-        pass
-    else:
-        raise SystemExit("population drain negative control was not rejected")
-    bad = copy.deepcopy(result)
-    bad["phases"][1]["slab_free_slot_capacity_bytes"] = (
-        bad["phases"][1]["slab_backing_bytes"] + 1)
-    try:
-        validate_population_result("cpu-slab", bad)
-    except ValueError:
-        pass
-    else:
-        raise SystemExit("slab-capacity negative control was not rejected")
-    bad = copy.deepcopy(result)
-    bad["checksum"] ^= 1
-    try:
-        validate_population_result("cpu-slab", bad)
-    except ValueError:
-        return
-    raise SystemExit("population-payload negative control was not rejected")
-
-
 validate_concurrent_negative_controls()
 
 
@@ -325,7 +212,8 @@ validate_bitmap_negative_control()
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("compiler", nargs="?", default="gcc")
+parser.add_argument("compiler", nargs="?",
+                    default=os.environ.get("MANGROVE_HOST_CC", "gcc"))
 parser.add_argument("--output", type=Path,
                     default=ROOT / "build/slab-benchmark.json")
 parser.add_argument("--assembly-output", type=Path)
@@ -336,6 +224,12 @@ parser.add_argument("--cache-capacity", type=int, choices=(2, 4, 8, 16),
 parser.add_argument("--refill-batch", type=int, choices=(2, 4, 8, 16),
                     default=2)
 args = parser.parse_args()
+dense_source = subprocess.run(
+    ["git", "show", f"{DENSE_BASELINE_REVISION}:kernel/src/slab.c"],
+    cwd=ROOT, check=True, capture_output=True).stdout
+if (b"static u8 slab_page_classes[SLAB_PAGE_MAP_ENTRIES]" not in dense_source or
+        b"__atomic_load_n(&slab_page_classes[page_index], __ATOMIC_ACQUIRE)" not in dense_source):
+    raise SystemExit("dense classifier reference does not match its historical source")
 output = args.output if args.output.is_absolute() else ROOT / args.output
 output.parent.mkdir(parents=True, exist_ok=True)
 assembly_output = args.assembly_output or output.with_suffix(".s")
@@ -348,11 +242,13 @@ temp_root = ROOT / "build/slab-benchmark-tmp"
 temp_root.mkdir(parents=True, exist_ok=True)
 flags = ["-std=gnu11", "-O2", "-g", "-save-temps=obj",
          "-Wall", "-Wextra", "-Werror",
-         "-pthread", "-Iinclude", "-Ikernel/include",
+         "-Iinclude", "-idirafter" if os.name == "nt" else "-I", "kernel/include",
          "-idirafter", "libc/include",
          f"-DSLAB_DEEP_VALIDATION={args.deep_validation}",
          f"-DSLAB_LOCAL_CACHE_CAPACITY={args.cache_capacity}",
          f"-DSLAB_LOCAL_REFILL_BATCH={args.refill_batch}"]
+if os.name != "nt":
+    flags.append("-pthread")
 compiler_version = subprocess.run([args.compiler, "--version"], cwd=ROOT,
                                   text=True, capture_output=True,
                                   check=True).stdout.splitlines()[0]
@@ -539,128 +435,18 @@ if (not cache_configuration or
 if set(heap_memory) != set(sample_modes):
     raise SystemExit("missing or incomplete final heap memory snapshots")
 
-population = {"heap": {"phases": []}, "slab": {"phases": []},
-              "cpu-slab": {"phases": []}}
+population = {}
 for input_mode, lines in population_runs.items():
-    expected_mode = input_mode.removeprefix("population-")
-    for line in lines:
-        fields = line.split(",")
-        if fields[0] == "cache_configuration" and expected_mode == "cpu-slab":
-            if (len(fields) != 6 or int(fields[1]) != args.cache_capacity or
-                    int(fields[2]) != args.refill_batch):
-                raise SystemExit("population per-CPU cache config mismatch")
-        elif fields[0] == "population_phase" and len(fields) == 15:
-            (_, mode, phase, operations, elapsed, live_requested, heap_used,
-             heap_free, largest_free, free_blocks, heap_mapped,
-             heap_total, slab_free_slots, slab_cached_slots,
-             slab_backing) = fields
-            if mode != expected_mode:
-                raise SystemExit("population phase mode mismatch")
-            population[mode]["phases"].append({
-                "phase": phase, "operations": int(operations),
-                "elapsed_ns": int(elapsed),
-                "live_requested_bytes": int(live_requested),
-                "heap_used_payload_bytes": int(heap_used),
-                "heap_free_payload_bytes": int(heap_free),
-                "heap_largest_free_block_bytes": int(largest_free),
-                "heap_free_block_count": int(free_blocks),
-                "heap_mapped_virtual_bytes": int(heap_mapped),
-                "heap_total_payload_bytes": int(heap_total),
-                "slab_free_slot_capacity_bytes": int(slab_free_slots),
-                "slab_cached_slot_capacity_bytes": int(slab_cached_slots),
-                "slab_backing_bytes": int(slab_backing),
-            })
-        elif fields[0] == "population_resources" and len(fields) == 14:
-            (_, mode, phase, used, total, mapped_bytes, backing_allocations,
-             backing_releases, live_slots, cached_slots, partial_slabs,
-             full_slabs, empty_slabs, classifier_bytes) = fields
-            if mode != expected_mode:
-                raise SystemExit("invalid or duplicate population resources")
-            resources = population[mode].setdefault("resources", {})
-            if phase in resources:
-                raise SystemExit("duplicate population resource phase")
-            resources[phase] = {
-                "heap_used_payload_bytes": int(used),
-                "heap_total_payload_bytes": int(total),
-                "heap_mapped_virtual_bytes": int(mapped_bytes),
-                "backing_allocations": int(backing_allocations),
-                "backing_releases": int(backing_releases),
-                "live_slots": int(live_slots), "cached_slots": int(cached_slots),
-                "partial_slabs": int(partial_slabs),
-                "full_slabs": int(full_slabs), "empty_slabs": int(empty_slabs),
-                "classifier_retained_bytes": int(classifier_bytes),
-            }
-        elif fields[0] == "population_class" and len(fields) == 12:
-            (_, mode, phase, class_index, class_size, backing_allocations,
-             backing_releases, live_slots, cached_slots, partial_slabs,
-             full_slabs, empty_slabs) = fields
-            if mode != expected_mode:
-                raise SystemExit("population class mode mismatch")
-            population_class_rows = population[mode].setdefault("classes", {}).setdefault(
-                phase, {})
-            class_index = int(class_index)
-            if class_index in population_class_rows:
-                raise SystemExit("duplicate population class record")
-            population_class_rows[class_index] = {
-                "class_size": int(class_size),
-                "backing_allocations": int(backing_allocations),
-                "backing_releases": int(backing_releases),
-                "live_slots": int(live_slots),
-                "cached_slots": int(cached_slots),
-                "partial_slabs": int(partial_slabs),
-                "full_slabs": int(full_slabs),
-                "empty_slabs": int(empty_slabs),
-            }
-        elif fields[0] == "population_classifier" and len(fields) == 5:
-            _, mode, phase, retained, peak = fields
-            snapshots = population[mode].setdefault("classifier", {})
-            if mode != expected_mode or phase in snapshots:
-                raise SystemExit("duplicate or misidentified classifier snapshot")
-            snapshots[phase] = {
-                "retained_payload_bytes": int(retained),
-                "peak_payload_bytes": int(peak),
-            }
-        elif fields[0] == "population_drain" and len(fields) == 3:
-            _, mode, drained = fields
-            if (mode != expected_mode or mode == "heap" or
-                    "drained_cache_objects" in population[mode]):
-                raise SystemExit("invalid population drain evidence")
-            population[mode]["drained_cache_objects"] = int(drained)
-        elif fields[0] == "population_result" and len(fields) == 4:
-            _, mode, object_count, checksum = fields
-            if (mode != expected_mode or int(object_count) != 1024 or
-                    int(checksum) == 0 or
-                    "object_count" in population[mode]):
-                raise SystemExit("population ownership/payload evidence failed")
-            population[mode]["object_count"] = int(object_count)
-            population[mode]["checksum"] = int(checksum)
-        else:
-            raise SystemExit(f"malformed population output: {line!r}")
-    if (len(population[expected_mode]["phases"]) != 4 or
-            population[expected_mode].get("object_count") != 1024 or
-            set(population[expected_mode].get("resources", {})) !=
-                {"before-drain", "after-drain"}):
-        raise SystemExit(f"incomplete {expected_mode} population evidence")
-    if set(population[expected_mode].get("classifier", {})) != \
-            {"before-drain", "after-drain"}:
-        raise SystemExit("slab population lacks classifier accounting")
-    population_classes = population[expected_mode].get("classes", {})
-    if expected_mode == "heap":
-        if population_classes:
-            raise SystemExit("indexed population unexpectedly used slab classes")
-    elif set(population_classes) != {"before-drain", "after-drain"} or any(
-            len(rows) != 20 for rows in population_classes.values()):
-        raise SystemExit("slab population lacks per-class backing accounting")
+    mode = input_mode.removeprefix("population-")
     try:
-        validate_population_result(expected_mode, population[expected_mode])
+        population[mode] = parse_population(
+            lines, mode, args.cache_capacity, args.refill_batch)
     except ValueError as error:
-        raise SystemExit(f"{expected_mode} population accounting failed: "
-                         f"{error}") from error
+        raise SystemExit(f"{mode} population accounting failed: {error}") from error
 
 validate_population_negative_controls(population["cpu-slab"])
 
-host_affinity = sorted(os.sched_getaffinity(0)) \
-    if hasattr(os, "sched_getaffinity") else []
+host_affinity = allowed_host_cpus()
 for mode in sample_modes:
     if concurrent[mode].get("status") == "INCOMPLETE":
         continue
@@ -737,18 +523,14 @@ except ValueError as error:
 if classifier_heap_used < classifier_payload[4]:
     raise SystemExit("classifier heap accounting is below retained node payload")
 
-dense_source = subprocess.run(
-    ["git", "show", f"{DENSE_BASELINE_REVISION}:kernel/src/slab.c"],
-    cwd=ROOT, check=True, capture_output=True).stdout
-
 summary = {
     "description": "production heap, shared slab, and per-CPU slab allocator/free pairs under the same host arena and PMM/VMM adapters",
     "limitations": [
-        "host pthread scheduling and clock; not a Pith or hardware timing",
+        "host scheduling and clock measurements",
         "steady-state samples keep one anchor live and exclude backing refill",
         "initial heap capacity is 16 KiB; timed requests do not grow it",
         "four-worker throughput is a host contention proxy, not SMP qualification",
-        "when affinity has one CPU, all four workers share that CPU and do not measure multicore throughput",
+        "hosts that cannot pin four distinct workers provide no multicore timing",
         "profile is fixed at -O2 without sanitizers; correctness tests run separately with ASan/UBSan",
     ],
     "compiler": args.compiler,
@@ -757,7 +539,8 @@ summary = {
     "slab_deep_validation": args.deep_validation,
     "per_cpu_cache_configuration": cache_configuration,
     "final_heap_memory": heap_memory,
-    "timer": "clock_gettime(CLOCK_MONOTONIC); timing brackets include timer-read overhead",
+    "timer": ("QueryPerformanceCounter" if os.name == "nt" else
+              "clock_gettime(CLOCK_MONOTONIC)"),
     "warmup": "each allocator/request performs and validates 64 allocation/free pairs while an anchor remains live before 128 timed batches; concurrent workers each perform and validate one pair before the separate overlap witness and timed phase",
     "warmup_pairs_per_allocator_and_request": warmups,
     "platform": platform.platform(),
@@ -765,11 +548,10 @@ summary = {
     "revision": subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT,
                                text=True, capture_output=True,
                                check=True).stdout.strip(),
-    "cpu_affinity": sorted(os.sched_getaffinity(0))
-        if hasattr(os, "sched_getaffinity") else None,
+    "cpu_affinity": host_affinity or None,
     "host_multicore_validation": {
         "status": concurrency_status,
-        "method": "four Linux pthread workers pinned to distinct CPUs from the process affinity mask; each worker's start/end CPU is recorded; a separate instrumented phase measures overlapping allocate/free pair brackets; timed throughput excludes overlap-counter updates",
+        "method": "four host workers pinned to distinct CPUs from the process affinity mask; each worker's start/end CPU is recorded; a separate instrumented phase measures overlapping allocate/free pair brackets; timed throughput excludes overlap-counter updates",
         "workloads": {"16": "same size class", "72": "same size class",
                       "0": "mixed 16/72/192/384 byte requests, rotated by worker and operation"},
         "negative_controls": [
@@ -784,6 +566,7 @@ summary = {
         "kernel/src/slab.c": digest(ROOT / "kernel/src/slab.c"),
         "tests/memory/allocator_benchmark.c": digest(ROOT / "tests/memory/allocator_benchmark.c"),
         "tests/memory/slab_benchmark.py": digest(Path(__file__).resolve()),
+        "tests/memory/slab_population.py": digest(Path(__file__).with_name("slab_population.py")),
         "generated_host_assembly": digest(assembly_output),
     },
     "dense_baseline": {
@@ -814,7 +597,8 @@ summary = {
     "live_population_workload": {
         "description": "1,024 simultaneously live mixed requests at 16, 32, 72, 128, 192, 256, 384, and 385 bytes; frees and replaces alternating short-lived objects while retaining the others; 385-byte requests route to the indexed heap for both slab variants",
         "ownership_validation": "volatile first/last payload sentinels, pairwise live-range overlap checks after each phase, and an offline-reconstructed payload checksum",
-        "fragmentation_validation": "after each untimed population phase, the production heap physical-block chain is traversed to reconstruct free payload, largest free block, and free-block count; the summed payload is cross-checked against heap_get_free_size and used+free against total",
+        "fragmentation_validation": "the heap block chain independently checks heap free payload and fragmentation statistics",
+        "backing_validation": "slab class and allocation counters reconcile with reserved ranges, mapped ranges, and owned frames; heap and slab mappings reconcile with the physical-frame pool at each phase and drain checkpoint",
         "results": population,
     },
     "classifier_comparison": {

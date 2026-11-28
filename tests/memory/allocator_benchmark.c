@@ -2,14 +2,16 @@
 #define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
-#include <pthread.h>
-#include <sched.h>
 #include <stdatomic.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
+#include "../shared/host_aligned_alloc.h"
+#include "../shared/host_barrier.h"
+#include "../shared/host_mutex.h"
+#include "../shared/host_thread.h"
+#include "../shared/host_time.h"
 
 #include <types.h>
 #include <heap.h>
@@ -57,7 +59,7 @@ static _Atomic uintptr_t benchmark_classifier_root[
     BENCH_CLASSIFIER_ROOT_ENTRIES];
 
 static page_table_t benchmark_pml4;
-static pthread_mutex_t benchmark_owned_mutex = PTHREAD_MUTEX_INITIALIZER;
+static host_mutex_t benchmark_owned_mutex = HOST_MUTEX_INITIALIZER;
 static bool benchmark_physical_frame_used[BENCHMARK_PHYSICAL_FRAME_COUNT];
 static bool benchmark_owned_frame_used[PMM_OWNED_FRAME_CAPACITY];
 static bool benchmark_owned_frame_mapped[PMM_OWNED_FRAME_CAPACITY];
@@ -75,7 +77,7 @@ static _Thread_local bool benchmark_interrupts_enabled = true;
 static _Thread_local u32 benchmark_spin_depth;
 static _Thread_local u32 benchmark_cpu_index;
 static int benchmark_worker_cpus[4] = {-1, -1, -1, -1};
-static pthread_mutex_t benchmark_growth_mutex = PTHREAD_MUTEX_INITIALIZER;
+static host_mutex_t benchmark_growth_mutex = HOST_MUTEX_INITIALIZER;
 
 void spinlock_init(spinlock_t *lock)
 {
@@ -87,7 +89,7 @@ u64 spin_lock_irqsave(spinlock_t *lock)
     bool enabled = benchmark_interrupts_enabled;
     benchmark_interrupts_enabled = false;
     while (__atomic_exchange_n(&lock->value, 1U, __ATOMIC_ACQUIRE))
-        sched_yield();
+        host_thread_yield();
     benchmark_spin_depth++;
     return enabled ? (1ULL << 9) : 0U;
 }
@@ -134,12 +136,12 @@ void mutex_init(mutex_t *mutex) { (void)mutex; }
 bool mutex_lock(mutex_t *mutex)
 {
     assert(mutex == &heap_growth_lock);
-    return pthread_mutex_lock(&benchmark_growth_mutex) == 0;
+    return host_mutex_lock(&benchmark_growth_mutex) == 0;
 }
 bool mutex_unlock(mutex_t *mutex)
 {
     assert(mutex == &heap_growth_lock);
-    return pthread_mutex_unlock(&benchmark_growth_mutex) == 0;
+    return host_mutex_unlock(&benchmark_growth_mutex) == 0;
 }
 page_table_t *vmm_get_kernel_pml4(void) { return &benchmark_pml4; }
 bool vmm_map(page_table_t *pml4, void *address, phys_addr_t frame, u64 flags)
@@ -166,20 +168,20 @@ bool vmm_kernel_heap_range_reserve(virt_addr_t base, u64 page_count,
 }
 phys_addr_t pmm_alloc_frame(void)
 {
-    assert(pthread_mutex_lock(&benchmark_owned_mutex) == 0);
+    assert(host_mutex_lock(&benchmark_owned_mutex) == 0);
     if (atomic_load_explicit(&benchmark_pmm_exhausted,
                              memory_order_acquire)) {
-        assert(pthread_mutex_unlock(&benchmark_owned_mutex) == 0);
+        assert(host_mutex_unlock(&benchmark_owned_mutex) == 0);
         return 0U;
     }
     for (u32 slot = 0; slot < BENCHMARK_PHYSICAL_FRAME_COUNT; slot++) {
         if (!benchmark_physical_frame_used[slot]) {
             benchmark_physical_frame_used[slot] = true;
-            assert(pthread_mutex_unlock(&benchmark_owned_mutex) == 0);
+            assert(host_mutex_unlock(&benchmark_owned_mutex) == 0);
             return ((phys_addr_t)slot + 1U) * PAGE_SIZE;
         }
     }
-    assert(pthread_mutex_unlock(&benchmark_owned_mutex) == 0);
+    assert(host_mutex_unlock(&benchmark_owned_mutex) == 0);
     return 0U;
 }
 void pmm_free_frame(phys_addr_t frame)
@@ -189,11 +191,11 @@ void pmm_free_frame(phys_addr_t frame)
     u64 index = frame / PAGE_SIZE - 1U;
     if (index >= BENCHMARK_PHYSICAL_FRAME_COUNT)
         abort();
-    assert(pthread_mutex_lock(&benchmark_owned_mutex) == 0);
+    assert(host_mutex_lock(&benchmark_owned_mutex) == 0);
     if (!benchmark_physical_frame_used[index])
         abort();
     benchmark_physical_frame_used[index] = false;
-    assert(pthread_mutex_unlock(&benchmark_owned_mutex) == 0);
+    assert(host_mutex_unlock(&benchmark_owned_mutex) == 0);
 }
 
 bool pmm_owned_frame_acquire(pmm_owned_frame_t *out_frame)
@@ -201,10 +203,10 @@ bool pmm_owned_frame_acquire(pmm_owned_frame_t *out_frame)
     if (!out_frame || out_frame->physical || out_frame->generation ||
         out_frame->slot)
         return false;
-    assert(pthread_mutex_lock(&benchmark_owned_mutex) == 0);
+    assert(host_mutex_lock(&benchmark_owned_mutex) == 0);
     if (atomic_load_explicit(&benchmark_pmm_exhausted,
                              memory_order_acquire)) {
-        assert(pthread_mutex_unlock(&benchmark_owned_mutex) == 0);
+        assert(host_mutex_unlock(&benchmark_owned_mutex) == 0);
         return false;
     }
     for (u32 owner = 0; owner < PMM_OWNED_FRAME_CAPACITY; owner++) {
@@ -227,11 +229,11 @@ bool pmm_owned_frame_acquire(pmm_owned_frame_t *out_frame)
                 .generation = benchmark_owned_frame_generation[owner],
                 .slot = owner,
             };
-            assert(pthread_mutex_unlock(&benchmark_owned_mutex) == 0);
+            assert(host_mutex_unlock(&benchmark_owned_mutex) == 0);
             return true;
         }
     }
-    assert(pthread_mutex_unlock(&benchmark_owned_mutex) == 0);
+    assert(host_mutex_unlock(&benchmark_owned_mutex) == 0);
     return false;
 }
 
@@ -240,7 +242,7 @@ bool pmm_owned_frame_release(pmm_owned_frame_t *frame)
     if (!frame || !frame->physical || !frame->generation ||
         frame->slot >= PMM_OWNED_FRAME_CAPACITY)
         return false;
-    assert(pthread_mutex_lock(&benchmark_owned_mutex) == 0);
+    assert(host_mutex_lock(&benchmark_owned_mutex) == 0);
     u32 slot = frame->slot;
     phys_addr_t physical = benchmark_owned_frame_physical[slot];
     bool valid = benchmark_owned_frame_used[slot] &&
@@ -256,7 +258,7 @@ bool pmm_owned_frame_release(pmm_owned_frame_t *frame)
         benchmark_owned_frame_physical[slot] = 0U;
         *frame = (pmm_owned_frame_t){0};
     }
-    assert(pthread_mutex_unlock(&benchmark_owned_mutex) == 0);
+    assert(host_mutex_unlock(&benchmark_owned_mutex) == 0);
     return valid;
 }
 
@@ -268,7 +270,7 @@ bool vmm_kernel_range_reserve(u64 page_count,
         return false;
     assert(benchmark_slab_base && benchmark_slab_capacity &&
            !(benchmark_slab_base & (PAGE_SIZE - 1U)));
-    assert(pthread_mutex_lock(&benchmark_owned_mutex) == 0);
+    assert(host_mutex_lock(&benchmark_owned_mutex) == 0);
     for (u32 page = 0; page < BENCHMARK_SLAB_PAGE_COUNT; page++) {
         if (benchmark_slab_range_reserved[page])
             continue;
@@ -282,10 +284,10 @@ bool vmm_kernel_range_reserve(u64 page_count,
             .page_count = 1U,
             .generation = benchmark_slab_range_generation[page],
         };
-        assert(pthread_mutex_unlock(&benchmark_owned_mutex) == 0);
+        assert(host_mutex_unlock(&benchmark_owned_mutex) == 0);
         return true;
     }
-    assert(pthread_mutex_unlock(&benchmark_owned_mutex) == 0);
+    assert(host_mutex_unlock(&benchmark_owned_mutex) == 0);
     return false;
 }
 
@@ -315,7 +317,7 @@ bool vmm_kernel_range_map_owned(const vmm_kernel_range_t *range,
         physical_index >= BENCHMARK_PHYSICAL_FRAME_COUNT ||
         !benchmark_slab_range_index(range, &page))
         return false;
-    assert(pthread_mutex_lock(&benchmark_owned_mutex) == 0);
+    assert(host_mutex_lock(&benchmark_owned_mutex) == 0);
     bool valid = benchmark_slab_range_reserved[page] &&
         benchmark_slab_range_generation[page] == range->generation &&
         !benchmark_slab_range_mapped[page] &&
@@ -331,7 +333,7 @@ bool vmm_kernel_range_map_owned(const vmm_kernel_range_t *range,
         benchmark_owned_frame_mapped[frame->slot] = true;
         memset((void *)(uintptr_t)range->base, 0, PAGE_SIZE);
     }
-    assert(pthread_mutex_unlock(&benchmark_owned_mutex) == 0);
+    assert(host_mutex_unlock(&benchmark_owned_mutex) == 0);
     return valid;
 }
 
@@ -343,7 +345,7 @@ bool vmm_kernel_range_unmap(vmm_kernel_range_t *range,
         !benchmark_slab_range_index(range, &page))
         return false;
     assert(benchmark_interrupts_enabled);
-    assert(pthread_mutex_lock(&benchmark_owned_mutex) == 0);
+    assert(host_mutex_lock(&benchmark_owned_mutex) == 0);
     bool valid = benchmark_slab_range_reserved[page] &&
         benchmark_slab_range_generation[page] == range->generation &&
         benchmark_slab_range_mapped[page];
@@ -358,7 +360,7 @@ bool vmm_kernel_range_unmap(vmm_kernel_range_t *range,
             memset((void *)(uintptr_t)range->base, 0xdd, PAGE_SIZE);
         }
     }
-    assert(pthread_mutex_unlock(&benchmark_owned_mutex) == 0);
+    assert(host_mutex_unlock(&benchmark_owned_mutex) == 0);
     return valid;
 }
 
@@ -367,7 +369,7 @@ bool vmm_kernel_range_release(vmm_kernel_range_t *range)
     u32 page;
     if (!benchmark_slab_range_index(range, &page))
         return false;
-    assert(pthread_mutex_lock(&benchmark_owned_mutex) == 0);
+    assert(host_mutex_lock(&benchmark_owned_mutex) == 0);
     bool valid = benchmark_slab_range_reserved[page] &&
         benchmark_slab_range_generation[page] == range->generation &&
         !benchmark_slab_range_mapped[page];
@@ -375,7 +377,7 @@ bool vmm_kernel_range_release(vmm_kernel_range_t *range)
         benchmark_slab_range_reserved[page] = false;
         *range = (vmm_kernel_range_t){0};
     }
-    assert(pthread_mutex_unlock(&benchmark_owned_mutex) == 0);
+    assert(host_mutex_unlock(&benchmark_owned_mutex) == 0);
     return valid;
 }
 
@@ -388,9 +390,9 @@ void panic(const char *message)
 
 static u64 now_ns(void)
 {
-    struct timespec time;
-    assert(clock_gettime(CLOCK_MONOTONIC, &time) == 0);
-    return (u64)time.tv_sec * 1000000000ULL + (u64)time.tv_nsec;
+    uint64_t nanoseconds;
+    assert(host_monotonic_time_ns(&nanoseconds));
+    return nanoseconds;
 }
 
 static int run_classifier_comparison(void)
@@ -960,12 +962,17 @@ static void population_heap_fragmentation(u64 *largest_free_block,
     *free_block_count = free_blocks;
 }
 
-static void population_slab_capacity(bool slab_path,
-                                     u64 *free_slot_bytes,
-                                     u64 *cached_slot_bytes,
-                                     u64 *backing_bytes)
+typedef struct {
+    u64 free_slot_bytes;
+    u64 cached_slot_bytes;
+    u64 backing_bytes;
+    u64 backing_allocations;
+    u64 backing_releases;
+} population_slab_capacity_t;
+
+static population_slab_capacity_t population_slab_capacity(bool slab_path)
 {
-    u64 free_bytes = 0U, cached_bytes = 0U, backing = 0U;
+    population_slab_capacity_t result = {0};
     if (slab_path) {
         for (u32 class_index = 0U; class_index < SLAB_CLASS_COUNT;
              class_index++) {
@@ -976,16 +983,68 @@ static void population_slab_capacity(bool slab_path,
                          stats.empty_slabs) *
                         slab_class_slots(class_index);
             assert(stats.live_slots + stats.cached_slots <= slots);
-            free_bytes += (slots - stats.live_slots - stats.cached_slots) *
-                          class_size;
-            cached_bytes += stats.cached_slots * class_size;
-            backing += (stats.partial_slabs + stats.full_slabs +
-                        stats.empty_slabs) * PAGE_SIZE;
+            result.free_slot_bytes +=
+                (slots - stats.live_slots - stats.cached_slots) * class_size;
+            result.cached_slot_bytes += stats.cached_slots * class_size;
+            result.backing_bytes += (stats.partial_slabs + stats.full_slabs +
+                                     stats.empty_slabs) * PAGE_SIZE;
+            result.backing_allocations += stats.backing_allocations;
+            result.backing_releases += stats.backing_releases;
         }
     }
-    *free_slot_bytes = free_bytes;
-    *cached_slot_bytes = cached_bytes;
-    *backing_bytes = backing;
+    return result;
+}
+
+static void population_backing_snapshot(const char *mode, const char *phase,
+                                        u64 backing_allocations,
+                                        u64 backing_releases)
+{
+    bool range_owners[PMM_OWNED_FRAME_CAPACITY] = {false};
+    bool owned_physical_frames[BENCHMARK_PHYSICAL_FRAME_COUNT] = {false};
+    u32 reserved = 0U, mapped = 0U, owned = 0U, mapped_owned = 0U;
+    u32 allocated_physical = 0U;
+
+    /* Read the host PMM and VMM ledgers independently of slab's class stats. */
+    assert(host_mutex_lock(&benchmark_owned_mutex) == 0);
+    for (u32 page = 0; page < BENCHMARK_SLAB_PAGE_COUNT; page++) {
+        if (benchmark_slab_range_reserved[page]) {
+            assert(benchmark_slab_range_generation[page]);
+            reserved++;
+        }
+        if (benchmark_slab_range_mapped[page]) {
+            u32 slot = benchmark_slab_range_frame[page];
+            assert(benchmark_slab_range_reserved[page] &&
+                   slot < PMM_OWNED_FRAME_CAPACITY && !range_owners[slot]);
+            range_owners[slot] = true;
+            mapped++;
+        }
+    }
+    for (u32 slot = 0; slot < PMM_OWNED_FRAME_CAPACITY; slot++) {
+        assert(benchmark_owned_frame_mapped[slot] == range_owners[slot]);
+        if (benchmark_owned_frame_mapped[slot]) {
+            assert(benchmark_owned_frame_used[slot]);
+            mapped_owned++;
+        }
+        if (benchmark_owned_frame_used[slot]) {
+            phys_addr_t frame = benchmark_owned_frame_physical[slot];
+            assert(frame && !(frame % PAGE_SIZE) &&
+                   benchmark_owned_frame_generation[slot]);
+            u64 index = frame / PAGE_SIZE - 1U;
+            assert(index < BENCHMARK_PHYSICAL_FRAME_COUNT &&
+                   benchmark_physical_frame_used[index] &&
+                   !owned_physical_frames[index]);
+            owned_physical_frames[index] = true;
+            owned++;
+        }
+    }
+    for (u32 frame = 0; frame < BENCHMARK_PHYSICAL_FRAME_COUNT; frame++)
+        allocated_physical += benchmark_physical_frame_used[frame];
+    assert(host_mutex_unlock(&benchmark_owned_mutex) == 0);
+
+    printf("population_backing,%s,%s,%u,%u,%u,%u,%u,%llu,%llu\n",
+           mode, phase, reserved, mapped, owned, mapped_owned,
+           allocated_physical, (unsigned long long)backing_allocations,
+           (unsigned long long)backing_releases);
 }
 
 static void population_snapshot(const char *mode, const char *phase,
@@ -995,12 +1054,9 @@ static void population_snapshot(const char *mode, const char *phase,
 {
     u64 live_requested = population_live_requested(objects);
     u64 largest_free_block = 0U, free_block_count = 0U;
-    u64 slab_free_slot_bytes = 0U, slab_cached_slot_bytes = 0U;
-    u64 slab_backing_bytes = 0U;
     population_check_ranges(objects);
     population_heap_fragmentation(&largest_free_block, &free_block_count);
-    population_slab_capacity(slab_path, &slab_free_slot_bytes,
-                             &slab_cached_slot_bytes, &slab_backing_bytes);
+    population_slab_capacity_t stats = population_slab_capacity(slab_path);
     printf("population_phase,%s,%s,%u,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n", mode,
            phase, operations, (unsigned long long)elapsed_ns,
            (unsigned long long)live_requested,
@@ -1011,9 +1067,11 @@ static void population_snapshot(const char *mode, const char *phase,
            (unsigned long long)((uintptr_t)kernel_heap.end -
                                 benchmark_heap_base),
            (unsigned long long)heap_get_total_size(),
-           (unsigned long long)slab_free_slot_bytes,
-           (unsigned long long)slab_cached_slot_bytes,
-           (unsigned long long)slab_backing_bytes);
+           (unsigned long long)stats.free_slot_bytes,
+           (unsigned long long)stats.cached_slot_bytes,
+           (unsigned long long)stats.backing_bytes);
+    population_backing_snapshot(mode, phase, stats.backing_allocations,
+                                stats.backing_releases);
 }
 
 static void population_resource_snapshot(const char *mode, const char *phase,
@@ -1064,6 +1122,8 @@ static void population_resource_snapshot(const char *mode, const char *phase,
     printf("population_classifier,%s,%s,%llu,%llu\n", mode, phase,
            (unsigned long long)classifier.retained_payload_bytes,
            (unsigned long long)classifier.peak_payload_bytes);
+    population_backing_snapshot(mode, phase, backing_allocations,
+                                backing_releases);
 }
 
 static int run_population_benchmark(const char *mode, bool slab_path,
@@ -1178,8 +1238,8 @@ static u32 cache_backing_pages_for_class(u32 class_index)
 typedef struct {
     usize request;
     u32 pairs;
-    pthread_barrier_t *start_barrier;
-    pthread_barrier_t *witness_done_barrier;
+    host_barrier_t *start_barrier;
+    host_barrier_t *witness_done_barrier;
     u32 cpu_index;
     int host_cpu;
     int cpu_at_start;
@@ -1209,6 +1269,17 @@ static bool benchmark_select_worker_cpus(void)
             benchmark_worker_cpus[found++] = cpu;
     }
     return found == BENCHMARK_WORKERS;
+#elif defined(_WIN32)
+    DWORD_PTR available, system;
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &available, &system))
+        return false;
+    u32 found = 0U;
+    for (unsigned cpu = 0; cpu < sizeof(available) * 8U &&
+                           found < BENCHMARK_WORKERS; cpu++) {
+        if (available & ((DWORD_PTR)1U << cpu))
+            benchmark_worker_cpus[found++] = (int)cpu;
+    }
+    return found == BENCHMARK_WORKERS;
 #else
     return false;
 #endif
@@ -1234,6 +1305,12 @@ static void benchmark_record_witness_overlap(void)
         ;
 }
 
+static void wait_for_workers(host_barrier_t *barrier)
+{
+    int status = host_barrier_wait(barrier);
+    assert(status == 0 || status == HOST_BARRIER_SERIAL_THREAD);
+}
+
 static void *worker(void *argument)
 {
     worker_args_t *args = argument;
@@ -1246,6 +1323,11 @@ static void *worker(void *argument)
                                   &target) == 0);
     args->cpu_at_start = sched_getcpu();
     assert(args->cpu_at_start == args->host_cpu);
+#elif defined(_WIN32)
+    assert(SetThreadAffinityMask(GetCurrentThread(),
+                                  (DWORD_PTR)1U << args->host_cpu) != 0);
+    args->cpu_at_start = (int)GetCurrentProcessorNumber();
+    assert(args->cpu_at_start == args->host_cpu);
 #else
     args->cpu_at_start = -1;
 #endif
@@ -1255,8 +1337,7 @@ static void *worker(void *argument)
         (void)benchmark_touch_payload(warm, warm_request,
                                       args->cpu_index, 0U);
     release(warm);
-    int result = pthread_barrier_wait(args->start_barrier);
-    assert(result == 0 || result == PTHREAD_BARRIER_SERIAL_THREAD);
+    wait_for_workers(args->start_barrier);
 
     /* This instrumented phase is a witness only. The atomics deliberately
      * stay out of the throughput interval below. An active count above one
@@ -1275,11 +1356,10 @@ static void *worker(void *argument)
                                   memory_order_relaxed);
     }
 
-    result = pthread_barrier_wait(args->witness_done_barrier);
-    assert(result == 0 || result == PTHREAD_BARRIER_SERIAL_THREAD);
+    wait_for_workers(args->witness_done_barrier);
     while (!atomic_load_explicit(&benchmark_timed_start,
                                  memory_order_acquire))
-        sched_yield();
+        host_thread_yield();
     for (u32 pair = 0; pair < args->pairs; pair++) {
         usize request = concurrent_request(args, pair);
         void *object = allocate(request);
@@ -1292,6 +1372,9 @@ static void *worker(void *argument)
     }
 #ifdef __linux__
     args->cpu_at_end = sched_getcpu();
+    assert(args->cpu_at_end == args->host_cpu);
+#elif defined(_WIN32)
+    args->cpu_at_end = (int)GetCurrentProcessorNumber();
     assert(args->cpu_at_end == args->host_cpu);
 #else
     args->cpu_at_end = -1;
@@ -1967,8 +2050,9 @@ int main(int argc, char **argv)
     if (use_public_api && strcmp(argv[1], "api-check") != 0)
         use_cpu_slab = true;
 #endif
-    assert(posix_memalign(&arena, PAGE_SIZE, benchmark_heap_capacity) == 0);
-    assert(posix_memalign(&slab_arena, PAGE_SIZE, benchmark_slab_capacity) == 0);
+    arena = host_aligned_alloc(PAGE_SIZE, benchmark_heap_capacity);
+    slab_arena = host_aligned_alloc(PAGE_SIZE, benchmark_slab_capacity);
+    assert(arena && slab_arena);
     memset(arena, 0, benchmark_heap_capacity);
     memset(slab_arena, 0, benchmark_slab_capacity);
     benchmark_heap_base = (uintptr_t)arena;
@@ -2101,9 +2185,9 @@ int main(int argc, char **argv)
             usize request = request_index < 2U ? requests[request_index] : 0U;
             usize anchor_request = request ? request : 16U;
             void *anchor = allocate(anchor_request);
-            pthread_t threads[BENCHMARK_WORKERS];
+            host_thread_t threads[BENCHMARK_WORKERS];
             worker_args_t args[BENCHMARK_WORKERS];
-            pthread_barrier_t start_barrier, witness_done_barrier;
+            host_barrier_t start_barrier, witness_done_barrier;
             slab_class_stats_t before[SLAB_CLASS_COUNT] = {{0}};
             slab_class_stats_t after[SLAB_CLASS_COUNT] = {{0}};
             u32 distinct_cpus = 0U;
@@ -2123,10 +2207,10 @@ int main(int argc, char **argv)
                                   memory_order_relaxed);
             atomic_store_explicit(&benchmark_timed_start, false,
                                   memory_order_relaxed);
-            assert(pthread_barrier_init(&start_barrier, NULL,
-                       BENCHMARK_WORKERS + 1U) == 0);
-            assert(pthread_barrier_init(&witness_done_barrier, NULL,
-                       BENCHMARK_WORKERS + 1U) == 0);
+            assert(host_barrier_init(&start_barrier, NULL,
+                                     BENCHMARK_WORKERS + 1U) == 0);
+            assert(host_barrier_init(&witness_done_barrier, NULL,
+                                     BENCHMARK_WORKERS + 1U) == 0);
             for (u32 thread = 0; thread < BENCHMARK_WORKERS; thread++) {
                 args[thread] = (worker_args_t){
                     .request = request,
@@ -2136,13 +2220,11 @@ int main(int argc, char **argv)
                     .cpu_index = thread,
                     .host_cpu = benchmark_worker_cpus[thread],
                 };
-                assert(pthread_create(&threads[thread], NULL, worker,
-                                      &args[thread]) == 0);
+                assert(host_thread_create(&threads[thread], worker,
+                                          &args[thread]) == 0);
             }
-            int result = pthread_barrier_wait(&start_barrier);
-            assert(result == 0 || result == PTHREAD_BARRIER_SERIAL_THREAD);
-            result = pthread_barrier_wait(&witness_done_barrier);
-            assert(result == 0 || result == PTHREAD_BARRIER_SERIAL_THREAD);
+            wait_for_workers(&start_barrier);
+            wait_for_workers(&witness_done_barrier);
             u32 overlap = atomic_load_explicit(&benchmark_witness_peak,
                                                 memory_order_relaxed);
             for (u32 thread = 0; thread < BENCHMARK_WORKERS; thread++) {
@@ -2165,10 +2247,10 @@ int main(int argc, char **argv)
             while (atomic_load_explicit(&benchmark_timed_workers_done,
                                         memory_order_acquire) <
                    BENCHMARK_WORKERS)
-                sched_yield();
+                host_thread_yield();
             u64 elapsed = now_ns() - started;
             for (u32 thread = 0; thread < BENCHMARK_WORKERS; thread++) {
-                assert(pthread_join(threads[thread], NULL) == 0);
+                assert(host_thread_join(&threads[thread]) == 0);
                 assert(args[thread].cpu_at_end == args[thread].host_cpu &&
                        args[thread].timed_pairs == CONCURRENT_PAIRS);
                 printf("concurrent_worker,%llu,%u,%u,%d,%d,%d,%llu,%llu,%llu\n",
@@ -2183,8 +2265,8 @@ int main(int argc, char **argv)
                    selected_mode_name(),
                    (unsigned long long)request, BENCHMARK_WORKERS,
                    CONCURRENT_PAIRS, (unsigned long long)elapsed);
-            assert(pthread_barrier_destroy(&start_barrier) == 0);
-            assert(pthread_barrier_destroy(&witness_done_barrier) == 0);
+            assert(host_barrier_destroy(&start_barrier) == 0);
+            assert(host_barrier_destroy(&witness_done_barrier) == 0);
             if (use_slab) {
                 u64 lock_delta = 0U, words_delta = 0U, backing_delta = 0U;
                 u64 live = 0U, peak_live = 0U, partial = 0U;
@@ -2289,7 +2371,7 @@ int main(int argc, char **argv)
     printf("heap_memory,%s,%llu,%llu\n", argv[1],
            (unsigned long long)heap_get_used_size(),
            (unsigned long long)heap_get_total_size());
-    free(arena);
-    free(slab_arena);
+    host_aligned_free(arena);
+    host_aligned_free(slab_arena);
     return 0;
 }
