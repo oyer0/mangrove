@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[3]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 source = (root / "kernel/src/vfs.c").read_text()
 
 
@@ -32,14 +33,16 @@ def function(name):
 prefix = r'''
 #include <assert.h>
 #include <errno.h>
-#include <pthread.h>
+#include "host_mutex.h"
+#include "host_condition.h"
+#include "host_thread.h"
 #include <stdio.h>
 #include <string.h>
 #include <vfs.h>
 
 static vfs_super_t super;
 static vfs_node_t parent, destination, child;
-static pthread_mutex_t operation = PTHREAD_MUTEX_INITIALIZER;
+static host_mutex_t operation = HOST_MUTEX_INITIALIZER;
 static bool live, writable, child_allowed, pinned, attached, unresolved;
 static bool hook_uncertain, finish_uncertain, finish_busy_once, detach_on_finish;
 static unsigned hook_calls, plain_calls, finish_calls, end_calls, marks;
@@ -61,7 +64,7 @@ bool vfs_check_access(const vfs_node_t *node, u32 permission)
 static bool vfs_node_operation_begin(vfs_node_t *node, vfs_super_t **out)
 {
     assert(node == &parent && out && live);
-    assert(!pthread_mutex_lock(&operation));
+    assert(!host_mutex_lock(&operation));
     super.reference_count++;
     *out = &super;
     return true;
@@ -84,20 +87,20 @@ bool vfs_directory_child_mutation_allowed(const vfs_node_t *dir,
                                           const vfs_node_t *node)
 { assert(dir == &parent && node == &child); return child_allowed; }
 bool mutex_lock(mutex_t *lock)
-{ assert(lock == &super.operation_lock); return pthread_mutex_lock(&operation) == 0; }
+{ assert(lock == &super.operation_lock); return host_mutex_lock(&operation) == 0; }
 bool mutex_unlock(mutex_t *lock)
-{ assert(lock == &super.operation_lock); return pthread_mutex_unlock(&operation) == 0; }
+{ assert(lock == &super.operation_lock); return host_mutex_unlock(&operation) == 0; }
 static int fake_plain(vfs_node_t *dir, const char *name)
 {
     assert(dir == &parent && !strcmp(name, "NAME.TXT"));
-    assert(pthread_mutex_trylock(&operation) == EBUSY);
+    assert(host_mutex_trylock(&operation) == EBUSY);
     plain_calls++;
     return VFS_OK;
 }
 static int fake_pinned(vfs_node_t *dir, const char *name, u64 *out_pin)
 {
     assert(dir == &parent && !strcmp(name, "NAME.TXT") && out_pin);
-    assert(pthread_mutex_trylock(&operation) == EBUSY);
+    assert(host_mutex_trylock(&operation) == EBUSY);
     assert(!pinned);
     hook_calls++;
     pinned = attached = true;
@@ -112,8 +115,8 @@ static int fake_pinned(vfs_node_t *dir, const char *name, u64 *out_pin)
 int vfs_recovery_pin_finish_handoff(u64 id)
 {
     assert(id == 47U && pinned && attached && !unresolved);
-    assert(!pthread_mutex_trylock(&operation));
-    assert(!pthread_mutex_unlock(&operation));
+    assert(!host_mutex_trylock(&operation));
+    assert(!host_mutex_unlock(&operation));
     finish_calls++;
     if (finish_busy_once) {
         finish_busy_once = false;
@@ -318,8 +321,8 @@ with tempfile.TemporaryDirectory(prefix="mangrove-vfs-unlink-pin-") as temp:
     fixture = Path(temp) / "fixture.c"
     binary = Path(temp) / "fixture"
     fixture.write_text(code)
-    subprocess.run([compiler, "-O1", "-std=gnu11", "-Wall", "-Wextra",
-                    "-Werror", "-fsanitize=address,undefined", "-pthread",
+    subprocess.run([compiler, "-I" + str(root / "tests/shared"), "-O1", "-std=gnu11", "-Wall", "-Wextra",
+                    "-Werror", "-fsanitize=address,undefined", *THREAD_FLAGS,
                     "-I" + str(root / "kernel/include"),
                     "-I" + str(root / "include"), "-idirafter",
                     str(root / "libc/include"), str(fixture), "-o",

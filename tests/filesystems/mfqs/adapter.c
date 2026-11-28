@@ -287,11 +287,17 @@ int main(int argc, char **argv)
         line[strcspn(line, "\n")] = 0;
         char *field[5], *cursor = line;
         for (unsigned i = 0; i < 5; i++) {
-            field[i] = strsep(&cursor, "\t");
-            if (!field[i] || !*field[i]) return 2;
+            field[i] = cursor;
+            char *separator = strchr(cursor, '\t');
+            if (i < 4) {
+                if (!separator) return 2;
+                *separator = 0;
+                cursor = separator + 1;
+            } else if (separator) return 2;
+            if (!*field[i]) return 2;
         }
         u64 requested;
-        if (cursor || strcmp(field[0], "MFQS1") || !number(field[1], &requested) ||
+        if (strcmp(field[0], "MFQS1") || !number(field[1], &requested) ||
             requested != sequence) return 2;
         unsigned size;
         u64 count, file_size, offset;

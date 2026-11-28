@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Host regressions for production process handles and VFS mount admission."""
+import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
+CC = (sys.argv[1] if len(sys.argv) > 1 else
+      os.environ.get("MANGROVE_HOST_CC") or os.environ.get("MANGROVE_SANITIZER_CC", "gcc"))
 
 
 def function(path, name):
@@ -50,7 +55,9 @@ object_parts = [
 ]
 
 process_fixture = r'''#include <assert.h>
-#include <pthread.h>
+#include "host_mutex.h"
+#include "host_condition.h"
+#include "host_thread.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -64,8 +71,8 @@ typedef enum { OBJECT_TYPE_INVALID = 0, OBJECT_TYPE_FILE = 3,
     kernel_object_type_t;
 typedef struct kernel_object kernel_object_t;
 typedef struct process process_t;
-typedef struct { pthread_mutex_t native; } spinlock_t;
-typedef struct { pthread_mutex_t native; } mutex_t;
+typedef struct { host_mutex_t native; } spinlock_t;
+typedef struct { host_mutex_t native; } mutex_t;
 typedef struct {
     kernel_object_t *object; u32 rights; u16 generation; bool active, reserved;
 } process_handle_slot_t;
@@ -104,16 +111,16 @@ static bool process_handle_grow(process_t *process) {
 }
 static void kfree(void *pointer) { free(pointer); }
 static u64 spin_lock_irqsave(spinlock_t *lock) {
-    assert(pthread_mutex_lock(&lock->native) == 0); return 0;
+    assert(host_mutex_lock(&lock->native) == 0); return 0;
 }
 static void spin_unlock_irqrestore(spinlock_t *lock, u64 flags) {
-    (void)flags; assert(pthread_mutex_unlock(&lock->native) == 0);
+    (void)flags; assert(host_mutex_unlock(&lock->native) == 0);
 }
 static bool mutex_lock(mutex_t *mutex) {
-    return pthread_mutex_lock(&mutex->native) == 0;
+    return host_mutex_lock(&mutex->native) == 0;
 }
 static void mutex_unlock(mutex_t *mutex) {
-    assert(pthread_mutex_unlock(&mutex->native) == 0);
+    assert(host_mutex_unlock(&mutex->native) == 0);
 }
 static unsigned destroyed;
 static void tracked_destroy(kernel_object_t *object) {
@@ -136,14 +143,14 @@ int main(void) {
     process_handle_slot_t *slots = calloc(PROCESS_HANDLE_SLOTS,
                                           sizeof(*slots));
     assert(slots);
-    pthread_t closer;
+    host_thread_t closer;
     process_handle_t first, second;
     kernel_object_t *file = new_object(), *retained;
     test_process.state = PROCESS_STATE_ACTIVE;
     test_process.handle_table = slots;
     test_process.handle_capacity = PROCESS_HANDLE_SLOTS;
-    assert(pthread_mutex_init(&test_process.handle_lock.native, NULL) == 0);
-    assert(pthread_mutex_init(&test_process.handle_growth_mutex.native, NULL) == 0);
+    assert(host_mutex_init(&test_process.handle_lock.native) == 0);
+    assert(host_mutex_init(&test_process.handle_growth_mutex.native) == 0);
     assert(process_handle_install(&test_process, file,
                                   OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE,
                                   &first));
@@ -163,8 +170,8 @@ int main(void) {
     assert(!process_handle_close(&test_process, first ^ 0x10000U));
 
     /* The operation's retained reference survives close on another thread. */
-    assert(pthread_create(&closer, NULL, close_thread, &first) == 0);
-    assert(pthread_join(closer, NULL) == 0);
+    assert(host_thread_create(&closer, close_thread, &first) == 0);
+    assert(host_thread_join(&closer) == 0);
     assert(destroyed == 0U && retained->type == OBJECT_TYPE_FILE &&
            retained->ref_count == 1U);
     assert(!process_handle_lookup(&test_process, first,
@@ -203,8 +210,8 @@ int main(void) {
     assert(!process_handle_install(&test_process, file,
                                    OBJECT_RIGHT_READ, &second));
     object_release(file);
-    pthread_mutex_destroy(&test_process.handle_lock.native);
-    pthread_mutex_destroy(&test_process.handle_growth_mutex.native);
+    host_mutex_destroy(&test_process.handle_lock.native);
+    host_mutex_destroy(&test_process.handle_growth_mutex.native);
     puts("production process handle lifetime: passed");
 }
 '''
@@ -213,7 +220,7 @@ with tempfile.TemporaryDirectory(prefix='mangrove-process-handles-') as director
     source = Path(directory) / 'process_handles.c'
     executable = source.with_suffix('')
     source.write_text(process_fixture)
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-pthread',
+    subprocess.run([CC, "-I" + str(ROOT / "tests/shared"), '-std=c11', '-Wall', '-Wextra', '-Werror', *THREAD_FLAGS,
                     '-fsanitize=address,undefined', str(source), '-o',
                     str(executable)], check=True)
     subprocess.run([str(executable)], check=True, timeout=5)
@@ -242,7 +249,9 @@ for route in ('vfs_mount_root', 'vfs_mount_instance'):
     assert 'dev_id = device_id' in body
 
 mount_fixture = r'''#include <assert.h>
-#include <pthread.h>
+#include "host_mutex.h"
+#include "host_condition.h"
+#include "host_thread.h"
 #include <stdbool.h>
 #include <stdint.h>
 typedef uint64_t u64; typedef unsigned u32;
@@ -255,35 +264,35 @@ typedef struct { bool active; u64 dev_id; block_device_t *dev; } vfs_mount_t;
  typedef struct vfs_recovery_pin { struct vfs_recovery_pin *next; u64 storage_id, first_lba, last_lba; } vfs_recovery_pin_t;
  static vfs_recovery_pin_t *recovery_pins;
  static struct {bool active;u64 device_id,storage_id,first_lba,last_lba;} pending_mount;
-typedef struct { pthread_mutex_t native; } spinlock_t;
+typedef struct { host_mutex_t native; } spinlock_t;
 #define VFS_MAX_MOUNTS 4
 static vfs_mount_t mount_table[VFS_MAX_MOUNTS];
-static spinlock_t vfs_metadata_lock = { PTHREAD_MUTEX_INITIALIZER };
-static pthread_mutex_t vfs_mount_lock = PTHREAD_MUTEX_INITIALIZER;
+static spinlock_t vfs_metadata_lock = { HOST_MUTEX_INITIALIZER };
+static host_mutex_t vfs_mount_lock = HOST_MUTEX_INITIALIZER;
 static u64 live_registry_id = 77;
 static bool block_device_id_is_live(u64 id) {
     return id == live_registry_id;
 }
 static u64 spin_lock_irqsave(spinlock_t *lock) {
-    assert(pthread_mutex_lock(&lock->native) == 0); return 0;
+    assert(host_mutex_lock(&lock->native) == 0); return 0;
 }
 static void spin_unlock_irqrestore(spinlock_t *lock, u64 flags) {
-    (void)flags; assert(pthread_mutex_unlock(&lock->native) == 0);
+    (void)flags; assert(host_mutex_unlock(&lock->native) == 0);
 }
 '''+vfs_helper+identity_helper+r'''
 static unsigned admitted;
 static void *try_admit(void *argument) {
     block_device_t *device = argument;
-    pthread_mutex_lock(&vfs_mount_lock);
+    host_mutex_lock(&vfs_mount_lock);
     if (!vfs_device_already_mounted(device)) {
         mount_table[admitted].active = true;
         mount_table[admitted++].dev_id = device->id;
     }
-    pthread_mutex_unlock(&vfs_mount_lock);
+    host_mutex_unlock(&vfs_mount_lock);
     return NULL;
 }
 int main(void) {
-    pthread_t first, second;
+    host_thread_t first, second;
     block_device_t a = { .id = 77, .sector_count = 1000 }, b = { .id = 77, .sector_count = 1000 }, c = { .id = 78, .sector_count = 1000 };
     assert(!vfs_device_already_mounted(&a));
     pending_mount.active=true;pending_mount.storage_id=77;pending_mount.first_lba=0;pending_mount.last_lba=999;
@@ -297,9 +306,9 @@ int main(void) {
     a.id = 77;
     assert(!vfs_mount_device_identity_live(&a, 77));
     live_registry_id = 77;
-    assert(pthread_create(&first, NULL, try_admit, &a) == 0);
-    assert(pthread_create(&second, NULL, try_admit, &b) == 0);
-    pthread_join(first, NULL); pthread_join(second, NULL);
+    assert(host_thread_create(&first, try_admit, &a) == 0);
+    assert(host_thread_create(&second, try_admit, &b) == 0);
+    host_thread_join(&first); host_thread_join(&second);
     assert(admitted == 1U && vfs_device_already_mounted(&b));
     assert(vfs_device_already_mounted(&c)); /* Dead device cannot be admitted. */
     return 0;
@@ -309,7 +318,7 @@ with tempfile.TemporaryDirectory(prefix='mangrove-vfs-admission-') as directory:
     source = Path(directory) / 'mount_admission.c'
     executable = source.with_suffix('')
     source.write_text(mount_fixture)
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-pthread',
+    subprocess.run([CC, "-I" + str(ROOT / "tests/shared"), '-std=c11', '-Wall', '-Wextra', '-Werror', *THREAD_FLAGS,
                     str(source), '-o', str(executable)], check=True)
     subprocess.run([str(executable)], check=True, timeout=5)
 print('production VFS admission boundary: passed')

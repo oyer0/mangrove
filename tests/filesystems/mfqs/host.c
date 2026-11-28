@@ -2,18 +2,16 @@
 /* Controlled dependencies for complete production VFS/filesystem units.
  * No registry races, process authorization, scheduler or block-cache coverage. */
 #include <assert.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <process.h>
 #include <storage/gpt.h>
 #include <storage/format_internal.h>
 #include <timekeeping.h>
 #include <entropy.h>
 #include "host.h"
+#include "host_media.h"
 
 #ifdef MFQS_ADMISSION_TEST
 #define HEAP_LIMIT (16U * 1024U * 1024U)
@@ -21,10 +19,10 @@
 #define HEAP_LIMIT (8U * 1024U * 1024U)
 #endif
 #define HEAP_SLOTS 8192U
-#define IMAGE_LIMIT (64U * 1024U * 1024U)
 static struct { void *pointer; usize bytes; } heap[HEAP_SLOTS];
 static usize heap_bytes;
-static int media_fd = -1;
+static mfqs_media_file_t media_file = {.handle = -1};
+static bool media_open;
 static char media_path[4096];
 static block_device_t device;
 static mfqs_metrics_t metrics;
@@ -181,7 +179,7 @@ bool storage_format_write(storage_format_context_t *context, u64 lba, u32 n, con
 
 block_device_t *mfqs_device(void) { return &device; }
 bool block_device_id_is_live(u64 id)
-{ return media_fd >= 0 && device.online && device.registered && id == device.id; }
+{ return media_open && device.online && device.registered && id == device.id; }
 bool block_device_is_live(const block_device_t *dev)
 { return dev == &device && block_device_id_is_live(dev->id); }
 bool block_device_snapshot(const block_device_t *dev, block_device_t *out)
@@ -191,30 +189,26 @@ bool gpt_get_partition_info(block_device_t *dev, gpt_partition_info_t *out)
 
 bool mfqs_media_open(const char *path)
 {
-    struct stat status;
-    if (media_fd >= 0 || strlen(path) >= sizeof(media_path)) return false;
-    int fd = open(path, O_RDWR | O_NOFOLLOW);
-    if (fd < 0) return false;
-    if (fstat(fd, &status) || !S_ISREG(status.st_mode) ||
-        status.st_size <= 0 || status.st_size > IMAGE_LIMIT ||
-        status.st_size % 4096) { close(fd); return false; }
+    uint64_t bytes;
+    if (media_open || strlen(path) >= sizeof(media_path) ||
+        !mfqs_media_file_open(&media_file, path, &bytes)) return false;
     if (path != media_path) strcpy(media_path, path);
-    media_fd = fd;
+    media_open = true;
     memset(&device, 0, sizeof(device));
     device.id = BLOCK_DEVICE_ID_BASE;
     device.type = BLOCK_DEVICE_RAM;
     device.sector_size = 512;
-    device.sector_count = (u64)status.st_size / 512U;
+    device.sector_count = (u64)bytes / 512U;
     device.registered = device.online = true;
     return true;
 }
 
 void mfqs_media_close(void)
 {
-    assert(media_fd >= 0);
-    assert(fsync(media_fd) == 0);
-    assert(close(media_fd) == 0);
-    media_fd = -1;
+    assert(media_open);
+    assert(mfqs_media_file_flush(&media_file));
+    mfqs_media_file_close(&media_file);
+    media_open = false;
 }
 
 bool mfqs_media_reopen(void)
@@ -239,7 +233,7 @@ bool block_read_for_id(block_device_t *dev, u64 id, u64 lba,
     if (fault('r')) return false;
 #endif
     size_t size = (size_t)sectors * 512U;
-    return pread(media_fd, buffer, size, (off_t)(lba * 512U)) == (ssize_t)size;
+    return mfqs_media_file_read(&media_file, buffer, size, lba * 512U);
 }
 bool block_write_for_id(block_device_t *dev, u64 id, u64 lba,
                         u32 sectors, const void *buffer)
@@ -250,12 +244,12 @@ bool block_write_for_id(block_device_t *dev, u64 id, u64 lba,
     size_t size = (size_t)sectors * 512U;
 #ifdef MFQS_ADMISSION_TEST
     if (fault('w')) {
-        if (fault_torn) assert(pwrite(media_fd, buffer, size / 2,
-                                     (off_t)(lba * 512U)) == (ssize_t)(size / 2));
+        if (fault_torn) assert(mfqs_media_file_write(&media_file, buffer,
+                                                     size / 2, lba * 512U));
         return false;
     }
 #endif
-    return pwrite(media_fd, buffer, size, (off_t)(lba * 512U)) == (ssize_t)size;
+    return mfqs_media_file_write(&media_file, buffer, size, lba * 512U);
 }
 
 bool block_read(block_device_t *dev, u64 lba, u32 sectors, void *buffer)
@@ -267,5 +261,5 @@ bool block_flush_for_id(block_device_t *dev, u64 id)
 #ifdef MFQS_ADMISSION_TEST
     if (fault('f')) return false;
 #endif
-    return fsync(media_fd) == 0;
+    return mfqs_media_file_flush(&media_file);
 }

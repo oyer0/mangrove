@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[3]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 source = (root / "kernel/src/vfs.c").read_text()
 object_source = (root / "kernel/src/object.c").read_text()
 syscall_source = (root / "kernel/src/syscall.c").read_text()
@@ -30,7 +31,9 @@ def function(name, body=source):
 prefix = r'''
 #include <assert.h>
 #include <errno.h>
-#include <pthread.h>
+#include "host_mutex.h"
+#include "host_condition.h"
+#include "host_thread.h"
 #include <stdio.h>
 #include <string.h>
 #include <vfs.h>
@@ -43,8 +46,8 @@ typedef struct { kernel_object_t base; vfs_file_handle_t *handle; } file_object_
 static vfs_super_t super;
 static vfs_node_t node;
 static vfs_file_handle_t handle;
-static pthread_mutex_t operation = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t offset = PTHREAD_MUTEX_INITIALIZER;
+static host_mutex_t operation = HOST_MUTEX_INITIALIZER;
+static host_mutex_t offset = HOST_MUTEX_INITIALIZER;
 static bool live, writable, pinned, attached, unresolved;
 static bool read_uncertain;
 static bool finish_fails, finish_busy_once, reacquire_fails, detach_on_finish;
@@ -58,26 +61,26 @@ static unsigned hooks, plain, finishes, marks, mutations, begins, ends;
 
 bool mutex_lock(mutex_t *lock)
 {
-    if (lock == &handle.offset_lock) return pthread_mutex_lock(&offset) == 0;
+    if (lock == &handle.offset_lock) return host_mutex_lock(&offset) == 0;
     assert(lock == &super.operation_lock);
-    return !reacquire_fails && pthread_mutex_lock(&operation) == 0;
+    return !reacquire_fails && host_mutex_lock(&operation) == 0;
 }
 bool mutex_unlock(mutex_t *lock)
 {
-    if (lock == &handle.offset_lock) return pthread_mutex_unlock(&offset) == 0;
+    if (lock == &handle.offset_lock) return host_mutex_unlock(&offset) == 0;
     assert(lock == &super.operation_lock);
-    return pthread_mutex_unlock(&operation) == 0;
+    return host_mutex_unlock(&operation) == 0;
 }
 bool vfs_super_is_live(const vfs_super_t *sb)
 { return sb == &super && live; }
 bool vfs_super_operation_lock(vfs_super_t *sb)
-{ assert(sb == &super); return live && pthread_mutex_lock(&operation) == 0; }
+{ assert(sb == &super); return live && host_mutex_lock(&operation) == 0; }
 void vfs_super_operation_unlock(vfs_super_t *sb)
-{ assert(sb == &super); assert(!pthread_mutex_unlock(&operation)); }
+{ assert(sb == &super); assert(!host_mutex_unlock(&operation)); }
 static bool vfs_node_operation_begin(vfs_node_t *target, vfs_super_t **out)
 {
     if (target != &node || !live) return false;
-    assert(!pthread_mutex_lock(&operation));
+    assert(!host_mutex_lock(&operation));
     super.reference_count++; begins++; *out = &super;
     return true;
 }
@@ -104,7 +107,7 @@ bool vfs_check_access(const vfs_node_t *target, u32 permission)
 static u64 plain_write(vfs_node_t *target, u64 at, u64 size, const void *buffer)
 {
     assert(target == &node && buffer && at == handle.offset);
-    assert(pthread_mutex_trylock(&operation) == EBUSY);
+    assert(host_mutex_trylock(&operation) == EBUSY);
     plain++;
     return size;
 }
@@ -114,8 +117,8 @@ static int pinned_write(vfs_node_t *target, u64 at, u64 size,
                         const void *buffer, u64 *out_bytes, u64 *out_pin)
 {
     assert(target == &node && buffer && at == handle.offset && size &&
-           out_bytes && out_pin && pthread_mutex_trylock(&operation) == EBUSY);
-    if (expect_offset_lock) assert(pthread_mutex_trylock(&offset) == EBUSY);
+           out_bytes && out_pin && host_mutex_trylock(&operation) == EBUSY);
+    if (expect_offset_lock) assert(host_mutex_trylock(&offset) == EBUSY);
     hooks++;
     if (pin_exhausted) return VFS_ERR_NO_SPACE;
     assert(!pinned);
@@ -135,7 +138,7 @@ static int pinned_write(vfs_node_t *target, u64 at, u64 size,
 static int pinned_truncate(vfs_node_t *target, u64 *out_pin)
 {
     assert(target == &node && out_pin &&
-           pthread_mutex_trylock(&operation) == EBUSY);
+           host_mutex_trylock(&operation) == EBUSY);
     hooks++;
     if (pin_exhausted) return VFS_ERR_NO_SPACE;
     assert(!pinned);
@@ -152,7 +155,7 @@ static int pinned_truncate(vfs_node_t *target, u64 *out_pin)
 }
 static int pinned_resize(vfs_node_t *target, u64 length, u64 *out_pin)
 {
-    assert(pthread_mutex_trylock(&offset) == EBUSY);
+    assert(host_mutex_trylock(&offset) == EBUSY);
     resize_length = length;
     return pinned_truncate(target, out_pin);
 }
@@ -160,8 +163,8 @@ static const vfs_ops_t resize_ops = { .resize_pinned = pinned_resize };
 int vfs_recovery_pin_finish_handoff(u64 id)
 {
     assert(id == 47U && pinned && attached && !unresolved);
-    assert(!pthread_mutex_trylock(&operation));
-    assert(!pthread_mutex_unlock(&operation));
+    assert(!host_mutex_trylock(&operation));
+    assert(!host_mutex_unlock(&operation));
     finishes++;
     if (finish_busy_once) { finish_busy_once = false; return VFS_ERR_BUSY; }
     if (detach_on_finish) live = false;
@@ -374,8 +377,8 @@ with tempfile.TemporaryDirectory(prefix="mangrove-vfs-write-pin-") as temp:
     fixture = Path(temp) / "fixture.c"
     binary = Path(temp) / "fixture"
     fixture.write_text(code)
-    subprocess.run([compiler, "-O1", "-std=gnu11", "-Wall", "-Wextra",
-                    "-Werror", "-fsanitize=address,undefined", "-pthread",
+    subprocess.run([compiler, "-I" + str(root / "tests/shared"), "-O1", "-std=gnu11", "-Wall", "-Wextra",
+                    "-Werror", "-fsanitize=address,undefined", *THREAD_FLAGS,
                     "-I" + str(root / "kernel/include"),
                     "-I" + str(root / "include"), "-idirafter",
                     str(root / "libc/include"), str(fixture), "-o",

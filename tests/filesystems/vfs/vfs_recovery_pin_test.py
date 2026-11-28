@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 VFS = (ROOT / 'kernel/src/vfs.c').read_text()
 CAP = re.search(r'^#define VFS_MAX_RECOVERY_PINS [0-9]+U$',
                 (ROOT / 'kernel/include/vfs.h').read_text(), re.M)
@@ -60,6 +61,8 @@ static void *thread_current(void) { return (void *)1; }
 #include <assert.h>
 #include <errno.h>
 #include "host_barrier.h"
+#include "host_condition.h"
+#include "host_thread.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -79,8 +82,8 @@ __RECOVERY_CAP__
 #define VFS_ERR_NO_SPACE (-12)
 #define VFS_ERR_UNCERTAIN (-14)
 #define VFS_ERR_BUFFER_TOO_SMALL (-15)
-typedef struct { pthread_mutex_t native; } spinlock_t;
-typedef struct { pthread_mutex_t native; } mutex_t;
+typedef struct { host_mutex_t native; } spinlock_t;
+typedef struct { host_mutex_t native; } mutex_t;
 #define BLOCK_DEVICE_PARTITION 4
  typedef struct { u64 id, sector_count; unsigned type; bool read_only; } block_device_t;
  static block_device_t backing = { .id=41, .sector_count=1000 };
@@ -119,16 +122,16 @@ typedef struct vfs_recovery_pin {
 } vfs_recovery_pin_t;
 static vfs_mount_t mount_table[VFS_MAX_MOUNTS];
 static vfs_super_t dead_super;
-static spinlock_t vfs_metadata_lock = { PTHREAD_MUTEX_INITIALIZER };
-static mutex_t vfs_mount_lock = { PTHREAD_MUTEX_INITIALIZER };
+static spinlock_t vfs_metadata_lock = { HOST_MUTEX_INITIALIZER };
+static mutex_t vfs_mount_lock = { HOST_MUTEX_INITIALIZER };
 static vfs_recovery_pin_t *recovery_pins;
 static u32 recovery_pin_count;
 static u64 next_recovery_pin_id = 1;
 static bool device_online = true, fail_allocation;
 static bool pause_allocation, pause_finish_try, finish_try_entered;
 static host_barrier_t admission_barrier;
-static pthread_mutex_t finish_gate = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t finish_ready = PTHREAD_COND_INITIALIZER;
+static host_mutex_t finish_gate = HOST_MUTEX_INITIALIZER;
+static host_condition_t finish_ready = HOST_CONDITION_INITIALIZER;
 static unsigned destroyed, allocated, released, sync_calls;
 static void *kmalloc(size_t size) {
     if (fail_allocation) { fail_allocation = false; return NULL; }
@@ -140,25 +143,25 @@ static void *kmalloc(size_t size) {
 }
 static void kfree(void *p) { if (p) { released++; free(p); } }
 static u64 spin_lock_irqsave(spinlock_t *lock) {
-    assert(!pthread_mutex_lock(&lock->native)); return 0;
+    assert(!host_mutex_lock(&lock->native)); return 0;
 }
 static void spin_unlock_irqrestore(spinlock_t *lock, u64 flags) {
-    (void)flags; assert(!pthread_mutex_unlock(&lock->native));
+    (void)flags; assert(!host_mutex_unlock(&lock->native));
 }
-static void mutex_init(mutex_t *lock) { assert(!pthread_mutex_init(&lock->native, NULL)); }
-static bool mutex_lock(mutex_t *lock) { return !pthread_mutex_lock(&lock->native); }
+static void mutex_init(mutex_t *lock) { assert(!host_mutex_init(&lock->native)); }
+static bool mutex_lock(mutex_t *lock) { return !host_mutex_lock(&lock->native); }
 static bool mutex_try_lock(mutex_t *lock) {
     if (pause_finish_try) {
-        assert(!pthread_mutex_lock(&finish_gate));
+        assert(!host_mutex_lock(&finish_gate));
         finish_try_entered = true;
-        assert(!pthread_cond_broadcast(&finish_ready));
+        assert(!host_condition_broadcast(&finish_ready));
         while (pause_finish_try)
-            assert(!pthread_cond_wait(&finish_ready, &finish_gate));
-        assert(!pthread_mutex_unlock(&finish_gate));
+            assert(!host_condition_wait(&finish_ready, &finish_gate));
+        assert(!host_mutex_unlock(&finish_gate));
     }
-    return !pthread_mutex_trylock(&lock->native);
+    return !host_mutex_trylock(&lock->native);
 }
-static bool mutex_unlock(mutex_t *lock) { return !pthread_mutex_unlock(&lock->native); }
+static bool mutex_unlock(mutex_t *lock) { return !host_mutex_unlock(&lock->native); }
 static bool block_device_id_is_live(u64 id) {
     return __atomic_load_n(&device_online, __ATOMIC_ACQUIRE) &&
            (id == 41 || id == 42 || id == 43);
@@ -166,7 +169,7 @@ static bool block_device_id_is_live(u64 id) {
 static bool block_device_is_live(block_device_t *dev) { return dev && block_device_id_is_live(dev->id); }
 static int fake_unmount(vfs_super_t *sb) { (void)sb; destroyed++; return VFS_OK; }
 static int sync_result;
-static int fake_sync(vfs_super_t *sb) { assert(pthread_mutex_trylock(&sb->operation_lock.native) == EBUSY); sync_calls++; return sync_result; }
+static int fake_sync(vfs_super_t *sb) { assert(host_mutex_trylock(&sb->operation_lock.native) == EBUSY); sync_calls++; return sync_result; }
 static const vfs_super_ops_t ops = { fake_unmount, fake_sync };
 '''
 
@@ -174,7 +177,7 @@ suffix = r'''
 static block_device_t devices[2] = { { .id=41, .sector_count=1000 }, { .id=42, .sector_count=1000 } };
 static vfs_super_t *mounted(unsigned slot) {
     vfs_super_t *sb = calloc(1, sizeof(*sb)); assert(sb);
-    assert(!pthread_mutex_init(&sb->operation_lock.native, NULL));
+    assert(!host_mutex_init(&sb->operation_lock.native));
     sb->dev = &devices[slot]; sb->device_id = devices[slot].id;
     sb->ops = &ops; sb->state = VFS_SUPER_ACTIVE;
     mount_table[slot].active = true; mount_table[slot].sb = sb;
@@ -220,7 +223,7 @@ typedef struct { bool attached, fail, remove_device; unsigned calls; u64 id; } h
 static bool handoff_callback(vfs_super_t *sb, void *context) {
     handoff_state_t *state = context;
     vfs_recovery_pin_info_t entry = {0}; u32 count = 0;
-    assert(pthread_mutex_trylock(&sb->operation_lock.native) == EBUSY);
+    assert(host_mutex_trylock(&sb->operation_lock.native) == EBUSY);
     assert(vfs_recovery_pins_snapshot(&entry, 1, &count) == VFS_OK);
     assert(count == 1 && entry.id == state->id &&
            entry.state == VFS_RECOVERY_PIN_ACTIVE);
@@ -257,10 +260,10 @@ static void barrier_tests(void) {
     assert(!host_barrier_destroy(&reusable_barrier));
     assert(!host_barrier_init(&reusable_barrier, NULL, 2));
     barrier_worker_t first = {0}, second = {0};
-    pthread_t thread;
-    assert(!pthread_create(&thread, NULL, barrier_worker, &first));
+    host_thread_t thread;
+    assert(!host_thread_create(&thread, barrier_worker, &first));
     barrier_worker(&second);
-    assert(!pthread_join(thread, NULL));
+    assert(!host_thread_join(&thread));
     assert(first.serial + second.serial == 1000);
     assert(!host_barrier_destroy(&reusable_barrier));
 }
@@ -294,12 +297,12 @@ int main(void) {
     assert(vfs_recovery_pin_finish(id) == VFS_ERR_BUSY);
     assert(mutex_unlock(&sb->operation_lock));
     assert_snapshot(id, 41, VFS_RECOVERY_PIN_ACTIVE);
-    pthread_t first_finish, second_finish;
+    host_thread_t first_finish, second_finish;
     finish_context_t a = { id, 0 }, b = { id, 0 };
-    assert(!pthread_create(&first_finish, NULL, race_finish, &a));
-    assert(!pthread_create(&second_finish, NULL, race_finish, &b));
-    assert(!pthread_join(first_finish, NULL));
-    assert(!pthread_join(second_finish, NULL));
+    assert(!host_thread_create(&first_finish, race_finish, &a));
+    assert(!host_thread_create(&second_finish, race_finish, &b));
+    assert(!host_thread_join(&first_finish));
+    assert(!host_thread_join(&second_finish));
     assert((a.result == VFS_OK) != (b.result == VFS_OK));
     assert(a.result == VFS_OK || a.result == VFS_ERR_BUSY ||
            a.result == VFS_ERR_NOT_FOUND);
@@ -339,20 +342,20 @@ int main(void) {
     sb = mounted(0); sb->reference_count = 1;
     assert(vfs_recovery_pin_begin(sb, &id) == VFS_OK);
     assert(mutex_lock(&sb->operation_lock));
-    assert(!pthread_mutex_lock(&finish_gate)); pause_finish_try = true;
-    assert(!pthread_mutex_unlock(&finish_gate));
+    assert(!host_mutex_lock(&finish_gate)); pause_finish_try = true;
+    assert(!host_mutex_unlock(&finish_gate));
     finish_context_t overlapping = { id, 0 };
-    pthread_t overlapping_finish;
-    assert(!pthread_create(&overlapping_finish, NULL, race_finish, &overlapping));
-    assert(!pthread_mutex_lock(&finish_gate));
+    host_thread_t overlapping_finish;
+    assert(!host_thread_create(&overlapping_finish, race_finish, &overlapping));
+    assert(!host_mutex_lock(&finish_gate));
     while (!finish_try_entered)
-        assert(!pthread_cond_wait(&finish_ready, &finish_gate));
-    assert(!pthread_mutex_unlock(&finish_gate));
+        assert(!host_condition_wait(&finish_ready, &finish_gate));
+    assert(!host_mutex_unlock(&finish_gate));
     assert(vfs_recovery_pin_mark_unresolved(id) == VFS_ERR_BUSY);
-    assert(!pthread_mutex_lock(&finish_gate)); pause_finish_try = false;
-    assert(!pthread_cond_broadcast(&finish_ready));
-    assert(!pthread_mutex_unlock(&finish_gate));
-    assert(!pthread_join(overlapping_finish, NULL));
+    assert(!host_mutex_lock(&finish_gate)); pause_finish_try = false;
+    assert(!host_condition_broadcast(&finish_ready));
+    assert(!host_mutex_unlock(&finish_gate));
+    assert(!host_thread_join(&overlapping_finish));
     assert(overlapping.result == VFS_ERR_BUSY);
     assert(vfs_recovery_pin_mark_unresolved(id) == VFS_OK);
     assert(mutex_unlock(&sb->operation_lock));
@@ -373,13 +376,13 @@ int main(void) {
     /* Admission and forced detachment race under the production metadata lock.
      * A caller reference keeps the candidate superblock alive in both orders. */
     for (unsigned iteration = 0; iteration < 100; iteration++) {
-        pthread_t admit_thread, remove_thread;
+        host_thread_t admit_thread, remove_thread;
         race_context_t ctx = {0};
         sb = mounted(0); sb->reference_count = 1; ctx.sb = sb;
-        assert(!pthread_create(&admit_thread, NULL, race_admit, &ctx));
-        assert(!pthread_create(&remove_thread, NULL, race_remove, NULL));
-        assert(!pthread_join(admit_thread, NULL));
-        assert(!pthread_join(remove_thread, NULL));
+        assert(!host_thread_create(&admit_thread, race_admit, &ctx));
+        assert(!host_thread_create(&remove_thread, race_remove, NULL));
+        assert(!host_thread_join(&admit_thread));
+        assert(!host_thread_join(&remove_thread));
         assert(sb->state == VFS_SUPER_DEAD && !mount_table[0].active);
         if (ctx.result == VFS_OK) {
             assert(ctx.id != 0 && sb->reference_count == 2);
@@ -447,11 +450,11 @@ int main(void) {
     assert(!host_barrier_init(&admission_barrier, NULL, 2));
     pause_allocation = true;
     race_context_t left = { .sb = sb }, right = { .sb = other_boundary };
-    pthread_t left_thread, right_thread;
-    assert(!pthread_create(&left_thread, NULL, race_admit, &left));
-    assert(!pthread_create(&right_thread, NULL, race_admit, &right));
-    assert(!pthread_join(left_thread, NULL));
-    assert(!pthread_join(right_thread, NULL));
+    host_thread_t left_thread, right_thread;
+    assert(!host_thread_create(&left_thread, race_admit, &left));
+    assert(!host_thread_create(&right_thread, race_admit, &right));
+    assert(!host_thread_join(&left_thread));
+    assert(!host_thread_join(&right_thread));
     pause_allocation = false;
     assert(!host_barrier_destroy(&admission_barrier));
     assert((left.result == VFS_OK) != (right.result == VFS_OK));
@@ -583,8 +586,7 @@ with tempfile.TemporaryDirectory(prefix='mangrove-recovery-pin-') as directory:
     source = Path(directory) / 'recovery_pin.c'
     executable = source.with_suffix('')
     source.write_text(source_text)
-    subprocess.run([sys.argv[1] if len(sys.argv) > 1 else 'cc',
-                    '-I' + str(ROOT / 'tests/shared'), '-std=c11', '-Wall', '-Wextra', '-Werror', '-pthread',
+    subprocess.run([sys.argv[1] if len(sys.argv) > 1 else 'cc', "-I" + str(ROOT / "tests/shared"), '-std=c11', '-Wall', '-Wextra', '-Werror', *THREAD_FLAGS,
                     '-fsanitize=address,undefined', str(source), '-o',
                     str(executable)], check=True)
     subprocess.run([str(executable)], check=True, timeout=10)

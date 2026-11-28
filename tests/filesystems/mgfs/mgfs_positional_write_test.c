@@ -4,10 +4,25 @@
 #define mutex_lock fixture_mutex_lock
 #define mutex_unlock fixture_mutex_unlock
 #define vfs_check_access fixture_check_access
+#define MGFS_POSITIONAL_WRITE_FIXTURE 1
 #include "mgfs_stage_cancel_test.c"
+#undef MGFS_POSITIONAL_WRITE_FIXTURE
 #undef mutex_lock
 #undef mutex_unlock
 #undef vfs_check_access
+
+#ifdef _WIN32
+/* MinGW retains the unused production initializer COMDAT even though this
+ * fixture exercises the extracted write dispatch only. Keep the link adapter
+ * fail closed if the fixture begins to invoke filesystem registration. */
+int vfs_register_fs(vfs_fs_type_t *type)
+{
+    (void)type;
+    fputs("unexpected VFS registration in MGFS positional-write fixture\n",
+          stderr);
+    abort();
+}
+#endif
 
 static vfs_node_t file_node;
 static vfs_file_handle_t file_handle;

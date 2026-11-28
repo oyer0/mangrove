@@ -88,7 +88,8 @@ with tempfile.TemporaryDirectory(prefix='mangrove-fat32-boundary-') as temporary
         listing = subprocess.check_output([tools['mdir'], '-i', str(updated), '::'], text=True)
         assert 'KEEP' in listing and 'LARGE' not in listing and long_name not in listing, listing
         readback = directory/'readback'
-        subprocess.run([tools['mcopy'], '-i', str(updated), '::KEEP.TXT', str(readback)], check=True)
+        subprocess.run([tools['mcopy'], '-i', str(updated), '::KEEP.TXT', readback.name],
+                       cwd=directory, check=True)
         assert readback.read_bytes() == neighbor.read_bytes()
         assert hashlib.sha256(original.read_bytes()).digest() == digest
         print('Independent FAT32: large short/LFN retirement, neighbor readback, fsck and unchanged source passed.')

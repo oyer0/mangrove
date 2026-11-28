@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 CC = sys.argv[1] if len(sys.argv) > 1 else "cc"
 
 
@@ -36,8 +37,8 @@ def run(source, name):
         path = Path(tmp) / f"{name}.c"
         binary = Path(tmp) / name
         path.write_text(source)
-        subprocess.run([CC, "-std=c11", "-Wall", "-Wextra", "-Werror",
-                        "-fsanitize=address,undefined", "-pthread",
+        subprocess.run([CC, "-I" + str(ROOT / "tests/shared"), "-std=c11", "-Wall", "-Wextra", "-Werror",
+                        "-fsanitize=address,undefined", *THREAD_FLAGS,
                         str(path), "-o",
                         str(binary)], check=True)
         subprocess.run([str(binary)], check=True)
@@ -60,7 +61,9 @@ limit_define = "\n".join(
 
 prefix = r'''
 #include <assert.h>
-#include <pthread.h>
+#include "host_mutex.h"
+#include "host_condition.h"
+#include "host_thread.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -75,8 +78,8 @@ typedef enum {OBJECT_TYPE_INVALID=0, OBJECT_TYPE_PROCESS=1,
               OBJECT_TYPE_THREAD=2, OBJECT_TYPE_FILE=3} kernel_object_type_t;
 typedef struct kernel_object kernel_object_t;
 typedef struct process process_t;
-typedef struct {pthread_mutex_t native;} spinlock_t;
-typedef struct {pthread_mutex_t native;} mutex_t;
+typedef struct {host_mutex_t native;} spinlock_t;
+typedef struct {host_mutex_t native;} mutex_t;
 typedef struct {kernel_object_t *object; u32 rights; u16 generation;
                 bool active, reserved;} process_handle_slot_t;
 typedef struct {u64 offset, save_generation;} vfs_file_handle_t;
@@ -135,16 +138,16 @@ static process_handle_t closing_handle, reused_handle;
 static u64 disk_generation = 1, last_length;
 static file_object_t *active_file;
 static u64 spin_lock_irqsave(spinlock_t *lock) {
-    assert(!pthread_mutex_lock(&lock->native)); return 0;
+    assert(!host_mutex_lock(&lock->native)); return 0;
 }
 static void spin_unlock_irqrestore(spinlock_t *lock, u64 flags) {
-    (void)flags; assert(!pthread_mutex_unlock(&lock->native));
+    (void)flags; assert(!host_mutex_unlock(&lock->native));
 }
 static bool mutex_lock(mutex_t *mutex) {
-    return pthread_mutex_lock(&mutex->native)==0;
+    return host_mutex_lock(&mutex->native)==0;
 }
 static void mutex_unlock(mutex_t *mutex) {
-    assert(!pthread_mutex_unlock(&mutex->native));
+    assert(!host_mutex_unlock(&mutex->native));
 }
 static bool vmm_user_range_valid(const void *address, usize length) {
     uintptr_t start=(uintptr_t)address, base=(uintptr_t)user_bytes;
@@ -274,9 +277,9 @@ static int vfs_file_replace(vfs_file_handle_t *handle, bool write_right,
     assert(live_chunks==(length ? 1U : 0U)+
            (length+FILE_REPLACE_CHUNK_BYTES-1U)/FILE_REPLACE_CHUNK_BYTES);
     if (close_and_reuse) {
-        pthread_t closer; close_and_reuse=false;
-        assert(!pthread_create(&closer,NULL,close_worker,NULL));
-        assert(!pthread_join(closer,NULL));
+        host_thread_t closer; close_and_reuse=false;
+        assert(!host_thread_create(&closer, close_worker, NULL));
+        assert(!host_thread_join(&closer));
         assert(active_file->base.ref_count==1 &&
                closing_handle!=reused_handle && destroyed==0);
     }
@@ -306,8 +309,8 @@ int main(void) {
     process_handle_slot_t slots[PROCESS_HANDLE_SLOTS]={0};
     process.state=PROCESS_STATE_ACTIVE; process.handle_table=slots;
     process.handle_capacity=PROCESS_HANDLE_SLOTS;
-    assert(!pthread_mutex_init(&process.handle_lock.native,NULL));
-    assert(!pthread_mutex_init(&process.handle_growth_mutex.native,NULL));
+    assert(!host_mutex_init(&process.handle_lock.native));
+    assert(!host_mutex_init(&process.handle_growth_mutex.native));
     process_handle_t readonly=install_file(new_file(),OBJECT_RIGHT_READ);
     input(73);
     assert(syscall_file_replace(&process,readonly,user_bytes,73)==
@@ -424,8 +427,8 @@ int main(void) {
            !process_handle_lookup(&process,handle,OBJECT_TYPE_FILE,0));
     assert((handle & 0xffffU)==(reused_handle & 0xffffU));
     assert(process_handle_close(&process,reused_handle) && destroyed==2);
-    assert(!pthread_mutex_destroy(&process.handle_lock.native));
-    assert(!pthread_mutex_destroy(&process.handle_growth_mutex.native));
+    assert(!host_mutex_destroy(&process.handle_lock.native));
+    assert(!host_mutex_destroy(&process.handle_growth_mutex.native));
     puts("file replace syscall: production handles, chunk source, bridge and errors passed");
     return 0;
 }
@@ -441,9 +444,9 @@ libc = native_defines + r'''
 #include <stdint.h>
 typedef uint32_t mg_handle_t; typedef int64_t mg_result_t;
 typedef size_t usize;
-static unsigned long number, arg0, arg1, arg2;
-long mg_syscall(unsigned long n, unsigned long a, unsigned long b,
-                unsigned long c) {
+static uintptr_t number, arg0, arg1, arg2;
+intptr_t mg_syscall(uintptr_t n, uintptr_t a, uintptr_t b,
+                    uintptr_t c) {
     number=n; arg0=a; arg1=b; arg2=c; return MG_ERR_STALE_GENERATION;
 }
 ''' + function("libc/src/mangrove_syscall.c", "file_replace") + function(
@@ -451,7 +454,7 @@ long mg_syscall(unsigned long n, unsigned long a, unsigned long b,
 int main(void) {
     char bytes[3]={1,2,3};
     assert(file_replace(77,bytes,3)==MG_ERR_STALE_GENERATION);
-    assert(number==89 && arg0==77 && arg1==(unsigned long)bytes && arg2==3);
+    assert(number==89 && arg0==77 && arg1==(uintptr_t)bytes && arg2==3);
     assert(file_replace(77,NULL,0)==MG_ERR_STALE_GENERATION);
     assert(number==89 && arg1==0 && arg2==0);
     assert(strcmp(error_string(MG_ERR_STALE_GENERATION),"unknown error"));

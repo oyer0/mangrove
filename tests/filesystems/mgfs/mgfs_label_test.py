@@ -7,7 +7,6 @@ from pathlib import Path
 import hashlib
 import os
 import re
-import resource
 import shutil
 import struct
 import subprocess
@@ -19,9 +18,11 @@ import zlib
 from pathlib import Path as _TestPath
 import sys as _test_sys
 _test_sys.path.insert(0, str(_TestPath(__file__).resolve().parents[2] / "shared"))
+import host_resources as resource
 from host_build import dead_strip_flags
 
 ROOT = Path(__file__).resolve().parents[3]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 CC = sys.argv[1] if len(sys.argv) > 1 else 'gcc'
 ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'}
 
@@ -95,7 +96,7 @@ static int native_label(const char *text) {
     binary = directory / 'label'
     subprocess.run([CC, '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
         '-ffunction-sections', '-fdata-sections', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-        '-pthread', *dead_strip_flags(), '-I' + str(directory), '-I' + str(ROOT / 'kernel/include'),
+        *THREAD_FLAGS, *dead_strip_flags(), '-I' + str(directory), '-I' + str(ROOT / 'tests/shared'), '-I' + str(ROOT / 'kernel/include'),
         '-I' + str(ROOT / 'include'), '-idirafter', str(ROOT / 'libc/include'),
         str(ROOT / 'tests/filesystems/mgfs/mgfs_label_test.c'), str(ROOT / 'kernel/src/storage/mgfs.c'),
         str(ROOT / 'kernel/src/storage/gpt.c'), str(ROOT / 'kernel/src/block.c'),

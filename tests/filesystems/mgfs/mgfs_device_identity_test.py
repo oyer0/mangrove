@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 CC = sys.argv[1] if len(sys.argv) > 1 else "cc"
 mutex_test = ast.parse((ROOT / "tests/kernel/mutex_test.py").read_text())
 pre = next(ast.literal_eval(n.value) for n in mutex_test.body
@@ -51,9 +52,9 @@ wake = function((ROOT / "kernel/src/scheduler.c").read_text(),
                 "scheduler_mutex_wake")
 block = strip((ROOT / "kernel/src/block.c").read_text())
 block = block.replace("static mutex_t block_io_gate;",
-                      "static mutex_t block_io_gate={.state_lock=PTHREAD_MUTEX_INITIALIZER};")
+                      "static mutex_t block_io_gate={.state_lock=HOST_MUTEX_INITIALIZER};")
 block = block.replace("static spinlock_t block_registry_lock;",
-                      "static spinlock_t block_registry_lock=PTHREAD_MUTEX_INITIALIZER;")
+                      "static spinlock_t block_registry_lock=HOST_MUTEX_INITIALIZER;")
 mgfs = (ROOT / "kernel/src/storage/mgfs.c").read_text()
 fat32 = (ROOT / "kernel/src/storage/fat32.c").read_text()
 fat32_view = re.search(r"typedef struct \{[^}]+\} fat32_read_view_t;", fat32).group()
@@ -128,18 +129,18 @@ static u8 media[512 * 512];
 static unsigned read_calls,write_calls,flush_calls,last_read_sectors;
 static bool fail_read,partial_read,fail_write,partial_write,fail_flush;
 static unsigned fail_write_at;
-static pthread_mutex_t callback_lock=PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t callback_cond=PTHREAD_COND_INITIALIZER;
+static host_mutex_t callback_lock=HOST_MUTEX_INITIALIZER;
+static host_condition_t callback_cond=HOST_CONDITION_INITIALIZER;
 static bool hold_callback,callback_entered,callback_continue;
 static bool backend_read(block_device_t *d,u64 lba,u32 count,void *out)
 {
     (void)d;assert(lba+count<=512);read_calls++;last_read_sectors=count;
     if(fail_read)return false;
     if(partial_read){memcpy(out,media+lba*512,256);return false;}
-    pthread_mutex_lock(&callback_lock);
-    if(hold_callback){callback_entered=true;pthread_cond_broadcast(&callback_cond);
-        while(!callback_continue)pthread_cond_wait(&callback_cond,&callback_lock);}
-    pthread_mutex_unlock(&callback_lock);
+    host_mutex_lock(&callback_lock);
+    if(hold_callback){callback_entered=true;host_condition_broadcast(&callback_cond);
+        while(!callback_continue)host_condition_wait(&callback_cond,&callback_lock);}
+    host_mutex_unlock(&callback_lock);
     memcpy(out,media+lba*512,(usize)count*512);return true;
 }
 static bool backend_write(block_device_t *d,u64 lba,u32 count,const void *in)
@@ -149,10 +150,10 @@ static bool backend_write(block_device_t *d,u64 lba,u32 count,const void *in)
  memcpy(media+lba*512,in,(usize)count*512);return true;}
 static bool backend_flush(block_device_t *d)
 {(void)d;flush_calls++;
- pthread_mutex_lock(&callback_lock);
- if(hold_callback){callback_entered=true;pthread_cond_broadcast(&callback_cond);
-     while(!callback_continue)pthread_cond_wait(&callback_cond,&callback_lock);}
- pthread_mutex_unlock(&callback_lock);
+ host_mutex_lock(&callback_lock);
+ if(hold_callback){callback_entered=true;host_condition_broadcast(&callback_cond);
+     while(!callback_continue)host_condition_wait(&callback_cond,&callback_lock);}
+ host_mutex_unlock(&callback_lock);
  return !fail_flush;}
 static void run_mounted_filesystem_checks(block_device_t *dev,u64 id,u64 stale_id)
 {
@@ -282,7 +283,7 @@ static void wait_for_mutex_waiter(mutex_t *m)
 int main(void)
 {
     kernel_thread_t main_thread={.state=THREAD_STATE_RUNNING,
-                                  .condition=PTHREAD_COND_INITIALIZER};
+                                  .condition=HOST_CONDITION_INITIALIZER};
     self=&main_thread;
     block_device_t source={.sector_size=512,.sector_count=512,
                            .read=backend_read,.write=backend_write,
@@ -311,22 +312,22 @@ int main(void)
        retirement when the gate becomes available. */
     assert(block_io_acquire());
     read_worker_t queued={.thread={.state=THREAD_STATE_RUNNING,
-                                    .condition=PTHREAD_COND_INITIALIZER},
+                                    .condition=HOST_CONDITION_INITIALIZER},
                           .dev=dev,.id=old_id};
     fat32_fs_t removed_fat={.device_id=old_id};
     vfs_super_t removed_sb={.dev=dev,.device_id=old_id,
                             .private_data=&removed_fat};
     exfat_fs_t removed_ex={.dev=dev,.device_id=old_id};
     read_worker_t queued_fs[3]={0};
-    pthread_t thread,fs_threads[3];
-    assert(!pthread_create(&thread,NULL,read_worker,&queued));
+    host_thread_t thread,fs_threads[3];
+    assert(!host_thread_create(&thread, read_worker, &queued));
     for(unsigned i=0;i<3;i++){
         queued_fs[i].thread.state=THREAD_STATE_RUNNING;
-        pthread_cond_init(&queued_fs[i].thread.condition,NULL);
+        host_condition_init(&queued_fs[i].thread.condition);
         queued_fs[i].dev=dev;queued_fs[i].id=old_id;
         queued_fs[i].sb=&removed_sb;queued_fs[i].ex=&removed_ex;
         queued_fs[i].kind=i+1;
-        assert(!pthread_create(&fs_threads[i],NULL,read_worker,&queued_fs[i]));
+        assert(!host_thread_create(&fs_threads[i], read_worker, &queued_fs[i]));
     }
     wait_for_gate_waiters(4);
     unsigned prior_reads=read_calls,prior_writes=write_calls;
@@ -335,13 +336,13 @@ int main(void)
     assert(!mgfs_write_block(dev,old_id,2,written));
     assert(read_calls==prior_reads&&write_calls==prior_writes);
     kernel_thread_t remover={.state=THREAD_STATE_RUNNING,
-                              .condition=PTHREAD_COND_INITIALIZER};
+                              .condition=HOST_CONDITION_INITIALIZER};
     self=&remover;
     assert(!block_unregister_by_id(old_id)); /* An admitted gate owner drains. */
     self=&main_thread;
-    block_io_release();assert(!pthread_join(thread,NULL));
+    block_io_release();assert(!host_thread_join(&thread));
     for(unsigned i=0;i<3;i++){
-        assert(!pthread_join(fs_threads[i],NULL));
+        assert(!host_thread_join(&fs_threads[i]));
         assert(!queued_fs[i].result);
     }
     assert(!queued.result&&read_calls==prior_reads&&write_calls==prior_writes);
@@ -370,17 +371,17 @@ int main(void)
        cannot reclaim its backing while the callback owns the gate. */
     hold_callback=true;callback_entered=callback_continue=false;
     read_worker_t active={.thread={.state=THREAD_STATE_RUNNING,
-                                    .condition=PTHREAD_COND_INITIALIZER},
+                                    .condition=HOST_CONDITION_INITIALIZER},
                           .dev=dev,.id=dev->id};
-    assert(!pthread_create(&thread,NULL,read_worker,&active));
-    pthread_mutex_lock(&callback_lock);
-    while(!callback_entered)pthread_cond_wait(&callback_cond,&callback_lock);
-    pthread_mutex_unlock(&callback_lock);
+    assert(!host_thread_create(&thread, read_worker, &active));
+    host_mutex_lock(&callback_lock);
+    while(!callback_entered)host_condition_wait(&callback_cond,&callback_lock);
+    host_mutex_unlock(&callback_lock);
     assert(block_device_mark_gone(dev->id));
     assert(!block_unregister_by_id(dev->id));
-    pthread_mutex_lock(&callback_lock);callback_continue=true;
-    pthread_cond_broadcast(&callback_cond);pthread_mutex_unlock(&callback_lock);
-    assert(!pthread_join(thread,NULL));assert(!active.result);
+    host_mutex_lock(&callback_lock);callback_continue=true;
+    host_condition_broadcast(&callback_cond);host_mutex_unlock(&callback_lock);
+    assert(!host_thread_join(&thread));assert(!active.result);
     hold_callback=false;assert(block_unregister_by_id(dev->id));
 
     /* An admitted flush owns the same gate and can finish while removal
@@ -388,36 +389,36 @@ int main(void)
     assert(block_register(&source));dev=block_get_device(0);
     hold_callback=true;callback_entered=callback_continue=false;
     read_worker_t active_flush={.thread={.state=THREAD_STATE_RUNNING,
-                                         .condition=PTHREAD_COND_INITIALIZER},
+                                         .condition=HOST_CONDITION_INITIALIZER},
                                 .dev=dev,.id=dev->id,.kind=3};
-    assert(!pthread_create(&thread,NULL,read_worker,&active_flush));
-    pthread_mutex_lock(&callback_lock);
-    while(!callback_entered)pthread_cond_wait(&callback_cond,&callback_lock);
-    pthread_mutex_unlock(&callback_lock);
+    assert(!host_thread_create(&thread, read_worker, &active_flush));
+    host_mutex_lock(&callback_lock);
+    while(!callback_entered)host_condition_wait(&callback_cond,&callback_lock);
+    host_mutex_unlock(&callback_lock);
     assert(block_device_mark_gone(dev->id));
     assert(!block_unregister_by_id(dev->id));
-    pthread_mutex_lock(&callback_lock);callback_continue=true;
-    pthread_cond_broadcast(&callback_cond);pthread_mutex_unlock(&callback_lock);
-    assert(!pthread_join(thread,NULL));assert(!active_flush.result);
+    host_mutex_lock(&callback_lock);callback_continue=true;
+    host_condition_broadcast(&callback_cond);host_mutex_unlock(&callback_lock);
+    assert(!host_thread_join(&thread));assert(!active_flush.result);
     hold_callback=false;assert(block_unregister_by_id(dev->id));
 
     /* Production VFS lock entry rejects a caller that wakes after loss. */
     vfs_super_t sb={0};mutex_init(&sb.operation_lock);
     assert(mutex_lock(&sb.operation_lock));atomic_store(&super_live,true);
     lock_worker_t blocked={.thread={.state=THREAD_STATE_RUNNING,
-                                     .condition=PTHREAD_COND_INITIALIZER},
+                                     .condition=HOST_CONDITION_INITIALIZER},
                            .sb=&sb,.node=false};
-    assert(!pthread_create(&thread,NULL,lock_worker,&blocked));
+    assert(!host_thread_create(&thread, lock_worker, &blocked));
     wait_for_mutex_waiter(&sb.operation_lock);atomic_store(&super_live,false);
-    assert(mutex_unlock(&sb.operation_lock));assert(!pthread_join(thread,NULL));
+    assert(mutex_unlock(&sb.operation_lock));assert(!host_thread_join(&thread));
     assert(!blocked.result);
     assert(mutex_lock(&sb.operation_lock));atomic_store(&super_live,true);
     blocked=(lock_worker_t){.thread={.state=THREAD_STATE_RUNNING,
-                                    .condition=PTHREAD_COND_INITIALIZER},
+                                    .condition=HOST_CONDITION_INITIALIZER},
                             .sb=&sb,.node=true};
-    assert(!pthread_create(&thread,NULL,lock_worker,&blocked));
+    assert(!host_thread_create(&thread, lock_worker, &blocked));
     wait_for_mutex_waiter(&sb.operation_lock);atomic_store(&super_live,false);
-    assert(mutex_unlock(&sb.operation_lock));assert(!pthread_join(thread,NULL));
+    assert(mutex_unlock(&sb.operation_lock));assert(!host_thread_join(&thread));
     assert(!blocked.result&&node_releases==1);
     puts("Filesystem identity: bound FAT32/exFAT/MGFS I/O, slot reuse, failures, removal races and VFS wake checks passed");
 }
@@ -435,11 +436,21 @@ source = (pre + types + header + fixture + wake + mutex + block +
                     ("exfat_read", "exfat_write", "exfat_sync")) +
           "\n#undef __atomic_store_n\n" + function(vfs, "vfs_super_operation_lock") +
           function(vfs, "vfs_node_operation_begin") + test)
+source = source.replace("#include <sched.h>", "")
+source = source.replace("sched_yield()", "host_thread_yield()")
+source = source.replace("#include <pthread.h>", '#include "host_mutex.h"\n#include "host_condition.h"\n#include "host_thread.h"')
+for old, new in (("pthread_mutex_t", "host_mutex_t"), ("PTHREAD_MUTEX_INITIALIZER", "HOST_MUTEX_INITIALIZER"), ("pthread_mutex_lock", "host_mutex_lock"), ("pthread_mutex_trylock", "host_mutex_trylock"), ("pthread_mutex_unlock", "host_mutex_unlock"), ("pthread_mutex_init", "host_mutex_init"), ("pthread_mutex_destroy", "host_mutex_destroy"), ("pthread_cond_t", "host_condition_t"), ("PTHREAD_COND_INITIALIZER", "HOST_CONDITION_INITIALIZER"), ("pthread_cond_wait", "host_condition_wait"), ("pthread_cond_signal", "host_condition_signal"), ("pthread_cond_broadcast", "host_condition_broadcast"), ("pthread_t", "host_thread_t")):
+    source = source.replace(old, new)
+source = re.sub(r"host_mutex_init\(([^,()]+),\s*NULL\)", r"host_mutex_init(\1)", source)
+source = re.sub(r"host_condition_init\(([^,()]+),\s*NULL\)", r"host_condition_init(\1)", source)
+source = re.sub(r"pthread_create\(\s*(&[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]+\])?)\s*,\s*NULL\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*([^()]*)\)", r"host_thread_create(\1, \2, \3)", source)
+source = re.sub(r"pthread_join\(\s*([A-Za-z_][A-Za-z0-9_]*(?:\[[^]]+\])?)\s*,\s*NULL\s*\)", r"host_thread_join(&\1)", source)
 with tempfile.TemporaryDirectory(prefix="mangrove-mgfs-identity-") as directory:
     path = Path(directory) / "test.c"
     exe = Path(directory) / "test"
     path.write_text(source)
-    subprocess.run([CC, "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread",
+    subprocess.run([CC, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                    "-I" + str(ROOT / "tests/shared"), *THREAD_FLAGS,
                     "-fsanitize=address,undefined", str(path), "-o", str(exe)],
                    check=True)
     subprocess.run([str(exe)], check=True, timeout=30)

@@ -5,14 +5,32 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <pthread.h>
-#include <sched.h>
+#include "host_mutex.h"
+#include "host_condition.h"
+#include "host_thread.h"
+#include <identity.h>
+#include <mutex.h>
 #include <scheduler.h>
+#include <timer.h>
 #include <ipc.h>
 #include <mg/storage.h>
 #include <mangrove_errors.h>
 #include "../../../kernel/src/vfs.c"
 #include "../../../kernel/src/storage/format.c"
+
+#ifdef _WIN32
+/* MinGW's PE linker retains some unused production sections that ELF dead
+ * stripping removes. These dependencies are outside the label fixture's
+ * exercised paths; fail closed if a linked-away path is reached. */
+bool identity_credentials_is_admin(const process_credentials_t *credentials)
+{ (void)credentials; abort(); }
+bool identity_registry_lookup_uid(mg_uid_t uid, user_identity_t *identity)
+{ (void)uid; (void)identity; abort(); }
+u64 timer_uptime_ms(void) { abort(); }
+bool scheduler_sleep(u64 milliseconds) { (void)milliseconds; abort(); }
+int mutex_lock_deferred(mutex_t *mutex) { (void)mutex; abort(); }
+void mutex_cancel_waiter(struct kernel_thread *thread) { (void)thread; abort(); }
+#endif
 
 extern int mgfs_init(void);
 static _Thread_local kernel_thread_t caller;
@@ -23,7 +41,7 @@ static bool cancel_lock;
 kernel_thread_t *thread_current(void) { return &caller; }
 void spinlock_init(spinlock_t *lock) { lock->value = 0; }
 u64 spin_lock_irqsave(spinlock_t *lock)
-{ while (__atomic_exchange_n(&lock->value, 1, __ATOMIC_ACQUIRE)) sched_yield(); return 0; }
+{ while (__atomic_exchange_n(&lock->value, 1, __ATOMIC_ACQUIRE)) host_thread_yield(); return 0; }
 void spin_unlock_irqrestore(spinlock_t *lock, u64 flags)
 { assert(!flags); __atomic_store_n(&lock->value, 0, __ATOMIC_RELEASE); }
 void mutex_init(mutex_t *lock) { memset(lock, 0, sizeof(*lock)); }
@@ -49,7 +67,7 @@ bool mutex_lock(mutex_t *lock)
     if (cancel_lock && recovery_pins && lock == &recovery_pins->sb->operation_lock) {
         cancel_lock = false; return false;
     }
-    while (!mutex_try_lock(lock)) sched_yield();
+    while (!mutex_try_lock(lock)) host_thread_yield();
     return true;
 }
 bool mutex_unlock(mutex_t *lock)
@@ -98,15 +116,15 @@ static usize partial_bytes;
 static bool drop_write, corrupt_readback, remove_write;
 static bool ordinary_mode;
 static bool replace_dispatch;
-static pthread_mutex_t pause_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t pause_condition = PTHREAD_COND_INITIALIZER;
+static host_mutex_t pause_lock = HOST_MUTEX_INITIALIZER;
+static host_condition_t pause_condition = HOST_CONDITION_INITIALIZER;
 static bool pause_write, pause_read, paused, resume_writer;
 static void pause_callback(void)
 {
-    assert(!pthread_mutex_lock(&pause_lock)); paused = true;
-    assert(!pthread_cond_broadcast(&pause_condition));
-    while (!resume_writer) assert(!pthread_cond_wait(&pause_condition, &pause_lock));
-    assert(!pthread_mutex_unlock(&pause_lock));
+    assert(!host_mutex_lock(&pause_lock)); paused = true;
+    assert(!host_condition_broadcast(&pause_condition));
+    while (!resume_writer) assert(!host_condition_wait(&pause_condition, &pause_lock));
+    assert(!host_mutex_unlock(&pause_lock));
 }
 static bool read_media(block_device_t *dev,u64 lba,u32 count,void *out)
 {
@@ -258,15 +276,15 @@ static void *finish_worker(void *opaque)
 { finish_argument_t *arg = opaque; arg->result = vfs_recovery_pin_finish_handoff(arg->pin); return NULL; }
 static void wait_paused(void)
 {
-    assert(!pthread_mutex_lock(&pause_lock));
-    while (!paused) assert(!pthread_cond_wait(&pause_condition,&pause_lock));
-    assert(!pthread_mutex_unlock(&pause_lock));
+    assert(!host_mutex_lock(&pause_lock));
+    while (!paused) assert(!host_condition_wait(&pause_condition,&pause_lock));
+    assert(!host_mutex_unlock(&pause_lock));
 }
-static void resume_paused(pthread_t thread)
+static void resume_paused(host_thread_t thread)
 {
-    assert(!pthread_mutex_lock(&pause_lock)); resume_writer = true;
-    assert(!pthread_cond_broadcast(&pause_condition)); assert(!pthread_mutex_unlock(&pause_lock));
-    assert(!pthread_join(thread,NULL));
+    assert(!host_mutex_lock(&pause_lock)); resume_writer = true;
+    assert(!host_condition_broadcast(&pause_condition)); assert(!host_mutex_unlock(&pause_lock));
+    assert(!host_thread_join(&thread));
 }
 
 static void registration_lifetime(void)
@@ -316,8 +334,8 @@ int main(int argc,char **argv)
         vfs_node_t *root = vfs_get_root_node(); pin_super = root->super;
         assert(vfs_super_retain(pin_super));
         pause_pin = true;
-        pthread_t thread; int result;
-        assert(!pthread_create(&thread,NULL,pin_worker,&result)); wait_paused();
+        host_thread_t thread; int result;
+        assert(!host_thread_create(&thread, pin_worker, &result)); wait_paused();
         assert(block_unregister_by_id(source.id));
         resume_paused(thread); pause_pin = false;
         assert(result == VFS_ERR_DEVICE_GONE && !pin_count());
@@ -328,8 +346,8 @@ int main(int argc,char **argv)
     }
     if (!strcmp(mode,"pending")) {
         pause_read = true;
-        pthread_t thread; int result;
-        assert(!pthread_create(&thread,NULL,mount_worker,&result)); wait_paused();
+        host_thread_t thread; int result;
+        assert(!host_thread_create(&thread, mount_worker, &result)); wait_paused();
         assert(vfs_registration_retained(source.id) && pending_mount.active);
         assert(!block_unregister_by_id(source.id));
         resume_paused(thread); pause_read = false;
@@ -370,7 +388,7 @@ int main(int argc,char **argv)
         assert(storage_mutation_begin());
         assert(vfs_recovery_private_begin(device,source.id,&owner_ops,handoff,NULL,&owner,&arg.pin) == VFS_OK);
         storage_mutation_end(); pause_handoff = true;
-        pthread_t thread; assert(!pthread_create(&thread,NULL,finish_worker,&arg)); wait_paused();
+        host_thread_t thread; assert(!host_thread_create(&thread, finish_worker, &arg)); wait_paused();
         assert(!block_unregister_by_id(source.id) && vfs_registration_retained(source.id));
         resume_paused(thread); assert(arg.result == VFS_OK && !pin_count());
         vfs_recovery_private_release(owner);
@@ -423,11 +441,11 @@ int main(int argc,char **argv)
     }
     if (!strcmp(mode,"concurrent")) {
         pause_write = true;
-        pthread_t thread; int result;
-        assert(!pthread_create(&thread,NULL,worker,&result));
-        assert(!pthread_mutex_lock(&pause_lock));
-        while (!paused) assert(!pthread_cond_wait(&pause_condition,&pause_lock));
-        assert(!pthread_mutex_unlock(&pause_lock));
+        host_thread_t thread; int result;
+        assert(!host_thread_create(&thread, worker, &result));
+        assert(!host_mutex_lock(&pause_lock));
+        while (!paused) assert(!host_condition_wait(&pause_condition,&pause_lock));
+        assert(!host_mutex_unlock(&pause_lock));
         assert(pin_count() == 1 && vfs_format_preflight(device) == VFS_ERR_BUSY);
         assert(storage_set_filesystem_label_for_id(device,source.id,"mgfs","RACE") == VFS_ERR_BUSY);
         assert(storage_format_filesystem_for_id(device,source.id,"mgfs") == VFS_ERR_BUSY);
@@ -436,9 +454,9 @@ int main(int argc,char **argv)
         assert(!block_unregister_by_id(source.id)); /* Offline immediately; active callback still drains. */
         block_device_t duplicate = source; duplicate.registered = false;
         assert(!block_register(&duplicate));
-        assert(!pthread_mutex_lock(&pause_lock)); resume_writer = true;
-        assert(!pthread_cond_broadcast(&pause_condition)); assert(!pthread_mutex_unlock(&pause_lock));
-        assert(!pthread_join(thread,NULL) && result == VFS_ERR_UNCERTAIN);
+        assert(!host_mutex_lock(&pause_lock)); resume_writer = true;
+        assert(!host_condition_broadcast(&pause_condition)); assert(!host_mutex_unlock(&pause_lock));
+        assert(!host_thread_join(&thread) && result == VFS_ERR_UNCERTAIN);
         retained(); puts("CONCURRENT active owner retained through removal and competing management"); goto done;
     }
     if (!strcmp(mode,"exhaust")) {

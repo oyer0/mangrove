@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Complete production VFS/selected filesystem; pthread transport models interleavings.
+/* Complete production VFS/selected filesystem; host threads model interleavings.
  * No host scheduler, IRQ, DMA or media-equivalence qualification is implied. */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
-#include <pthread.h>
+#include "host_mutex.h"
+#include "host_condition.h"
+#include "host_thread.h"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -39,27 +41,27 @@ static int native_snapshot(vfs_file_handle_t *file,char *data,usize capacity,mg_
 }
 
 /* MFQS's single-threaded heap provider remains unchanged. Serialize its host
- * bookkeeping for this pthread-only interleaving fixture. */
+ * bookkeeping for this host-thread interleaving fixture. */
 extern void *mfqs_kmalloc(usize);
 extern void mfqs_kfree(void *);
 extern bool mfqs_mfqs_heap_contains(const void *);
-static pthread_mutex_t allocation_lock=PTHREAD_MUTEX_INITIALIZER;
+static host_mutex_t allocation_lock=HOST_MUTEX_INITIALIZER;
 void *kmalloc(usize bytes)
-{ assert(!pthread_mutex_lock(&allocation_lock));void *p=mfqs_kmalloc(bytes);assert(!pthread_mutex_unlock(&allocation_lock));return p; }
+{ assert(!host_mutex_lock(&allocation_lock));void *p=mfqs_kmalloc(bytes);assert(!host_mutex_unlock(&allocation_lock));return p; }
 void kfree(void *p)
-{ assert(!pthread_mutex_lock(&allocation_lock));mfqs_kfree(p);assert(!pthread_mutex_unlock(&allocation_lock)); }
+{ assert(!host_mutex_lock(&allocation_lock));mfqs_kfree(p);assert(!host_mutex_unlock(&allocation_lock)); }
 bool mfqs_heap_contains(const void *p)
-{ assert(!pthread_mutex_lock(&allocation_lock));bool found=mfqs_mfqs_heap_contains(p);assert(!pthread_mutex_unlock(&allocation_lock));return found; }
+{ assert(!host_mutex_lock(&allocation_lock));bool found=mfqs_mfqs_heap_contains(p);assert(!host_mutex_unlock(&allocation_lock));return found; }
 
-static pthread_mutex_t maps_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t spin = PTHREAD_MUTEX_INITIALIZER;
-static struct { mutex_t *key; pthread_mutex_t value; } maps[128];
+static host_mutex_t maps_lock = HOST_MUTEX_INITIALIZER;
+static host_mutex_t spin = HOST_MUTEX_INITIALIZER;
+static struct { mutex_t *key; host_mutex_t value; } maps[128];
 static _Thread_local char thread_identity;
 static _Thread_local bool mutator_thread, cancel_admission, no_thread_identity, counted_wait;
 struct kernel_thread *thread_current(void) { return no_thread_identity ? NULL : (void *)&thread_identity; }
 static vfs_super_t *super;
-static pthread_mutex_t control = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+static host_mutex_t control = HOST_MUTEX_INITIALIZER;
+static host_condition_t changed = HOST_CONDITION_INITIALIZER;
 static bool armed, paused, resume_mutator;
 static unsigned attempts, finished;
 static int mutation_result, expected_error;
@@ -73,45 +75,47 @@ static u32 copy_source(void *context, u64 offset, u8 *out, u32 count)
   if (offset > sizeof(text)-1 || count > sizeof(text)-1-offset) return 0;
   memcpy(out,text+offset,count);return count; }
 
-static pthread_mutex_t *native(mutex_t *key)
+static host_mutex_t *native(mutex_t *key)
 {
-    assert(!pthread_mutex_lock(&maps_lock));
+    assert(!host_mutex_lock(&maps_lock));
     unsigned i;
     for (i = 0; i < 128; i++) if (!maps[i].key || maps[i].key == key) break;
     assert(i < 128);
     if (!maps[i].key) {
-        pthread_mutexattr_t attr;
-        assert(!pthread_mutexattr_init(&attr));
-        assert(!pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_ERRORCHECK));
-        assert(!pthread_mutex_init(&maps[i].value, &attr));
-        assert(!pthread_mutexattr_destroy(&attr));
+        assert(!host_mutex_init(&maps[i].value));
         maps[i].key = key;
     }
-    assert(!pthread_mutex_unlock(&maps_lock));
+    assert(!host_mutex_unlock(&maps_lock));
     return &maps[i].value;
 }
 void mutex_init(mutex_t *m) { memset(m, 0, sizeof(*m)); }
 bool mutex_try_lock(mutex_t *m)
 {
-    if (pthread_mutex_trylock(native(m))) return false;
+    if (host_mutex_trylock(native(m))) return false;
     __atomic_store_n(&m->owner,thread_current(),__ATOMIC_RELEASE); return true;
 }
 bool mutex_lock(mutex_t *m)
 {
     if (super && m == &super->operation_guard && cancel_admission) return false;
-    pthread_mutex_t *value=native(m);
-    int result=pthread_mutex_trylock(value);
+    /* The original POSIX fixture used ERRORCHECK native mutexes so a
+     * same-thread reacquisition failed instead of blocking. Preserve that
+     * contract on hosts whose native exclusive mutexes do not report it. */
+    struct kernel_thread *current = thread_current();
+    if (current && __atomic_load_n(&m->owner, __ATOMIC_ACQUIRE) == current)
+        return false;
+    host_mutex_t *value=native(m);
+    int result=host_mutex_trylock(value);
     if(result==EBUSY) {
         if(super) {
-            assert(!pthread_mutex_lock(&control));
+            assert(!host_mutex_lock(&control));
             /* Count actual mutex contention, not an unlocked observation of
              * the debug owner field (which has a publication window). */
             if(paused && !mutator_thread && !counted_wait) {
-                attempts++;counted_wait=true;pthread_cond_broadcast(&changed);
+                attempts++;counted_wait=true;host_condition_broadcast(&changed);
             }
-            assert(!pthread_mutex_unlock(&control));
+            assert(!host_mutex_unlock(&control));
         }
-        result=pthread_mutex_lock(value);
+        result=host_mutex_lock(value);
     }
     if(result)return false;
     __atomic_store_n(&m->owner,thread_current(),__ATOMIC_RELEASE);return true;
@@ -120,31 +124,29 @@ bool mutex_unlock(mutex_t *m)
 {
     if (__atomic_load_n(&m->owner,__ATOMIC_ACQUIRE) != thread_current()) return false;
     __atomic_store_n(&m->owner,NULL,__ATOMIC_RELEASE);
-    assert(!pthread_mutex_unlock(native(m)));
+    assert(!host_mutex_unlock(native(m)));
     if (super && m == &super->operation_lock && mutator_thread) {
-        assert(!pthread_mutex_lock(&control));
+        assert(!host_mutex_lock(&control));
         if (armed) {
             armed = false; paused = true;
-            pthread_cond_broadcast(&changed);
-            while (!resume_mutator) assert(!pthread_cond_wait(&changed, &control));
+            host_condition_broadcast(&changed);
+            while (!resume_mutator) assert(!host_condition_wait(&changed, &control));
             paused = false;
         }
-        assert(!pthread_mutex_unlock(&control));
+        assert(!host_mutex_unlock(&control));
     }
     return true;
 }
 void spinlock_init(spinlock_t *lock) { lock->value = 0; }
 u64 spin_lock_irqsave(spinlock_t *lock)
-{ assert(!pthread_mutex_lock(&spin)); assert(!lock->value); lock->value = 1; return 0; }
+{ assert(!host_mutex_lock(&spin)); assert(!lock->value); lock->value = 1; return 0; }
 void spin_unlock_irqrestore(spinlock_t *lock, u64 flags)
-{ assert(!flags && lock->value); lock->value = 0; assert(!pthread_mutex_unlock(&spin)); }
+{ assert(!flags && lock->value); lock->value = 0; assert(!host_mutex_unlock(&spin)); }
 
 static void wait_for(bool *condition, unsigned count)
 {
-    struct timespec deadline;
-    assert(!clock_gettime(CLOCK_REALTIME, &deadline)); deadline.tv_sec += 10;
     while (condition ? !*condition : attempts < count) {
-        int result=pthread_cond_timedwait(&changed,&control,&deadline);
+        int result=host_condition_wait(&changed,&control);
         if(result)fprintf(stderr,"handoff wait operation=%s paused=%u attempts=%u finished=%u mutation=%d armed=%u\n",operation,paused,attempts,finished,mutation_result,armed);
         assert(!result);
     }
@@ -213,11 +215,11 @@ static void *observe(void *argument)
         error=vfs_file_append_lines(queued_history,"queued line\n",12,64,0,&state);
 #endif
     }
-    assert(!pthread_mutex_lock(&control));
+    assert(!host_mutex_lock(&control));
     if (error != expected_error) fprintf(stderr, "reader %u error=%d expected=%d\n", kind, error, expected_error);
     assert(error == expected_error);
     finished++;
-    assert(!pthread_mutex_unlock(&control));
+    assert(!host_mutex_unlock(&control));
     return NULL;
 }
 
@@ -241,15 +243,15 @@ int main(int argc, char **argv)
 #if defined(TEST_FAT32) || defined(TEST_EXFAT)
     if(!strcmp(argv[2],"legacy-fat-control")) {
         super->serialize_handoff=false;operation="replace";armed=true;
-        pthread_t writer;assert(!pthread_create(&writer,NULL,mutate,NULL));
-        assert(!pthread_mutex_lock(&control));wait_for(&paused,0);
-        assert(!pthread_mutex_unlock(&control));
+        host_thread_t writer;assert(!host_thread_create(&writer, mutate, NULL));
+        assert(!host_mutex_lock(&control));wait_for(&paused,0);
+        assert(!host_mutex_unlock(&control));
         mg_file_lines_state_t facts;char data[8193];u64 bytes=99;
         assert(native_snapshot(reader,data,sizeof(data),&facts)==VFS_ERR_UNCERTAIN);
         assert(vfs_file_read_status(reader,1,data,&bytes)==VFS_ERR_UNCERTAIN && !bytes);
-        assert(!pthread_mutex_lock(&control));resume_mutator=true;
-        pthread_cond_broadcast(&changed);assert(!pthread_mutex_unlock(&control));
-        assert(!pthread_join(writer,NULL) && mutation_result==VFS_OK);
+        assert(!host_mutex_lock(&control));resume_mutator=true;
+        host_condition_broadcast(&changed);assert(!host_mutex_unlock(&control));
+        assert(!host_thread_join(&writer) && mutation_result==VFS_OK);
         assert(vfs_file_read_status(reader,1,data,&bytes)==VFS_OK && bytes==1 && (u8)data[0]==0x7f);
         puts(TEST_BACKEND " resolved-handoff control: confirmed mutation exposes false UNCERTAIN without admission");
         vfs_close(reader);vfs_close(history);vfs_close(queued_history);mfqs_media_close();return 0;
@@ -311,16 +313,16 @@ int main(int argc, char **argv)
          * filesystem admission still exposes the historical read window. */
         operation="write";
         super->serialize_handoff=false; armed=true;
-        pthread_t writer; assert(!pthread_create(&writer,NULL,mutate,NULL));
-        assert(!pthread_mutex_lock(&control)); wait_for(&paused,0);
-        assert(!pthread_mutex_unlock(&control));
+        host_thread_t writer; assert(!host_thread_create(&writer, mutate, NULL));
+        assert(!host_mutex_lock(&control)); wait_for(&paused,0);
+        assert(!host_mutex_unlock(&control));
         vfs_node_t *node=NULL; u8 byte=0;
         int premature = vfs_lookup("/core/deviced",&node);
         assert(premature==VFS_ERR_IO);
         assert(vfs_file_read(reader,1,&byte)==0);
-        assert(!pthread_mutex_lock(&control)); resume_mutator=true;
-        pthread_cond_broadcast(&changed); assert(!pthread_mutex_unlock(&control));
-        assert(!pthread_join(writer,NULL)); assert(mutation_result==VFS_OK);
+        assert(!host_mutex_lock(&control)); resume_mutator=true;
+        host_condition_broadcast(&changed); assert(!host_mutex_unlock(&control));
+        assert(!host_thread_join(&writer)); assert(mutation_result==VFS_OK);
         assert(vfs_file_read(reader,1,&byte)==1 && byte==0x7f);
         puts("MGFS handoff negative control: absent admission exposes premature IO and legacy count-only EOF");
         release_cwd();mfqs_media_close(); return 0;
@@ -328,15 +330,15 @@ int main(int argc, char **argv)
     expected_error = !strcmp(argv[2], "failed-handoff") ? VFS_ERR_UNCERTAIN :
                      !strcmp(argv[2], "removal") ? VFS_ERR_DEVICE_GONE : VFS_OK;
     armed = true;
-    pthread_t writer, readers[5];
-    assert(!pthread_create(&writer, NULL, mutate, NULL));
-    assert(!pthread_mutex_lock(&control)); wait_for(&paused, 0);
+    host_thread_t writer, readers[5];
+    assert(!host_thread_create(&writer, mutate, NULL));
+    assert(!host_mutex_lock(&control)); wait_for(&paused, 0);
     assert(finished == 0);
     assert(!vfs_super_operation_guard_release(super)); /* wrong owner */
     vfs_recovery_pin_info_t pin; u32 pins = 0;
     assert(vfs_recovery_pins_snapshot(&pin, 1, &pins) == VFS_OK && pins == 1);
     assert(vfs_recovery_pin_finish_handoff(pin.id) == VFS_ERR_BUSY);
-    for (unsigned i = 0; i < 5; i++) assert(!pthread_create(&readers[i], NULL, observe, (void *)(uintptr_t)i));
+    for (unsigned i = 0; i < 5; i++) assert(!host_thread_create(&readers[i], observe, (void *)(uintptr_t)i));
     wait_for(NULL, 5); assert(finished == 0);
     if (!strcmp(argv[2], "failed-handoff")) {
 #if defined(TEST_FAT32)
@@ -354,10 +356,10 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[2], "removal")) {
         mfqs_device()->online = false; vfs_device_removed(mfqs_device());
     } else assert(!strcmp(argv[2], "success"));
-    resume_mutator = true; pthread_cond_broadcast(&changed);
-    assert(!pthread_mutex_unlock(&control));
-    assert(!pthread_join(writer, NULL));
-    for (unsigned i = 0; i < 5; i++) assert(!pthread_join(readers[i], NULL));
+    resume_mutator = true; host_condition_broadcast(&changed);
+    assert(!host_mutex_unlock(&control));
+    assert(!host_thread_join(&writer));
+    for (unsigned i = 0; i < 5; i++) assert(!host_thread_join(&readers[i]));
     assert(finished == 5 && !super->operation_guard_owner);
     assert(vfs_recovery_pins_snapshot(&pin, 1, &pins) == VFS_OK);
     bool retained=!strcmp(argv[2],"failed-handoff");

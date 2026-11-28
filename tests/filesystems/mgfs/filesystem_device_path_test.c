@@ -6,6 +6,67 @@
 #define X250_BOOT_TRACE 1
 #include "../../../boot/src/filesystem.c"
 
+/* These branches are unreachable in this focused fixture. Keep explicit
+ * failure stubs for PE linkers that retain unreferenced function sections. */
+void console_write(const CHAR16 *text)
+{
+    (void)text;
+    assert(0);
+}
+
+void console_write_hex(u64 value)
+{
+    (void)value;
+    assert(0);
+}
+
+EFI_STATUS mgfs_boot_init(MGFS_BOOT_FS *fs, EFI_BOOT_SERVICES *boot_services,
+                          EFI_BLOCK_IO_PROTOCOL *block_io, u64 media_id,
+                          u64 partition_start, u64 partition_blocks)
+{
+    (void)fs; (void)boot_services; (void)block_io; (void)media_id;
+    (void)partition_start; (void)partition_blocks;
+    assert(0);
+    return EFI_UNSUPPORTED;
+}
+
+EFI_STATUS mgfs_boot_open(MGFS_BOOT_FS *fs, const char *path,
+                          MGFS_BOOT_FILE *file)
+{
+    (void)fs; (void)path; (void)file;
+    assert(0);
+    return EFI_UNSUPPORTED;
+}
+
+EFI_STATUS mgfs_boot_read(MGFS_BOOT_FILE *file, void *buffer,
+                          usize *buffer_size)
+{
+    (void)file; (void)buffer; (void)buffer_size;
+    assert(0);
+    return EFI_UNSUPPORTED;
+}
+
+EFI_STATUS mgfs_boot_seek(MGFS_BOOT_FILE *file, u64 position)
+{
+    (void)file; (void)position;
+    assert(0);
+    return EFI_UNSUPPORTED;
+}
+
+EFI_STATUS memory_allocate(EFI_MEMORY_TYPE type, usize size, void **buffer)
+{
+    (void)type; (void)size; (void)buffer;
+    assert(0);
+    return EFI_UNSUPPORTED;
+}
+
+EFI_STATUS memory_free(void *buffer)
+{
+    (void)buffer;
+    assert(0);
+    return EFI_UNSUPPORTED;
+}
+
 static bool diagnostic_leave_untouched;
 static EFI_DISK_IO_PROTOCOL diagnostic_disk_io;
 static bool diagnostic_disk_io_leave_untouched;

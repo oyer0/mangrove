@@ -14,7 +14,18 @@ class Unavailable(RuntimeError):
 
 def external_tools(backend):
     suffix = "fat" if backend == "fat32" else "exfat"
-    search = os.environ.get("PATH", "") + os.pathsep + "/usr/sbin"
+    search_paths = []
+    configured = os.environ.get("MANGROVE_EXFAT_TOOLS_BIN")
+    if configured:
+        search_paths.append(configured)
+    # Make and the PowerShell entry point both use this repository-local
+    # default. Resolve it here too so direct Python test runs discover the
+    # same independently built formatter/checker without a global PATH edit.
+    local_tools = Path(__file__).resolve().parents[3] / "build" / "windows-exfat" / "bin"
+    if os.name == "nt" and local_tools.is_dir():
+        search_paths.append(str(local_tools))
+    search_paths.extend((os.environ.get("PATH", ""), "/usr/sbin"))
+    search = os.pathsep.join(path for path in search_paths if path)
     result = {key: shutil.which(name, path=search) for key, name in
               (("formatter", "mkfs." + suffix), ("checker", "fsck." + suffix))}
     missing = [key for key, value in result.items() if not value]

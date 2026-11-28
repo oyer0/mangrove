@@ -8,6 +8,7 @@ import tempfile
 import sys
 
 root = Path(__file__).resolve().parents[3]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 source = (root / "kernel/src/vfs.c").read_text()
 
 
@@ -29,7 +30,9 @@ fixture = r'''
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <pthread.h>
+#include "host_mutex.h"
+#include "host_condition.h"
+#include "host_thread.h"
 typedef uint64_t u64;
 typedef struct vfs_super vfs_super_t;
 typedef struct vfs_node vfs_node_t;
@@ -39,13 +42,13 @@ struct vfs_node {vfs_super_t *super; vfs_node_t *next_in_super;
 struct vfs_super {block_device_t *dev;u64 device_id;int state;vfs_node_t *nodes;};
 #define VFS_SUPER_ACTIVE 1
 static vfs_super_t dead_super;
-static pthread_mutex_t vfs_metadata_lock=PTHREAD_MUTEX_INITIALIZER;
+static host_mutex_t vfs_metadata_lock=HOST_MUTEX_INITIALIZER;
 static bool device_live=true;
 static bool block_device_id_is_live(u64 id){return device_live&&id==42;}
-static u64 spin_lock_irqsave(pthread_mutex_t *lock)
-{assert(!pthread_mutex_lock(lock));return 0;}
-static void spin_unlock_irqrestore(pthread_mutex_t *lock,u64 flags)
-{(void)flags;assert(!pthread_mutex_unlock(lock));}
+static u64 spin_lock_irqsave(host_mutex_t *lock)
+{assert(!host_mutex_lock(lock));return 0;}
+static void spin_unlock_irqrestore(host_mutex_t *lock,u64 flags)
+{(void)flags;assert(!host_mutex_unlock(lock));}
 '''
 fixture += "\n".join(function(name) for name in (
     "vfs_retarget_nodes_locked", "vfs_super_is_live_locked",
@@ -62,10 +65,10 @@ int main(void)
     assert(super.nodes==&first&&first.super==&super);
     vfs_nodes_update_size(&super,1,1024);
     assert(first.size==1024); /* directory size uses the same locked helper */
-    assert(!pthread_mutex_lock(&vfs_metadata_lock));
+    assert(!host_mutex_lock(&vfs_metadata_lock));
     super.state=0;
     vfs_retarget_nodes_locked(&super);
-    assert(!pthread_mutex_unlock(&vfs_metadata_lock));
+    assert(!host_mutex_unlock(&vfs_metadata_lock));
     assert(first.super==&dead_super&&super.nodes==0);
     vfs_node_register(&second);
     assert(second.super==&dead_super&&super.nodes==0);
@@ -84,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix="mangrove-vfs-nodes-") as directory:
     path = Path(directory) / "fixture.c"
     binary = Path(directory) / "fixture"
     path.write_text(fixture)
-    subprocess.run([compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror",
-                    "-pthread", "-fsanitize=address,undefined", str(path),
+    subprocess.run([compiler, "-I" + str(root / "tests/shared"), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    *THREAD_FLAGS, "-fsanitize=address,undefined", str(path),
                     "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

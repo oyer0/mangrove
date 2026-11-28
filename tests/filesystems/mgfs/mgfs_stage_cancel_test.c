@@ -194,6 +194,26 @@ void vfs_super_operation_pause(vfs_super_t *sb) { vfs_super_operation_unlock(sb)
 bool vfs_super_operation_guard_release(vfs_super_t *sb) { (void)sb; return true; }
 int vfs_super_operation_error(const vfs_super_t *sb) { return vfs_super_is_live(sb) ? VFS_OK : VFS_ERR_DEVICE_GONE; }
 
+#if defined(_WIN32) && !defined(MGFS_POSITIONAL_WRITE_FIXTURE)
+/* MinGW's COFF linker retains this otherwise-unused driver initializer when
+ * linking the focused fixture. Registration is outside this test's scope. */
+int vfs_register_fs(vfs_fs_type_t *type)
+{
+    (void)type;
+    abort();
+}
+
+/* This fixture controls VFS admission and device lifetime; retain the same
+ * active-state/device-presence predicate used by the production VFS helper. */
+bool vfs_super_is_live(const vfs_super_t *sb)
+{
+    if (!sb) return false;
+    vfs_super_state_t state = __atomic_load_n(&sb->state, __ATOMIC_ACQUIRE);
+    return state == VFS_SUPER_ACTIVE &&
+           (!sb->dev || block_device_id_is_live(sb->device_id));
+}
+#endif
+
 int vfs_recovery_pin_begin_handoff(vfs_super_t *sb,
                                    vfs_recovery_handoff_t handoff,
                                    void *context, u64 *out_id)

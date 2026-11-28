@@ -12,10 +12,12 @@ import subprocess
 import sys
 import tempfile
 import time
-import resource
+import os
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tests/filesystems/mfqs'))
+sys.path.insert(0, str(ROOT / 'tests/shared'))
+import host_resources as resource
 from runner import build
 
 CC = sys.argv[1] if len(sys.argv) > 1 else 'gcc'
@@ -58,7 +60,8 @@ with tempfile.TemporaryDirectory(prefix='mangrove-mgfs-admission-') as temp:
         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-DMFQS_ADMISSION_TEST',
         '-I'+str(ROOT/'kernel/include'),'-I'+str(ROOT/'include'),'-idirafter',str(ROOT/'libc/include'),
         '-I'+str(ROOT/'kernel/src/storage'),str(ROOT/'tests/filesystems/mgfs/mgfs_mount_ownership_test.c'),
-        str(ROOT/'tests/filesystems/mfqs/host.c'),str(ROOT/'kernel/src/vfs.c'),
+        str(ROOT/'tests/filesystems/mfqs/host.c'),str(ROOT/'tests/filesystems/mfqs/host_media.c'),
+        str(ROOT/'kernel/src/vfs.c'),
         str(ROOT/'libc/src/utf8.c'),'-o',str(binary)],check=True)
     cases = 0
     cpu = 0.0

@@ -22,7 +22,7 @@ parser.add_argument("compiler", nargs="?", default="gcc")
 parser.add_argument("--revision")
 parser.add_argument("--filesystem", choices=("fat32", "exfat"))
 parser.add_argument("--enforce-write-budgets", action="store_true",
-                    help="enforce coalesced 2 MiB transaction write budgets")
+                    help="enforce the full-size transaction write budgets")
 parser.add_argument("--enforce-budgets", action="store_true",
                     help="also enforce new directory budgets against the old source")
 args = parser.parse_args()
@@ -54,6 +54,7 @@ with tempfile.TemporaryDirectory(prefix="mangrove-fat-profile-") as directory:
         source = read("kernel/src/storage/" + kind + ".c")
         source = '''#include <stdio.h>
 #include <time.h>
+#include "''' + str(root / "tests/shared/host_time.h").replace("\\", "/") + '''"
 static unsigned long long pr_reads, pr_writes, pr_fat, pr_repeat, pr_alloc;
 static unsigned long long pr_seen[16384];
 static unsigned pr_depth;
@@ -85,28 +86,37 @@ static unsigned pr_depth;
             budget = ""
             if args.enforce_write_budgets and "length" in names:
                 ceiling = 8500 if name == "fat32_create_contents_locked" else 12500
-                budget = ("    if (result == VFS_OK && length == 2097152ULL) "
+                # The named split old/new fixture checks its own per-sector
+                # budget and full readback at the simulator's block boundary.
+                ordinary = " && !pr_split_old_new" if name == "exfat_replace_locked" else ""
+                budget = (f"    if (result == VFS_OK && length == 2097152ULL{ordinary}) "
                           f"assert(pr_writes-w < {ceiling});\n")
             wrapper = '\n' + signature + '''\n{
     if (!pr_depth++) memset(pr_seen,0,sizeof(pr_seen));
-    clock_t cpu=clock(); struct timespec a,b;
-    assert(!clock_gettime(CLOCK_MONOTONIC,&a));
+    clock_t cpu=clock(); uint64_t a,b;
+    assert(host_monotonic_time_ns(&a));
     unsigned long long r=pr_reads,w=pr_writes,f=pr_fat,p=pr_repeat,n=pr_alloc;
     int result = ''' + name + '_profile_inner(' + ','.join(names) + ''');
-    assert(!clock_gettime(CLOCK_MONOTONIC,&b));
+    assert(host_monotonic_time_ns(&b));
     pr_depth--;
     fprintf(stderr,"PROFILE ''' + name + ''' length=%llu result=%d reads=%llu writes=%llu FAT_entries=%llu repeated_sector_loads=%llu allocations=%llu cpu=%.6f wall=%.6f\\n",
         (unsigned long long)''' + length + ''',result,pr_reads-r,pr_writes-w,pr_fat-f,pr_repeat-p,pr_alloc-n,
-        (double)(clock()-cpu)/CLOCKS_PER_SEC,(b.tv_sec-a.tv_sec)+(b.tv_nsec-a.tv_nsec)/1e9);
+        (double)(clock()-cpu)/CLOCKS_PER_SEC,(double)(b-a)/1e9);
 ''' + budget + '''    return result;
 }
 '''
             source = source[:match.start()] + original + wrapper + source[end:]
+        if kind == "exfat" and args.enforce_write_budgets:
+            source = ("static int pr_split_old_new;\n"
+                      "#define EXFAT_PROFILE_SPLIT_OLD_NEW(active) (pr_split_old_new = (active))\n"
+                      + source)
         production = temp / (kind + ".c")
         production.write_text(source)
         fixture = read("tests/filesystems/" + kind + "/" + kind + "_mount_identity_test.c")
         fixture = fixture.replace('#include "../../../kernel/src/storage/' + kind + '.c"',
                                   '#include "' + str(production) + '"')
+        fixture = fixture.replace('#include "../../shared/fs_management_unexercised.h"',
+                                  '#include "' + str(root / "tests/shared/fs_management_unexercised.h").replace("\\", "/") + '"')
         if args.revision and "static void metadata_directory_workload(" not in fixture:
             # Add the same new public-operation workload to the historical
             # fixture. Only its performance budget is disabled for measurement;
@@ -132,5 +142,6 @@ static unsigned pr_depth;
                         "-Wno-unused-function", "-Wno-type-limits", "-ffunction-sections",
                         "-fdata-sections", "-fsanitize=address,undefined", *dead_strip_flags(),
                         "-I" + str(root / "kernel/src/storage"), "-I" + str(root / "kernel/include"), "-I" + str(root / "include"),
-                        "-idirafter", str(root / "libc/include"), str(test), "-o", str(executable)], check=True)
+                        "-idirafter", str(root / "libc/include"), str(test),
+                        str(root / "libc/src/utf8.c"), "-o", str(executable)], check=True)
         subprocess.run([str(executable)], check=True)

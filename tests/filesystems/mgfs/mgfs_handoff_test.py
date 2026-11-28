@@ -8,6 +8,7 @@ import subprocess
 import sys
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[3]
+THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
 sys.path.insert(0, str(ROOT / 'tests' / 'shared'))
 sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'tests/filesystems/mfqs'))
@@ -19,8 +20,8 @@ workspace = artifacts.ArtifactWorkspace(name='mgfs-handoff')
 folder = workspace.path
 env = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0', 'PYTHONDONTWRITEBYTECODE': '1'}
 flags = [compiler, '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
-         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-pthread', '-DMFQS_ADMISSION_TEST',
-         '-Ikernel/include', '-Iinclude', '-idirafter', 'libc/include', '-Itests/filesystems']
+         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', *THREAD_FLAGS, '-DMFQS_ADMISSION_TEST',
+         '-Ikernel/include', '-Iinclude', '-idirafter', 'libc/include', '-Itests/filesystems','-Itests/shared']
 try:
     workspace.require_free_space(64 * 1024 * 1024,
                                  'MGFS handoff regression artifacts')
@@ -29,6 +30,7 @@ try:
     subprocess.run(flags + ['-D' + n + '=mfqs_' + n for n in renames] +
                    ['-c', 'tests/filesystems/mfqs/host.c', '-o', str(folder / 'host.o')], cwd=ROOT, check=True)
     subprocess.run(flags + ['tests/filesystems/mgfs/mgfs_handoff_test.c', 'kernel/src/vfs.c', str(folder / 'host.o'),
+                   'tests/filesystems/mfqs/host_media.c',
                    'libc/src/utf8.c',
                    '-o', str(folder / 'test')], cwd=ROOT, check=True)
     # Build the ordinary production VFS adapter and independent formatter/checker.

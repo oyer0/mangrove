@@ -14,14 +14,20 @@ ROOT=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'tests/filesystems/mfqs'))
 from images import external_tools
 CC=sys.argv[1] if len(sys.argv)>1 else 'gcc'
-BASELINE='b3bccfc9715bd80f47f4b8b976ea4a385d52973a'
+# Published parent of the change that added forward FAT cursors.
+BASELINE='c673fad04549f030349d1757047179ad0aeedd3f'
 with tempfile.TemporaryDirectory(prefix='mangrove-fat32-snapshot-') as temp:
     folder=Path(temp)
     def build(historical=False):
         fixture=ROOT/'tests/filesystems/fat32/fat32_mount_identity_test.c'
         if historical:
             old=folder/'old-fat32.c';old.write_bytes(subprocess.check_output(['git','show',BASELINE+':kernel/src/storage/fat32.c'],cwd=ROOT))
-            copied=folder/'old-fixture.c';copied.write_text(fixture.read_text().replace('"../../../kernel/src/storage/fat32.c"','"'+str(old)+'"'));fixture=copied
+            copied=folder/'old-fixture.c'
+            copied.write_text(fixture.read_text().replace(
+                '"../../../kernel/src/storage/fat32.c"', '"'+str(old)+'"').replace(
+                '"../../shared/fs_management_unexercised.h"',
+                '"'+(ROOT/'tests/shared/fs_management_unexercised.h').as_posix()+'"'))
+            fixture=copied
         source=folder/('old-test.c' if historical else 'test.c')
         source.write_text((ROOT/'tests/filesystems/fat32/fat32_snapshot_stream_test.c').read_text().replace('"fat32_mount_identity_test.c"','"'+str(fixture)+'"'))
         binary=source.with_suffix('')

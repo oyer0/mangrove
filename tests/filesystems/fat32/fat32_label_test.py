@@ -133,7 +133,9 @@ with tempfile.TemporaryDirectory(prefix='mangrove-fat32-label-') as temporary:
         print('Failed-clear image is unchanged; native result remained UNCERTAIN with retained pin regardless of checker disposition.')
         subprocess.run([tools['mdir'],'-i',str(output),'::'],check=True)
         if layout in ('existing','marker'):
-            copied=directory/'readback';subprocess.run([tools['mcopy'],'-i',str(output),'::KEEP.TXT',str(copied)],check=True)
+            copied=directory/(layout+'-readback')
+            subprocess.run([tools['mcopy'],'-i',str(output),'::KEEP.TXT',copied.name],
+                           cwd=directory,check=True)
             assert copied.read_bytes()==neighbor.read_bytes()
         assert digest==hashlib.sha256(image.read_bytes()).digest()
     print('Independent FAT32 label consistency, directory growth, readback and unchanged inputs passed.')
