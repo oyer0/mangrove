@@ -13,17 +13,22 @@ locally and are validated by capability.
 
 ## Install host tools
 
-Install Git, MSYS2, and native QEMU with WinGet from PowerShell:
+Install Git for Windows, MSYS2, native x86-64 QEMU, and 7-Zip with WinGet
+from PowerShell. Git for Windows supplies GNU `diff` and `cmp`, which the
+repository-local exfatprogs build uses. 7-Zip extracts the tested sanitizer
+compiler archive. Open a new PowerShell window after installation so the
+updated command search path is visible.
 
 ```powershell
 winget install --id Git.Git --exact
 winget install --id MSYS2.MSYS2 --exact
 winget install --id SoftwareFreedomConservancy.QEMU --exact
+winget install --id 7zip.7zip --exact
 ```
 
-Open the MSYS2 UCRT64 shell once, then install GNU Make, UCRT64 GCC/binutils,
-Python, and FAT/GPT utilities. The separate MSYS `gcc` package builds the
-exfatprogs host utilities.
+Open the MSYS2 UCRT64 shell. Update MSYS2 first. If the update asks you to
+close the shell, do so, open UCRT64 again, and repeat the update command before
+installing the packages below.
 
 ```sh
 pacman -Syu
@@ -34,6 +39,22 @@ pacman -S --needed make gcc dosfstools \
   mingw-w64-ucrt-x86_64-mpfr \
   mingw-w64-ucrt-x86_64-mpc
 ```
+
+GNU Make, MSYS2 GCC and `dosfstools` support repository builds and FAT image
+checks. UCRT64 GCC/binutils provide the native Windows UEFI compiler and
+linker. UCRT64 Python and mtools support image and qualification scripts;
+MPFR and MPC provide the independent math-test oracle libraries. The separate
+MSYS GCC builds the repository-local exfatprogs tools. The comprehensive MTS
+profile also needs native Windows QEMU with WHPX, Simple and log trace
+backends, and the required events; the WinGet package path is checked below. No Linux KVM, Linux
+device tools, cloud service or physical disk is used by this workflow.
+
+The build-only minimum is Git, MSYS2 Make/GCC/binutils/Python, UCRT64
+MinGW-w64 GCC/binutils, and a compatible x86-64 ELF GCC/binutils toolchain.
+The full host MTS profile additionally uses native ASan/UBSan GCC, MPFR/MPC,
+FAT tools, mtools, and the local exfatprogs tools. Guest qualification adds
+QEMU, bundled OVMF, WHPX, and QEMU's required trace backends/events. The single
+package command above installs the complete set for convenience.
 
 Mangrove's UEFI build requires the UCRT64 `x86_64-w64-mingw32-gcc` and GNU
 `ld.exe` from the same UCRT64 binutils package. The compiler targets Windows
@@ -56,10 +77,12 @@ was tested with a clean Mangrove binaries build. Archive:
 SHA-256:
 `6aec054801ef368f1607c8e1ad5c61f5fef975035ee23a890b7cb71ca6987933`
 
-Download and unpack it into `build/toolchains/x86_64-elf` from PowerShell:
+Download and unpack it into the ignored repository-local toolchain directory
+from PowerShell:
 
 ```powershell
 New-Item -ItemType Directory -Force build | Out-Null
+New-Item -ItemType Directory -Force build/toolchains/x86_64-elf | Out-Null
 $archive = 'build/x86_64-elf-tools-windows.zip'
 Invoke-WebRequest `
   'https://github.com/lordmilko/i686-elf-tools/releases/download/15.2.0/x86_64-elf-tools-windows.zip' `
@@ -79,12 +102,70 @@ variables. The build checks the x86-64 target, ELF64 format and native TLS
 relocation support. A complete build then checks whether its linker,
 assembler and helper tools work with Mangrove's flags.
 
-## Local configuration and commands
+### Host-test sanitizer compiler
 
-In an empty checkout directory, run `git clone https://github.com/oyer0/mangrove.git .`
-from PowerShell. Use a full clone, since several filesystem negative controls
-compile code from specific published revisions. Builds and the standard and
-comprehensive MTS profiles use installed tools and local source after setup.
+MSYS2's UCRT64 GCC does not provide the ASan and UBSan runtime archives used
+by the host regression suite. A tested native x86-64 MinGW GCC 14.4 build is
+available as `gcc-14.4.0-ssbssa-1-x86_64.7z`, SHA-256
+`2457FD96378BAD6931F517C5541B160A7C00425508F7E94E58C7FF2306CAD679`.
+Download and extract it locally; the hash is checked before extraction:
+
+```powershell
+New-Item -ItemType Directory -Force build | Out-Null
+$archive = 'build/gcc-14.4.0-ssbssa-1-x86_64.7z'
+Invoke-WebRequest `
+  'https://github.com/ssbssa/gcc/releases/download/gcc-14.4-ssbssa-1/gcc-14.4.0-ssbssa-1-x86_64.7z' `
+  -OutFile $archive
+if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne `
+  '2457fd96378bad6931f517c5541b160a7c00425508f7e94e58c7ff2306cad679') {
+  throw 'Sanitizer GCC archive checksum mismatch'
+}
+7z.exe x $archive '-obuild/gcc-san' -y
+$sanitizerGcc = Get-ChildItem build/gcc-san -Filter gcc.exe -File -Recurse |
+  Where-Object { $_.Directory.Name -eq 'bin' } |
+  Select-Object -First 1
+if (-not $sanitizerGcc) { throw 'The archive did not contain bin/gcc.exe' }
+$sanitizerGcc.FullName
+```
+
+The archive and GCC release are hosted by the GCC distributor linked in the
+release index: <https://github.com/ssbssa/gcc/releases>. This compiler is a
+tested setup option, not a pinned build dependency: another native
+`x86_64-w64-mingw32` GCC is acceptable when it passes the repository's real
+ASan and UBSan compile/run controls. `-fsanitize=leak` is not supported by
+this tested Windows toolchain; Windows MTS uses ASan and UBSan, with explicit
+allocation/reclamation assertions where applicable.
+
+## Repository-local tools and offline operation
+
+Clone the full repository once. Several filesystem negative controls compile
+known earlier revisions from the local Git object database, so a shallow
+clone is not sufficient:
+
+```powershell
+git clone https://github.com/oyer0/mangrove.git
+Set-Location mangrove
+```
+
+The exFAT host regressions require independent `mkfs.exfat` and `fsck.exfat`
+tools. Build upstream exfatprogs 1.4.5 with the supplied reproducible script;
+it verifies the archive checksum and puts the two executables in ignored
+`build/windows-exfat/bin`:
+
+```powershell
+$msys2 = if ($env:MSYS2_ROOT) { $env:MSYS2_ROOT } else { 'C:\msys64' }
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File `
+  .\tools\build_windows_exfatprogs.ps1 -Msys2Root $msys2
+```
+
+The script downloads source during setup if it is not already cached in
+`build/`. After tool installation and repository setup, builds, image
+creation, host tests, and guest qualification run from the local checkout and
+do not require network access. Keep the GCC archive and verified exfatprogs
+source archive in `build/` if you want to reproduce setup without downloading
+them again.
+
+## Local configuration and commands
 
 Copy the tracked example into the ignored local configuration:
 
@@ -104,7 +185,9 @@ directory when it exits. `QemuBin` can select a native Windows QEMU installation
 When blank, the entry point checks the standard WinGet location and then PATH.
 
 `SanitizerGcc` selects the native Windows GCC used for host tests. Make checks
-its target and executes ASan and UBSan clean and faulting controls.
+its target and executes ASan and UBSan clean and faulting controls. Set it to
+the path printed by the sanitizer archive extraction above, or pass that path
+with `-SanitizerGcc` to the PowerShell entry point.
 `ExfatToolsBin` defaults to
 `build/windows-exfat/bin`, the output directory of the exfatprogs build
 script. The selected path is added to this PowerShell process's PATH.
@@ -117,10 +200,10 @@ when you want to select a specific compatible GCC. For example, from
 PowerShell:
 
 ```powershell
-$env:MSYS2_ROOT = 'C:\msys64'
-$env:MANGROVE_SANITIZER_CC = (Resolve-Path build/gcc-san/bin/gcc.exe).Path
+$env:MSYS2_ROOT = $msys2
+$env:MANGROVE_SANITIZER_CC = $sanitizerGcc.FullName
 $env:MANGROVE_EXFAT_TOOLS_BIN = (Resolve-Path build/windows-exfat/bin).Path
-$env:PATH = "$(Resolve-Path build/toolchains/x86_64-elf/bin);$env:MSYS2_ROOT\ucrt64\bin;$env:MSYS2_ROOT\usr\bin;$env:PATH"
+$env:PATH = "$(Resolve-Path build/toolchains/x86_64-elf/bin);$(Resolve-Path build/windows-exfat/bin);$env:MSYS2_ROOT\ucrt64\bin;$env:MSYS2_ROOT\usr\bin;$env:PATH"
 & (Join-Path $env:MSYS2_ROOT 'usr\bin\make.exe') test
 ```
 
@@ -130,7 +213,8 @@ directories to the process `PATH`, then run `make test`. Build-only Make goals
 do not run sanitizer discovery.
 
 If PowerShell's execution policy blocks local scripts, use a process-only
-policy override; this does not change the user or machine policy:
+policy override; this does not change the user or machine policy. Run these
+from PowerShell in the repository root:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1 -Task build
@@ -140,11 +224,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1 -Tas
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1 -Task run
 ```
 
-The build and image tasks use GNU Make. To pass Make variables, append them:
+The build and image tasks use GNU Make. To pass Make variables, use an array
+so each Make assignment is a separate argument:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1 `
-  -Task run -MakeArgument 'QEMU_ACCEL=whpx'
+& .\build-windows.ps1 -Task run -MakeArgument @('QEMU_ACCEL=whpx')
 ```
 
 `-Task image` creates or updates the persistent development disk. Use
@@ -153,54 +237,129 @@ cleaned independently, pass `-MakeArgument 'BUILD_DIR=build/windows-output'`
 to both the build and clean tasks. Make refuses to clean a directory containing
 the documented local Windows configuration, toolchains, or firmware.
 
-Linux guest automation requires KVM by default and reports an actionable error
-when KVM is unavailable; select TCG explicitly for emulation. Windows prefers
-WHPX, and supported Intel macOS hosts prefer HVF, with TCG as the default when
-those accelerators are unavailable. An unavailable explicitly requested
-accelerator is an error and never falls back silently.
-QEMU 11.1.0 with its bundled UEFI firmware passed the WHPX root filesystem
-campaign with two guest CPUs online. Select WHPX explicitly or request TCG
-with `MTS_ACCEL=whpx` or `MTS_ACCEL=tcg`. The standard guest campaign runs
-the root and secondary filesystem profiles. To run the comprehensive guest
-matrix with hotplug, filesystem fault controls, and stress, use:
+### Verify the complete environment
+
+Run these checks after configuring the local ELF and sanitizer toolchains and
+building exfatprogs:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command `
-  '& .\build-windows.ps1 -Task guest -MakeArgument MTS_ACCEL=whpx,MTS_COMPREHENSIVE=1,MTS_OUTPUT=build/mts-whpx'
+$msys2 = if ($env:MSYS2_ROOT) { $env:MSYS2_ROOT } else { 'C:\msys64' }
+$env:MSYS2_ROOT = $msys2
+$qemu = Join-Path $env:ProgramFiles 'qemu\qemu-system-x86_64.exe'
+if (-not (Test-Path $qemu)) {
+  $qemu = (Get-Command qemu-system-x86_64.exe -ErrorAction Stop).Source
+}
+$env:PATH = "$(Split-Path $qemu);$msys2\ucrt64\bin;$msys2\usr\bin;$(Resolve-Path build/windows-exfat/bin);$env:PATH"
+$sanitizerGcc = Get-ChildItem build/gcc-san -Filter gcc.exe -File -Recurse |
+  Where-Object { $_.Directory.Name -eq 'bin' } |
+  Select-Object -First 1
+if (-not $sanitizerGcc) { throw 'The sanitizer GCC was not found under build/gcc-san' }
+$env:MANGROVE_SANITIZER_CC = $sanitizerGcc.FullName
+$code = python tests/guest/ovmf_firmware.py --kind code
+$vars = python tests/guest/ovmf_firmware.py --kind vars
+if (-not (Test-Path $code) -or -not (Test-Path $vars)) { throw 'OVMF discovery failed' }
+& $qemu -accel help
+python tests/guest/qemu_accel.py --qemu $qemu --accel whpx
+python tools/check_qemu_trace.py --qemu $qemu
+python tests/toolchain/windows_sanitizer_cc.py
+Get-Command make, python, python3, mkfs.fat, fsck.fat, mdir, mcopy, mkfs.exfat, fsck.exfat
+& (Join-Path $msys2 'ucrt64\bin\x86_64-w64-mingw32-gcc.exe') --version
+& (Join-Path $msys2 'ucrt64\bin\x86_64-w64-mingw32-ld.exe') -V
+& $sanitizerGcc.FullName -dumpmachine
+& (Get-ChildItem build/toolchains/x86_64-elf -Filter '*-gcc.exe' -File -Recurse |
+  Select-Object -First 1).FullName -dumpmachine
 ```
 
-The comprehensive guest matrix requires 64 GiB free for disposable virtual
-disks and evidence. Choose a new output directory on the checkout volume for
-each run. The isolated guest build lives under that directory and Make needs
-a relative path from the checkout. Without `MTS_OUTPUT`, any configured
-`TMPDIR` must also resolve to the checkout volume for guest runs.
+The WinGet package normally installs at `$env:ProgramFiles\qemu`; the wrapper
+checks that location and then PATH. Set `QemuBin` in
+`build/windows.local.psd1` or `MANGROVE_QEMU_BIN` if it is elsewhere. The
+trace preflight verifies the six storage/USB trace events and confirms that
+the binary trace-file option works. It starts a diskless `-machine none` QEMU
+instance. The Windows QEMU package must pass this check; if it does not, the
+[trace-capable QEMU guide](qemu-trace.md) documents the reproducible upstream
+source build for Linux, macOS, and Windows. The Windows source-build fallback
+has not been executed as part of Mangrove's Windows qualification.
 
-WHPX requires the Windows Hypervisor Platform optional feature and hardware
-virtualization enabled in the machine firmware. Enable the Windows feature
-from Windows Features or an elevated PowerShell session and restart if Windows
-requests it. The development scripts do not alter Windows features or firmware
-settings.
+For QEMU acceleration, install the Windows Hypervisor Platform feature from
+an elevated PowerShell when it is not enabled, then restart if requested:
+
+```powershell
+Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All
+```
+
+Hardware virtualization must also be enabled in firmware. The helper above
+fails with a diagnostic if WHPX is unavailable. Windows defaults to WHPX;
+TCG is an explicit emulation choice with `MTS_ACCEL=tcg`. Linux requires KVM
+and does not silently fall back; macOS uses its documented HVF/TCG path.
+
+## Build and qualification workflows
+
+Build and image commands use the PowerShell wrapper so the matching MSYS2,
+ELF, UEFI, QEMU, and repository-local tool paths are selected for the process:
+
+```powershell
+& .\build-windows.ps1 -Task build
+& .\build-windows.ps1 -Task image
+& .\build-windows.ps1 -Task run -MakeArgument @('QEMU_ACCEL=whpx')
+& .\build-windows.ps1 -Task test -SanitizerGcc $sanitizerGcc.FullName
+```
+
+`build` forces the target binaries rebuild. `image` updates the persistent
+development image under `.mangrove/`; `fresh-image` intentionally resets that
+image. `usb-image` creates a regular image file under `build/`. Image
+commands do not access physical storage devices.
+
+To repeat the complete host and comprehensive guest qualification after the
+ordinary setup, run the forced build, all host MTS groups, and the
+comprehensive guest matrix. Give the guest run a new output directory on the
+checkout volume:
+
+```powershell
+& .\build-windows.ps1 -Task build
+& .\build-windows.ps1 -Task test -SanitizerGcc $sanitizerGcc.FullName
+& .\build-windows.ps1 -Task guest -MakeArgument @(
+  'MTS_COMPREHENSIVE=1'
+  'MTS_ACCEL=whpx'
+  'MTS_OUTPUT=build/mts-windows-whpx'
+)
+```
+
+The standard `guest` command omits `MTS_COMPREHENSIVE=1`. The comprehensive
+matrix requires 64 GiB free for disposable virtual disks and evidence; the
+host profile requires 8 GiB. The guest build and test artifacts remain under
+the selected output path. The direct Make equivalent is `make test-all` from
+MSYS2 UCRT64 with the configured toolchain and QEMU on PATH.
+
+The imported Windows portability work previously passed all 23 required
+Windows host MTS groups and all 23 comprehensive WHPX guest groups against
+its unchanged source snapshot. That retained result is prior evidence; this
+guide documents reproducible commands and does not claim a new Windows
+qualification run.
 
 ## OVMF firmware
 
-The tested WinGet QEMU package includes x64 firmware at `share/edk2-x86_64-code.fd`
-and `share/edk2-i386-vars.fd`; the firmware discovery helper checks the QEMU
-installation automatically. If using a QEMU build without bundled OVMF,
-download compatible x64 CODE and VARS images from the
-[EDK2 nightly binary index](https://retrage.github.io/edk2-nightly/) into
-`build/firmware` as `OVMF_CODE.fd` and `OVMF_VARS.fd`. Firmware paths can also
-be supplied explicitly through `OVMF_CODE_SOURCE` and `OVMF_VARS_SOURCE`.
-The Makefile copies the variable store to a disposable build copy before boot.
+The tested WinGet QEMU package includes x64 firmware at
+`share/edk2-x86_64-code.fd` and `share/edk2-i386-vars.fd`; the firmware
+discovery helper checks the QEMU installation automatically. Use a matching
+CODE and VARS pair if selecting another QEMU distribution, and pass explicit
+`OVMF_CODE_SOURCE` and `OVMF_VARS_SOURCE` Make variables when needed. The
+Makefile copies the variable store to a disposable build copy before boot.
 
 ## Images and tests
 
 The EFI FAT image uses `mkfs.fat` and mtools. GPT metadata is written and
-verified by the repository's Python image utility. For independent GPT
-inspection, install `mingw-w64-ucrt-x86_64-gptfdisk` with `pacman` and run
-`sgdisk -v MangroveDev.img` from the image directory. No physical disk or
-removable device is used by these commands. `make fresh-image` creates the persistent virtual development disk
-under `.mangrove/`. `make usb-image` creates a regular file under `build/`;
-do not pass physical device paths to any image or flashing utility.
+verified by the repository's Python image utility. For optional independent
+GPT inspection, install `mingw-w64-ucrt-x86_64-gptfdisk` in MSYS2:
+
+```sh
+pacman -S --needed mingw-w64-ucrt-x86_64-gptfdisk
+```
+
+Then run `sgdisk -v MangroveDev.img` from the image directory. No physical
+disk or removable device is used by these commands. `make fresh-image` creates the
+persistent virtual development disk under `.mangrove/`. `make usb-image`
+creates a regular file under `build/`; do not pass physical device paths to
+any image or flashing utility.
 
 `make test` runs host regression tests. MSYS2 UCRT64 GCC 16.2 lacks
 `libasan` and `libubsan`. The tested sanitizer-capable GCC 14.4 targets
@@ -213,16 +372,6 @@ PowerShell, direct Make, and MTS use the same process-local policy to capture
 crash diagnostics and exact exit statuses without Windows error dialogs.
 The policy applies to tests and their children and leaves Windows-wide error
 reporting settings alone.
-
-The tested GCC 14.4 archive is optional, not required by the build. Archive:
-`gcc-14.4.0-ssbssa-1-x86_64.7z`; SHA-256:
-`2457FD96378BAD6931F517C5541B160A7C00425508F7E94E58C7FF2306CAD679`.
-Its release page is <https://github.com/ssbssa/gcc/releases>. Extract it to a
-local directory and set `SanitizerGcc` in `build/windows.local.psd1` or
-`MANGROVE_SANITIZER_CC` to its `bin\gcc.exe`. Other GCC builds may be supplied;
-the entry point checks their target and executes positive and negative
-sanitizer controls. Validation is capability based and does not require a
-specific vendor or version.
 
 Windows host sanitizer coverage uses GCC AddressSanitizer and
 UndefinedBehaviorSanitizer instrumentation. The probe verifies heap, stack,
@@ -264,16 +413,6 @@ backend explicitly and does not open host devices.
 The manual `scripts/stress_kvm_boot.sh` capture utility requires Linux
 `/dev/kvm` access and a Unix monitor socket. MTS guest qualification uses
 QMP over subprocess pipes for Windows boot and diagnostic capture.
-
-The exFAT host regression requires independent `mkfs.exfat` and `fsck.exfat`
-verification. `tools/build_windows_exfatprogs.ps1 -Msys2Root <MSYS2 root>`
-builds upstream exfatprogs 1.4.5 with MSYS2 GCC and GNU Make, verifies its
-source archive checksum, and installs the two tools under ignored `build/`.
-For the default MSYS2 installation, run from PowerShell:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\build_windows_exfatprogs.ps1 -Msys2Root C:\msys64
-```
 
 The compatibility shim covers only Linux block-device declarations unused
 for regular image files. GNU diff and cmp from the standard Git for Windows

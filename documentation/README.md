@@ -106,6 +106,8 @@ procedures. Source code is authoritative for implementation details.
   reusable preflight, evidence, and recovery procedure for physical targets.
 - [Linux setup](development/linux.md).
 - [macOS setup](development/macos.md).
+- [Trace-capable QEMU](development/qemu-trace.md): source verification,
+  local build configuration, and capability checks for guest qualification.
 - [Mangrove Test Suite](development/test-suite.md): host and guest profiles,
   commands, evidence, and result states.
 - [Focused test coverage](development/tests.md): host regressions and fixture
