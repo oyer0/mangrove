@@ -443,6 +443,8 @@ def controls(folder, boot, secondary, backend, build, run, args,
         args.secondary_disk=None if phase=='missing-device' else secondary
         result[phase]=guest.boot(folder,disk,phase,args)
         result[phase]['smp']=guest.inspect_smp_boot(disk,args.cpus)
+        if phase=='missing-service' and not result[phase].get('startup_prompt_refresh'):
+            raise ValueError('missing-service control did not refresh the prompt after its startup failure')
         text=root_evidence(folder,disk,phase,build,run,backend,False)
         if not re.search(r'^VOP 1 volume-snapshot expected=0 observed=-(2|27)$',text,re.M):
             raise ValueError('negative control failed for unexpected reason: '+phase)

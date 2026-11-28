@@ -18,6 +18,19 @@ import guest_logout_test as session_exit
 from copy_partition import pread
 
 run='0123456789abcdef'
+assert guest.needs_prompt_refresh_after_service_failure(
+    'missing-service',
+    'developer ~: ' + guest.MISSING_VOLUMED_STARTUP_NOTICE,
+    'developer ~:')
+for phase, text, prompt in (
+        ('verify', 'developer ~: ' + guest.MISSING_VOLUMED_STARTUP_NOTICE,
+         'developer ~:'),
+        ('missing-service', 'developer ~: Sprout: unrelated failure',
+         'developer ~:'),
+        ('missing-service', guest.MISSING_VOLUMED_STARTUP_NOTICE,
+         'developer ~:')):
+    assert not guest.needs_prompt_refresh_after_service_failure(
+        phase, text, prompt)
 assert guest.screen_geometry(1366, 768) == (16, 18, 41, 168)
 assert guest.screen_geometry(1920, 1080) == (16, 18, 58, 237)
 assert session_exit.scroll_fill_limit(1280, 800) == 45

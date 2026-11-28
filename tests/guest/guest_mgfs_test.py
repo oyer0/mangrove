@@ -44,6 +44,12 @@ SIZE = 8193
 DISK_BYTES = 135283200
 ROOT_OFFSET = 133120 * 512
 PART_BYTES = 67108864
+MISSING_VOLUMED_STARTUP_NOTICE = "Sprout: volumed start failed: invalid executable"
+
+
+def needs_prompt_refresh_after_service_failure(phase, text, prompt):
+    return (phase == 'missing-service' and prompt in text and
+            MISSING_VOLUMED_STARTUP_NOTICE in text)
 
 
 def default_accel(qemu="qemu-system-x86_64"):
@@ -707,6 +713,7 @@ def boot(folder, disk, phase, args):
     launched = False
     launch_line = None
     launch_sent = 0
+    startup_prompt_refresh = False
     negative_exit = False
     child_status = 0
     network_ping_completed = False
@@ -772,6 +779,21 @@ def boot(folder, disk, phase, args):
                 qmp.screendump(part / 'screen.ppm', status=status)
                 text = screen_text(part / 'screen.ppm')
                 (part / 'screen.txt').write_text(text)
+                prompt = getattr(args, 'login_prompt', 'developer ~:')
+                if (not launched and launch_sent == 0 and
+                        not startup_prompt_refresh and
+                        needs_prompt_refresh_after_service_failure(
+                            phase, text, prompt)):
+                    # Sprout reports a missing core service asynchronously
+                    # after drawing the idle prompt. Submit one empty line to
+                    # restore a fresh prompt before the exact script-echo
+                    # protocol below begins typing.
+                    qmp.call('human-monitor-command',
+                             {'command-line': 'sendkey ret 30'})
+                    startup_prompt_refresh = True
+                    launch_line = None
+                    time.sleep(poll_interval)
+                    continue
                 if (phase == 'fetch-https' and
                         not (part / 'fetch-progress.txt').exists() and
                         re.search(r'\[\s*(?:[0-9]{1,3}%|\?)\]', text)):
@@ -901,7 +923,6 @@ def boot(folder, disk, phase, args):
                     qmp.call('human-monitor-command', {'command-line': f'sendkey {answer} 30'})
                     pending_answer = answer
                     pending_prompt = text
-                prompt = getattr(args, 'login_prompt', 'developer ~:')
                 if not launched and launch_line is None and prompt in text:
                     launch_line = f'/bin/shoot /temp/{phase}.shoot'
                 elif not launched and launch_line is not None:
@@ -995,6 +1016,7 @@ def boot(folder, disk, phase, args):
         raise RuntimeError('no stopped-guest block accounting')
     return {'seconds':time.monotonic()-started,'launch_echoed_characters':launch_sent,'child_status':43 if expected_failure else child_status,
             'host_image_sync':prepared,
+            'startup_prompt_refresh':startup_prompt_refresh,
             'hotplug_actions':hotplug_actions,
             'host_stopped_after_completion_marker': network_ping_completed,
             'power_transition_event': transition_event,
