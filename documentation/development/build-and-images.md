@@ -150,8 +150,8 @@ are kept.
 Firmware checkpoint halt markers use the separate `BOOT_HANDOFF_CHECKPOINT`
 option; its default `0` does not halt. The trace is disabled by default.
 
-`make test-ovmf-discovery` exercises the Arch and Debian OVMF path layouts and
-the explicit source override behavior without using host firmware files.
+`make test-ovmf-discovery` exercises the Arch, Debian, and Fedora OVMF layouts,
+raw-pair selection, and explicit source overrides using disposable fixtures.
 
 ## Generated outputs
 

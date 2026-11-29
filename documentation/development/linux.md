@@ -153,10 +153,12 @@ guests, but the comprehensive active-I/O removal group is not available until
 the separate local QEMU build passes the same check. A trace check does not
 open storage devices.
 
-The Makefile discovers OVMF from Fedora's `edk2/ovmf` and Debian/Ubuntu's
-`OVMF` package layouts. To select another installed firmware pair, set
-`OVMF_CODE_SOURCE` and `OVMF_VARS_SOURCE` to readable CODE and VARS files.
-The guest runners copy VARS into their disposable workspace before boot.
+Linux discovery selects a complete raw CODE and VARS pair. It checks the
+4 MiB layouts in `edk2/x64` and `OVMF` first, then the 2 MiB raw pair in
+Fedora's `edk2/ovmf` directory. The QEMU launchers use raw pflash, so
+discovery excludes Fedora's QCOW2 pair. To select another compatible raw
+pair, set both `OVMF_CODE_SOURCE` and `OVMF_VARS_SOURCE`. The guest runners
+copy VARS into their disposable workspace before boot.
 
 ## Build, create images, and run
 

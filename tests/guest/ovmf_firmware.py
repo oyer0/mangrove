@@ -10,25 +10,31 @@ import shutil
 import subprocess
 
 
-def candidate_paths(kind, *, system=None, share_root=None, qemu_prefix=None):
+LINUX_RAW_PAIRS = (
+    ("edk2/x64/OVMF_CODE.4m.fd", "edk2/x64/OVMF_VARS.4m.fd", 4 * 1024 * 1024),
+    ("OVMF/OVMF_CODE_4M.fd", "OVMF/OVMF_VARS_4M.fd", 4 * 1024 * 1024),
+    ("edk2/ovmf/OVMF_CODE.fd", "edk2/ovmf/OVMF_VARS.fd", 2 * 1024 * 1024),
+)
+
+
+def raw_flash_size(path):
+    try:
+        if not path.is_file():
+            return 0
+        with path.open("rb") as firmware:
+            # The raw OVMF image starts with an EFI firmware volume header.
+            if firmware.read(44)[40:44] == b"_FVH":
+                return os.fstat(firmware.fileno()).st_size
+    except OSError:
+        pass
+    return 0
+
+
+def candidate_paths(kind, *, system=None, qemu_prefix=None):
     if kind not in ("code", "vars"):
         raise ValueError("kind must be 'code' or 'vars'")
 
     system = system or platform.system()
-    share_root = Path(share_root or "/usr/share")
-    if system == "Linux":
-        names = {
-            "code": (
-                "edk2/x64/OVMF_CODE.4m.fd",
-                "OVMF/OVMF_CODE_4M.fd",
-            ),
-            "vars": (
-                "edk2/x64/OVMF_VARS.4m.fd",
-                "OVMF/OVMF_VARS_4M.fd",
-            ),
-        }
-        return [share_root / name for name in names[kind]]
-
     if system == "Darwin":
         prefix = qemu_prefix or os.environ.get("QEMU_PREFIX", "")
         if not prefix:
@@ -67,6 +73,8 @@ def candidate_paths(kind, *, system=None, share_root=None, qemu_prefix=None):
 
 def default_path(kind, *, system=None, share_root=None, qemu_prefix=None,
                  environ=None):
+    if kind not in ("code", "vars"):
+        raise ValueError("kind must be 'code' or 'vars'")
     environ = os.environ if environ is None else environ
     variable_names = (("OVMF_CODE_SOURCE", "OVMF_CODE") if kind == "code"
                       else ("OVMF_VARS_SOURCE", "OVMF_VARS"))
@@ -75,8 +83,18 @@ def default_path(kind, *, system=None, share_root=None, qemu_prefix=None,
         if value:
             return Path(value)
 
-    candidates = candidate_paths(
-        kind, system=system, share_root=share_root, qemu_prefix=qemu_prefix)
+    system = system or platform.system()
+    if system == "Linux":
+        share = Path(share_root or "/usr/share")
+        for code_name, vars_name, flash_size in LINUX_RAW_PAIRS:
+            code, variables = share / code_name, share / vars_name
+            code_size, vars_size = raw_flash_size(code), raw_flash_size(variables)
+            if (0 < vars_size < code_size and code_size + vars_size == flash_size
+                    and code_size % 4096 == vars_size % 4096 == 0):
+                return code if kind == "code" else variables
+        return Path(variable_names[0])
+
+    candidates = candidate_paths(kind, system=system, qemu_prefix=qemu_prefix)
     if not candidates:
         return Path("OVMF_CODE_SOURCE" if kind == "code" else "OVMF_VARS_SOURCE")
     return next((path for path in candidates if path.is_file()), candidates[0])
