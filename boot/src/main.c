@@ -8,6 +8,7 @@
 #include <bootstrap.h>
 #include <boot_checkpoint.h>
 #include <gop_modes.h>
+#include <fwcfg_display.h>
 
 #if X250_BOOT_TRACE
 static void boot_zero_info(BOOT_INFO *info)
@@ -271,7 +272,16 @@ EFI_STATUS EFIAPI efi_main(
     BootInfo.Size = sizeof(BOOT_INFO);
     BootInfo.KernelPhysicalBase = KernelPhysicalBase;
 
-    Status = boot_gop_select_mode(SystemTable, Gop, &BootInfo);
+    u32 RequestedWidth = 0U;
+    u32 RequestedHeight = 0U;
+    if (boot_fwcfg_gop_resolution(&RequestedWidth, &RequestedHeight) !=
+        EFI_SUCCESS) {
+        RequestedWidth = 0U;
+        RequestedHeight = 0U;
+    }
+
+    Status = boot_gop_select_mode(SystemTable, Gop, &BootInfo,
+                                  RequestedWidth, RequestedHeight);
     if (Status != EFI_SUCCESS) {
         console_write(L"No validated GOP framebuffer mode is available.\r\n");
         return Status;

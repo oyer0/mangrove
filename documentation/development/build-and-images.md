@@ -274,6 +274,19 @@ storage, a USB keyboard, user-mode networking, and an E1000 device. It passes
 single-core regression path or `QEMU_SMP=4` for a larger SMP run. The same
 setting is used by `fresh-run`.
 
+On Linux, interactive `make run` and `make fresh-run` select the host primary
+display's active pixel mode for QEMU's VGA device. GNOME Wayland reads the
+active mode through Mutter, so display scaling does not reduce the selected
+pixel dimensions; X11 uses the primary mode reported by `xrandr`. If host mode
+detection is unavailable, the launcher uses `1920x1080`. Set
+`QEMU_RESOLUTION=WIDTHxHEIGHT` to override the choice, for example
+`QEMU_RESOLUTION=1600x900 make run`. The launcher supplies that mode both to
+QEMU's VGA device and as an optional firmware-config request, so the UEFI
+loader selects the matching GOP framebuffer mode. Without the request, the
+loader keeps its normal GOP selection behavior. Automated guest runners use
+fixed resolution requests and do not read host display geometry. Windows and
+macOS launch configuration is unchanged.
+
 The defaults for `make run` and the native guest runners are KVM on Linux,
 WHPX on Windows, HVF on Intel macOS, and TCG on Apple Silicon for the x86-64
 guest. Windows and Intel macOS report a fallback to TCG if the preferred

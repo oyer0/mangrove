@@ -69,6 +69,13 @@ This is independent of machine model, panel name, and mode index. On the
 operator-inventoried X250 mode set, it selects 1366×768 with pitch 1376 over
 the inherited 640×480 mode.
 
+When QEMU supplies the optional `opt/mangrove/gop-resolution` firmware-config
+entry, the loader tries that exact validated width and height before applying
+the normal largest-area ordering. If the requested mode is absent, normal
+largest-area selection applies. If a requested mode cannot be activated, the
+loader retains or restores the previously validated active mode. Physical
+boots without this entry retain the selection behavior above.
+
 The loader calls `SetMode` only when the selected mode differs from the
 current mode. It then re-reads the GOP active-mode record and validates the
 actual framebuffer base, size, dimensions, format, and pitch before publishing

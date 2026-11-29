@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -15,12 +16,14 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "shared"))
 sys.path.insert(0, str(ROOT / "tests" / "guest"))
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "scripts"))
 import artifact_lifecycle as artifacts
 import guest_mgfs_test as mgfs
 import physical_qualification
 from ovmf_firmware import default_path
 from qmp_client import QMP
 import qemu_accel
+import qemu_display
 
 
 def digest(path):
@@ -58,7 +61,10 @@ def boot_once(args, workspace, disk, variables, run):
         args.qemu, "-machine", "q35", "-accel", args.accel,
         "-cpu", "host" if args.accel == "kvm" else "max",
         "-smp", str(args.cpus), "-m", "512M", "-display", "none", "-vga", "none",
-        "-device", "VGA,xres=1024,yres=768", "-serial", f"file:{serial}",
+        *qemu_display.device_arguments(args.display_resolution).split(),
+        "-fw_cfg",
+        f"name=opt/mangrove/gop-resolution,string={args.display_resolution}",
+        "-serial", f"file:{serial}",
         "-qmp", "stdio",
         "-drive", f"if=pflash,format=raw,readonly=on,file={args.ovmf_code}",
         "-drive", f"if=pflash,format=raw,file={variables}",
@@ -146,6 +152,8 @@ def main():
                         help="guest vCPU count for the two-boot persistence run")
     parser.add_argument("--interaction-settle", type=int, default=10,
                         help="bounded seconds before injecting the Shoot command")
+    parser.add_argument("--display-resolution", default="1024x768",
+                        help="deterministic guest GOP mode (default: 1024x768)")
     args = parser.parse_args()
     if args.accel is None:
         args.accel = qemu_accel.select_default_accel(args.qemu)
@@ -155,6 +163,11 @@ def main():
         parser.error("--interaction-settle must be in 3..60 seconds")
     if args.interaction_settle >= args.timeout:
         parser.error("--interaction-settle must be shorter than --timeout")
+    try:
+        args.display_width, args.display_height = qemu_display.valid_resolution(
+            args.display_resolution)
+    except ValueError as error:
+        parser.error(str(error))
     args.image = args.image.resolve(strict=True)
     args.build_dir = args.build_dir.resolve(strict=True)
     args.ovmf_code = args.ovmf_code.resolve(strict=True)
@@ -177,6 +190,7 @@ def main():
     variables = workspace.path / "OVMF_VARS.fd"
     report = {
         "status": "INCOMPLETE", "accel": args.accel, "vcpus": args.cpus,
+        "display_resolution": args.display_resolution,
         "source_revision": source_hash,
         "source_identity": source_identity,
         "build_dir": str(build),
@@ -255,6 +269,14 @@ def main():
                     "GOP mode=" not in text):
                 raise RuntimeError(
                     "extracted trace lacks persisted completion timings or GOP mode inventory")
+            expected_mode = re.search(
+                rf"(?m)^.*GOP initial=.* actual=\d+ "
+                rf"{args.display_width}x{args.display_height} fmt=",
+                text)
+            if expected_mode is None:
+                raise RuntimeError(
+                    "guest GOP framebuffer did not match "
+                    f"{args.display_width}x{args.display_height}")
         report["extraction"] = {
             "status": "PASS", "root_mgfsck": "PASS",
             "current_log": logs["boot.log"],

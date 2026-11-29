@@ -96,8 +96,18 @@ static EFI_STATUS read_active_mode(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop,
 }
 
 static bool candidate_better(const gop_candidate_t *candidate,
-                             const gop_candidate_t *current)
+                             const gop_candidate_t *current,
+                             u32 requested_width, u32 requested_height)
 {
+    bool candidate_requested = requested_width && requested_height &&
+        candidate->width == requested_width &&
+        candidate->height == requested_height;
+    bool current_requested = requested_width && requested_height &&
+        current->width == requested_width &&
+        current->height == requested_height;
+
+    if (candidate_requested != current_requested)
+        return candidate_requested;
     if (!current->valid)
         return true;
     if (candidate->pixels != current->pixels)
@@ -193,7 +203,9 @@ static EFI_STATUS restore_original(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop,
 
 EFI_STATUS boot_gop_select_mode(EFI_SYSTEM_TABLE *system_table,
                                 EFI_GRAPHICS_OUTPUT_PROTOCOL *gop,
-                                BOOT_INFO *boot_info)
+                                BOOT_INFO *boot_info,
+                                u32 requested_width,
+                                u32 requested_height)
 {
     gop_candidate_t candidates[BOOT_GOP_SELECTION_MODE_LIMIT];
     gop_active_t original_active;
@@ -209,7 +221,8 @@ EFI_STATUS boot_gop_select_mode(EFI_SYSTEM_TABLE *system_table,
     bool inventory_complete = true;
     bool mode_scan_truncated = false;
 
-    if (!gop || !gop->Mode || !boot_info)
+    if (!gop || !gop->Mode || !boot_info ||
+        ((requested_width == 0U) != (requested_height == 0U)))
         return EFI_INVALID_PARAMETER;
 
     original_mode = gop->Mode->Mode;
@@ -315,9 +328,9 @@ EFI_STATUS boot_gop_select_mode(EFI_SYSTEM_TABLE *system_table,
         return EFI_SUCCESS;
     }
 
-    /* Deterministically prefer the greatest visible pixel area. Width,
-     * height, and then lower mode number break ties. A currently usable mode
-     * wins if it is already best, and remains the fallback if SetMode fails. */
+    /* Prefer an exact requested resolution when supplied, then order by
+     * greatest visible pixel area. Width, height, and lower mode number break
+     * ties. A currently usable mode remains the fallback if SetMode fails. */
     for (u32 attempt = 0U; attempt < candidate_count; attempt++) {
         u32 best_index = BOOT_GOP_SELECTION_MODE_LIMIT;
         for (u32 index = 0U; index < candidate_count; index++) {
@@ -325,7 +338,8 @@ EFI_STATUS boot_gop_select_mode(EFI_SYSTEM_TABLE *system_table,
                 continue;
             if (best_index == BOOT_GOP_SELECTION_MODE_LIMIT ||
                 candidate_better(&candidates[index],
-                                 &candidates[best_index]))
+                                 &candidates[best_index],
+                                 requested_width, requested_height))
                 best_index = index;
         }
         if (best_index == BOOT_GOP_SELECTION_MODE_LIMIT)

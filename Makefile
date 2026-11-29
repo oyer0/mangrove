@@ -229,9 +229,19 @@ ifeq ($(UNAME),Darwin)
 else ifneq ($(findstring _NT,$(UNAME)),)
     OVMF_CODE_SOURCE  ?= $(shell python3 tests/guest/ovmf_firmware.py --kind code)
     OVMF_VARS_SOURCE  ?= $(shell python3 tests/guest/ovmf_firmware.py --kind vars)
+    QEMU_DISPLAY_DEVICE_ARGS ?=
 else
     OVMF_CODE_SOURCE  ?= $(shell python3 tests/guest/ovmf_firmware.py --kind code)
     OVMF_VARS_SOURCE  ?= $(shell python3 tests/guest/ovmf_firmware.py --kind vars)
+endif
+
+ifeq ($(UNAME),Linux)
+QEMU_RESOLUTION ?= $(shell python3 scripts/qemu_display.py --resolution)
+QEMU_DISPLAY_DEVICE_ARGS := $(shell python3 scripts/qemu_display.py --device-args "$(QEMU_RESOLUTION)" 2>/dev/null || echo invalid)
+ifeq ($(QEMU_DISPLAY_DEVICE_ARGS),invalid)
+$(error Invalid QEMU_RESOLUTION '$(QEMU_RESOLUTION)'. Use WIDTHxHEIGHT from 100x100 through 8192x8192.)
+endif
+QEMU_DISPLAY_OVERRIDE_ARGS := -fw_cfg name=opt/mangrove/gop-resolution,string=$(QEMU_RESOLUTION)
 endif
 
 QEMU_PLATFORM_ARGS = -accel $(QEMU_ACCEL) -cpu $(QEMU_CPU)
@@ -848,7 +858,7 @@ DEPS := $(BOOT_OBJS:.o=.d) $(ALL_KERNEL_OBJS:.o=.d)
 .PHONY: all help make fresh run fresh-run usb clean test exfat-upcase \
         binaries font sprout sessiond logind logd networkd deviced volumed clipd mount unmount eject lspci lsusb lsdsk diskutil crew about view info mem time tmon logv hello shoot clear copy list locate move mkdir plant type wait reed del say shutdown reboot uptime date version where fstest nettest ping resolve fetch netinfo netcfg power identity user \
         image fresh-image usb-image run-usb mkmgfs mgfsck test-time test-terminal test-mgfs-version test-mgfs-reconcile test-reed test-math test-kernel-stack test-http-wire kernel-stack-usage test-guest-kernel-stack \
-        check-image-deps check-usb-deps check-qemu-deps qemu-warning dev-image fresh-dev-image flash-image test-launch test-password test-random test-vmm test-heap test-history test-copy test-move test-del test-mfqs test-sync test-spinlock-context test-storage test-dev-tools test-font test-unicode test-shoot test-shoot-help test-pager test-view test-info test-help test-list test-cli-options test-fetch test-fetch-transport test-tcp test-startup-presentation test-power-presentation test-rtc-build-policy test-say test-ovmf-discovery
+        check-image-deps check-usb-deps check-qemu-deps qemu-warning dev-image fresh-dev-image flash-image test-launch test-password test-random test-vmm test-heap test-history test-copy test-move test-del test-mfqs test-sync test-spinlock-context test-storage test-dev-tools test-font test-unicode test-shoot test-shoot-help test-pager test-view test-info test-help test-list test-cli-options test-fetch test-fetch-transport test-tcp test-startup-presentation test-power-presentation test-rtc-build-policy test-say test-ovmf-discovery test-qemu-display
 
 # Everyday targets
 all: image
@@ -1128,6 +1138,16 @@ test-guest-boot-diagnostics:
 	python3 tests/guest/guest_boot_diagnostics_test.py \
 		--image "$(BUILD_DIR)/Mangrove/MangroveUSB.img" \
 		--build-dir "$(BUILD_DIR)" --accel "$(BOOT_DIAG_ACCEL)"
+
+.PHONY: test-qemu-display
+test-qemu-display:
+	PYTHONPATH=scripts python3 tests/development/qemu_display_test.py
+	@mkdir -p $(HOST_TEST_DIR)
+	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -Wno-unused-variable \
+		-fsanitize=address,undefined -fno-sanitize-recover=all \
+		-Iboot/include -Iinclude tests/boot/fwcfg_display_test.c \
+		boot/src/fwcfg_display.c -o $(HOST_TEST_DIR)/mangrove-fwcfg-display-test
+	ASAN_OPTIONS=detect_leaks=0 $(RUN_TEST_PROCESS) $(HOST_TEST_DIR)/mangrove-fwcfg-display-test
 
 .PHONY: test-gop-modes
 test-gop-modes:
@@ -2463,6 +2483,8 @@ QEMU_RUN_ARGS = \
 	-machine q35 \
 	$(QEMU_PLATFORM_ARGS) \
 	$(QEMU_DISPLAY_ARGS) \
+	$(QEMU_DISPLAY_DEVICE_ARGS) \
+	$(QEMU_DISPLAY_OVERRIDE_ARGS) \
 	$(QEMU_SMP_ARGS) \
 	-m 512M \
 	-rtc base=utc,clock=$(QEMU_RTC_CLOCK) \

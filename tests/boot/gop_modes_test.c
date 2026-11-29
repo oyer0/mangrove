@@ -139,7 +139,14 @@ static EFI_STATUS select_fixture(EFI_SYSTEM_TABLE *system,
                                  EFI_GRAPHICS_OUTPUT_PROTOCOL *gop,
                                  BOOT_INFO *boot)
 {
-    return boot_gop_select_mode(system, gop, boot);
+    return boot_gop_select_mode(system, gop, boot, 0U, 0U);
+}
+
+static EFI_STATUS select_fixture_resolution(
+    EFI_SYSTEM_TABLE *system, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop,
+    BOOT_INFO *boot, u32 width, u32 height)
+{
+    return boot_gop_select_mode(system, gop, boot, width, height);
 }
 
 static void test_x250_prefers_native_mode(void)
@@ -185,6 +192,33 @@ static void test_current_best_mode_is_not_reset(void)
     assert(query_calls == 4U && free_calls == 4U && set_mode_calls == 0U);
     assert(mode.Mode == 3U && boot.FramebufferWidth == 1366U &&
            boot.PixelsPerScanLine == 1376U);
+}
+
+static void test_requested_resolution_precedes_largest_mode(void)
+{
+    EFI_SYSTEM_TABLE system;
+    EFI_BOOT_SERVICES services;
+    EFI_GRAPHICS_OUTPUT_PROTOCOL gop;
+    EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE mode;
+    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION active = fixture_modes[0].info;
+    BOOT_INFO boot = {0};
+
+    setup(&system, &services, &gop, &mode, &active, 0U);
+    assert(select_fixture_resolution(&system, &gop, &boot,
+                                     1024U, 768U) == EFI_SUCCESS);
+    assert(set_mode_calls == 1U && set_mode_log[0] == 1U && mode.Mode == 1U);
+    assert(boot.FramebufferWidth == 1024U &&
+           boot.FramebufferHeight == 768U);
+
+    reset();
+    active = fixture_modes[0].info;
+    setup(&system, &services, &gop, &mode, &active, 0U);
+    boot = (BOOT_INFO){0};
+    assert(select_fixture_resolution(&system, &gop, &boot,
+                                     1280U, 720U) == EFI_SUCCESS);
+    assert(set_mode_calls == 1U && set_mode_log[0] == 3U && mode.Mode == 3U);
+    assert(boot.FramebufferWidth == 1366U &&
+           boot.FramebufferHeight == 768U);
 }
 
 static void test_query_and_validation_failures_fall_back(void)
@@ -393,6 +427,8 @@ int main(void)
     test_x250_prefers_native_mode();
     reset();
     test_current_best_mode_is_not_reset();
+    reset();
+    test_requested_resolution_precedes_largest_mode();
     reset();
     test_query_and_validation_failures_fall_back();
     reset();
