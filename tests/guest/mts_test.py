@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -25,6 +26,15 @@ class Orchestration(unittest.TestCase):
     def run_group(self, code, **options):
         return mts.execute(mts.Group("control", [sys.executable, "-c", code], **options),
                            self.output, self.env)
+
+    def assert_process_stopped(self, pid):
+        stat = Path(f"/proc/{pid}/stat")
+        try:
+            state = stat.read_text().split()[2]
+        except (FileNotFoundError, ProcessLookupError):
+            # Reaping can remove the process before open or during read.
+            return
+        self.assertEqual(state, "Z")
 
     def test_command_results(self):
         for code, status in (("print('completed')", "PASS"),
@@ -86,10 +96,49 @@ class Orchestration(unittest.TestCase):
                     "os.kill(os.getppid(),signal.SIGINT); r,w=os.pipe(); os.read(r,1)")
             result = self.run_group(code)
             self.assertTrue(result.get("interrupted"), result)
-            pid = int((self.output / "pid").read_text())
-            stat = Path(f"/proc/{pid}/stat")
-            if stat.exists():
-                self.assertEqual(stat.read_text().split()[2], "Z")
+            self.assert_process_stopped(int((self.output / "pid").read_text()))
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux signal and procfs control")
+    def test_sigterm_stops_campaign(self):
+        output = self.output / "campaign"
+        pid_file = output / "owned-pids"
+        later_file = output / "later-ran"
+        first = rf"""
+import os, signal, subprocess, sys, time
+from pathlib import Path
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'])
+Path({str(pid_file)!r}).write_text(f'{{os.getpid()}}\n{{child.pid}}\n')
+os.kill(os.getppid(), signal.SIGTERM)
+time.sleep(8)
+"""
+        later = f"from pathlib import Path; Path({str(later_file)!r}).touch(); print('completed')"
+        campaign = f"""
+import sys
+from unittest.mock import patch
+import mts
+groups = [mts.Group('first', [sys.executable, '-c', {first!r}], seconds=3),
+          mts.Group('later', [sys.executable, '-c', {later!r}], seconds=3)]
+with patch.object(mts, 'plan', return_value=groups):
+    sys.exit(mts.main())
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", campaign, "host", "--output", str(output)],
+            cwd=Path(__file__).resolve().parent, capture_output=True, text=True, timeout=15)
+        first_log = output / "first.log"
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr +
+                         (first_log.read_text() if first_log.exists() else ""))
+        report = json.loads((output / "summary.json").read_text())
+        self.assertEqual(report["status"], "INCOMPLETE")
+        self.assertEqual(report["reason"], "execution stopped after interruption")
+        first_result, later_result = report["groups"]
+        self.assertTrue(first_result["executed"])
+        self.assertTrue(first_result["interrupted"])
+        self.assertFalse(later_result["executed"])
+        self.assertEqual(later_result["reason"], "not run after interruption")
+        self.assertFalse(later_file.exists())
+        self.assertFalse((output / "summary.tmp").exists())
+        for pid in pid_file.read_text().split():
+            self.assert_process_stopped(int(pid))
 
     def test_output_bound_and_unfinished_descendant(self):
         with patch.object(mts, "LOG_LIMIT", 128):

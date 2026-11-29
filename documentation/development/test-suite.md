@@ -307,8 +307,9 @@ not mistaken for a missing required backend. Actual missing MFQS backend
 evidence remains INCOMPLETE. Assertions and sanitizer failures remain failures.
 
 MTS continues independent groups after ordinary failures. A failed guest build
-prevents dependent guest execution; interruption prevents starting further
-required work. Deadlines are 30 minutes per ordinary host group, 60 minutes for
+prevents dependent guest execution. A SIGTERM sent to MTS stops the active
+group, records it as interrupted, and leaves later required groups unexecuted.
+Deadlines are 30 minutes per ordinary host group, 60 minutes for
 MFQS/storage, two hours for the Windows heap-profile history group, 15 minutes
 for the build and two hours per guest group. Existing shorter per-boot/native
 deadlines still apply. A monitored 64 MiB group-log

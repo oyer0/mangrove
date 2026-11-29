@@ -212,7 +212,7 @@ def terminate(process):
         import windows_job
         return windows_job.terminate(process)
 
-    handlers = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGINT, signal.SIGTERM)}
+    previous_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
     remaining = False
     try:
         for signum in (signal.SIGTERM, signal.SIGKILL):
@@ -228,12 +228,11 @@ def terminate(process):
                     pass
         process.wait()
     finally:
-        for sig, handler in handlers.items():
-            signal.signal(sig, handler)
+        signal.signal(signal.SIGINT, previous_sigint)
     return remaining
 
 
-def execute(group, output, env):
+def execute(group, output, env, *, stop_requested=lambda: False):
     result = dict(name=group.name, status="INCOMPLETE", command=group.command,
                   deadline_seconds=group.seconds, reason="not completed",
                   executed=False, log=str(output / (group.name + ".log")))
@@ -249,6 +248,8 @@ def execute(group, output, env):
     process = None
     try:
         with Path(result["log"]).open("wb") as log:
+            if stop_requested():
+                raise KeyboardInterrupt
             process_options = {}
             if os.name == "nt":
                 import windows_job
@@ -260,7 +261,7 @@ def execute(group, output, env):
                 process = subprocess.Popen(group.command, cwd=ROOT, env=group_environment, stdout=log,
                                            stderr=subprocess.STDOUT, **process_options)
             result["executed"] = True
-            while process.poll() is None:
+            while not stop_requested() and process.poll() is None:
                 if time.monotonic() - started >= group.seconds:
                     raise TimeoutError("group deadline exceeded")
                 if log.tell() > LOG_LIMIT:
@@ -269,6 +270,8 @@ def execute(group, output, env):
                     process.wait(timeout=.25)
                 except subprocess.TimeoutExpired:
                     pass
+            if stop_requested():
+                raise KeyboardInterrupt
         result["returncode"] = process.returncode
         if Path(result["log"]).stat().st_size > LOG_LIMIT:
             raise TimeoutError("group log exceeded monitored 64 MiB limit")
@@ -294,9 +297,8 @@ def execute(group, output, env):
                           (" and existing runner evidence" if group.receipt else ""))
     except (OSError, ValueError, TimeoutError) as error:
         result["reason"] = str(error)
-    except (KeyboardInterrupt, InterruptedError):
-        result["reason"] = "orchestration interrupted"
-        result["interrupted"] = True
+    except KeyboardInterrupt:
+        result.update(status="INCOMPLETE", reason="orchestration interrupted", interrupted=True)
     finally:
         if process is not None:
             if terminate(process) and result["status"] == "PASS":
@@ -406,9 +408,14 @@ def main():
     guest_unavailable = ""
     if args.profile != "host" and any(not p.is_file() for p in (args.ovmf_code, args.ovmf_vars)):
         guest_unavailable = "missing OVMF firmware; select --ovmf-code and --ovmf-vars"
-    def interrupted(signum, frame):
-        raise InterruptedError("signal " + str(signum))
-    signal.signal(signal.SIGTERM, interrupted)
+    stopping = False
+
+    def request_stop(signum, frame):
+        # Record the signal without interrupting child startup or cleanup.
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, request_stop)
     print(f"MTS {args.profile}: QEMU acceleration {args.accel}; serial execution; "
           f"{required_gib} GiB free-space admission; evidence {output}", flush=True)
     for group in groups:
@@ -419,18 +426,21 @@ def main():
     stopped = False
     build_failed = False
     for index, group in enumerate(groups):
-        print(f"MTS {group.name}: {'SKIPPED' if group.skip else 'RUN'}", flush=True)
+        stopped |= stopping
         blocked = (guest_unavailable if group.name.startswith("guest-") else "") or unavailable
         if not group.skip and (blocked or stopped or build_failed and group.receipt):
-            result = dict(name=group.name, status="INCOMPLETE", reason=blocked or
-                          ("not run after interruption" if stopped else "guest build did not pass"), executed=False)
+            result = dict(name=group.name, status="INCOMPLETE", reason=(
+                "not run after interruption" if stopped else blocked or "guest build did not pass"),
+                executed=False)
         else:
-            result = execute(group, output, env)
+            if not group.skip:
+                print(f"MTS {group.name}: RUN", flush=True)
+            result = execute(group, output, env, stop_requested=lambda: stopping)
         result.setdefault("command", group.command)
         result.setdefault("deadline_seconds", group.seconds)
         result["optional"] = bool(group.skip)
         report["groups"][index] = result
-        stopped |= result.get("interrupted", False)
+        stopped |= stopping or result.get("interrupted", False)
         build_failed |= group.name == "guest-build" and result["status"] != "PASS"
         save(output, report)
         print(f"MTS {group.name}: {result['status']} — {result['reason']}", flush=True)
