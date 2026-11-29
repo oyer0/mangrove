@@ -62,9 +62,11 @@ static terminal_cell_t*terminal_cell_at(u32 r,u32 c){return &backing[r*80+c];}
 static void terminal_clear_phys_row(u32 r,u32 bg){for(u32 c=0;c<80;c++)backing[r*80+c]=(terminal_cell_t){' ',0,(u8)bg};}
 static u32 terminal_line_height(void){return 1;}
 static u32 font_width(void){return 1;}
+static u32 font_height(void){return 1;}
 static u32 framebuffer_pitch(void){return 80;}
 static u32 terminal_color_pixel(u8 c){return c;}
 static void draw_codepoint(u32 cp,u32 x,u32 y,u32 fg,u32 bg){(void)fg;(void)bg;assert(x<80&&y<25);framebuffer[y*80+x]=cp;}
+static void framebuffer_put_pixel(u32 x,u32 y,u32 color){if(x<80&&y<25)framebuffer[y*80+x]=color;}
 static void framebuffer_copy_rows(u32 dest,u32 from,u32 count){memmove(framebuffer+dest*80,framebuffer+from*80,count*80*sizeof(u32));}
 static void framebuffer_fill_rows(u32 first,u32 count,u32 color){(void)color;for(u32 i=first*80;i<(first+count)*80;i++)framebuffer[i]=' ';}
 static void terminal_mark_dirty(u32 row){(void)row;}
@@ -75,7 +77,7 @@ static void terminal_flush_dirty_locked(void){}
 static void terminal_render_screen_row(u32 row);
 static void terminal_redraw_locked(void){for(u32 row=0;row<terminal.visible_rows;row++)terminal_render_screen_row(row);}
 '''
-for name in ['terminal_render_screen_row','terminal_render_overlay_row_locked','terminal_overlay_render_locked',
+for name in ['terminal_draw_codepoint','terminal_render_screen_row','terminal_render_overlay_row_locked','terminal_overlay_render_locked',
              'terminal_overlay_clear_locked','terminal_scroll','terminal_overlay_set_for_process',
              'terminal_input_cursor_for_process']:
     pre+=function(name)

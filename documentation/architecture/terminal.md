@@ -59,6 +59,10 @@ in [boot flow](boot.md). Shoot, Reed, kernel output, and other terminal
 clients query the same grid and render through this console. Glyphs are never
 scaled to change the cell size.
 
+Each cell background covers the complete row pitch, including the two pixels
+of line spacing below its 8x16 glyph. Glyph ink remains confined to the font
+metrics, while styled backgrounds meet continuously across adjacent rows.
+
 Opt-in boot tracing records events independently of framebuffer presentation.
 Once the terminal and console are ready, the bounded final report is appended
 to the ordinary console ring with status colors in one presentation batch.

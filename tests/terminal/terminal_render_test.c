@@ -347,6 +347,11 @@ u64 timer_uptime_ms(void) { return ++mock_time; }
 u32 font_width(void) { return mock_font_width; }
 u32 font_height(void) { return mock_font_height; }
 u32 framebuffer_pitch(void) { return mock_width; }
+void framebuffer_put_pixel(u32 x, u32 y, u32 color)
+{
+    if (x < mock_width && y < mock_height)
+        pixel_backbuffer[(usize)y * mock_width + x] = color;
+}
 void framebuffer_fill_rows(u32 start, u32 count, u32 color)
 {
     if (start >= mock_height) return;
@@ -979,13 +984,14 @@ static void assert_pixels_match_cells(void)
                 foreground = background;
                 background = swap;
             }
-            for (u32 dy = 0; dy < font_height(); dy++) {
+            for (u32 dy = 0; dy < terminal_line_height(); dy++) {
                 for (u32 dx = 0; dx < font_width(); dx++) {
                     u32 x = TERMINAL_MARGIN_X + column * font_width() + dx;
                     u32 y = TERMINAL_MARGIN_Y + row * terminal_line_height() + dy;
                     if (x >= mock_width || y >= mock_height) continue;
-                    u32 expected = glyph_ink(codepoint, dx, dy) ?
-                                   foreground : background;
+                    u32 expected = dy < font_height() &&
+                                   glyph_ink(codepoint, dx, dy)
+                        ? foreground : background;
                     usize pixel = (usize)y * mock_width + x;
                     if (pixel_backbuffer[pixel] != expected ||
                         pixel_display[pixel] != expected) {
@@ -1640,6 +1646,37 @@ static void test_classic_palette_rgb(void)
     };
 
     assert(memcmp(terminal_palette_rgb, expected, sizeof(expected)) == 0);
+}
+
+static void test_terminal_cell_background_covers_row_spacing(void)
+{
+    static const char swatch_cells[] = "                ";
+    u32 x = TERMINAL_MARGIN_X;
+    u32 row0_y = TERMINAL_MARGIN_Y;
+    u32 row1_y;
+    u32 red = terminal_palette_rgb[TERMINAL_COLOR_RED];
+    u32 blue = terminal_palette_rgb[TERMINAL_COLOR_BLUE];
+
+    initialize(180U, 96U);
+    row1_y = row0_y + terminal_line_height();
+    assert(terminal_write_styled_for_process(EDITOR_TEST_PID, swatch_cells,
+        sizeof(swatch_cells) - 1U, TERMINAL_COLOR_RED, TERMINAL_COLOR_RED) ==
+        (i64)(sizeof(swatch_cells) - 1U));
+    assert(terminal_write_for_process(EDITOR_TEST_PID, "\n", 1U) == 1);
+    assert(terminal_write_styled_for_process(EDITOR_TEST_PID, swatch_cells,
+        sizeof(swatch_cells) - 1U, TERMINAL_COLOR_BLUE, TERMINAL_COLOR_BLUE) ==
+        (i64)(sizeof(swatch_cells) - 1U));
+
+    /* The red row's two leading pixels meet the blue row with no default
+     * background strip between the independently styled terminal rows. */
+    for (u32 dx = 0U; dx < font_width() * 16U; dx++) {
+        assert(pixel_display[(usize)(row0_y + font_height()) * mock_width +
+                             x + dx] == red);
+        assert(pixel_display[(usize)(row1_y - 1U) * mock_width + x + dx] ==
+               red);
+        assert(pixel_display[(usize)row1_y * mock_width + x + dx] == blue);
+    }
+    assert_pixels_match_cells();
 }
 
 static void test_csi_style_rejection_and_split_state(void)
@@ -3371,6 +3408,8 @@ int main(int argument_count, char **arguments)
 
     if (run_all || !strcmp(arguments[1], "palette"))
         test_classic_palette_rgb();
+    if (run_all || !strcmp(arguments[1], "cell-background-spacing"))
+        test_terminal_cell_background_covers_row_spacing();
     if (run_all || !strcmp(arguments[1], "geometry"))
         test_dimensions_fit_owned_ring();
     if (run_all || !strcmp(arguments[1], "startup-cursor"))

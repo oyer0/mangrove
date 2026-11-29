@@ -232,6 +232,21 @@ static u32 terminal_line_height(void){
     return font_height() + TERMINAL_LINE_SPACING;
 }
 
+/* A terminal cell includes its row-leading pixels as well as the font glyph.
+ * draw_codepoint paints only the glyph box, so extend its background through
+ * the full cell height to keep styled cells rectangular across rows. */
+static void terminal_draw_codepoint(u32 codepoint, u32 x, u32 y,
+                                    u32 foreground, u32 background)
+{
+    u32 glyph_height = font_height();
+    u32 line_height = terminal_line_height();
+
+    draw_codepoint(codepoint, x, y, foreground, background);
+    for (u32 dy = glyph_height; dy < line_height; dy++)
+        for (u32 dx = 0U; dx < font_width(); dx++)
+            framebuffer_put_pixel(x + dx, y + dy, background);
+}
+
 /* Centralized helper to map physical (row, col) to a cell pointer. Returns NULL on invalid index. */
 static inline terminal_cell_t *terminal_cell_at(u32 phys_row, u32 col) {
     terminal_cell_t *cells;
@@ -392,8 +407,9 @@ static void terminal_render_cell(u32 phys_row, u32 col) {
     u32 fg = cell ? cell->fg_color : terminal.fg_color;
     u32 bg = cell ? cell->bg_color : terminal.bg_color;
 
-    draw_codepoint(codepoint, px, py, terminal_color_pixel((u8)fg),
-                   terminal_color_pixel((u8)bg));
+    terminal_draw_codepoint(codepoint, px, py,
+                            terminal_color_pixel((u8)fg),
+                            terminal_color_pixel((u8)bg));
     stats.glyph_render_count++;
     terminal_mark_cell_dirty(screen_row, col);
 }
@@ -416,8 +432,9 @@ static void terminal_render_screen_row(u32 screen_row) {
         u32 bg = cleared_view ? terminal.history_view_clear_bg_color :
                  (cell ? cell->bg_color : terminal.bg_color);
 
-        draw_codepoint(codepoint, px, py, terminal_color_pixel((u8)fg),
-                       terminal_color_pixel((u8)bg));
+        terminal_draw_codepoint(codepoint, px, py,
+                                terminal_color_pixel((u8)fg),
+                                terminal_color_pixel((u8)bg));
         stats.glyph_render_count++;
     }
     terminal_mark_dirty(screen_row);
@@ -444,9 +461,9 @@ static void terminal_render_overlay_row_locked(u32 screen_row)
         u32 px = TERMINAL_MARGIN_X + (column * font_width());
         u32 codepoint = cell->codepoint ? cell->codepoint : ' ';
 
-        draw_codepoint(codepoint, px, py,
-                       terminal_color_pixel(cell->fg_color),
-                       terminal_color_pixel(cell->bg_color));
+        terminal_draw_codepoint(codepoint, px, py,
+                                terminal_color_pixel(cell->fg_color),
+                                terminal_color_pixel(cell->bg_color));
         stats.glyph_render_count++;
     }
     terminal_mark_dirty(screen_row);
@@ -482,7 +499,7 @@ static void terminal_input_diagnostics_locked(void)
     for (u32 row = 0; row < INPUT_DIAGNOSTIC_ROWS; row++) {
         for (u32 col = 0; col < terminal.visible_cols &&
                           col < INPUT_DIAGNOSTIC_COLUMNS && lines[row][col]; col++) {
-            draw_codepoint((u8)lines[row][col],
+            terminal_draw_codepoint((u8)lines[row][col],
                 TERMINAL_MARGIN_X + col * font_width(),
                 y + row * terminal_line_height(), 0x00FFFF00U, 0);
         }
@@ -685,9 +702,9 @@ static void terminal_cursor_render_show_locked(void){
     u8 foreground = cell ? cell->fg_color : terminal.fg_color;
     u8 background = cell ? cell->bg_color : terminal.bg_color;
 
-    draw_codepoint(codepoint, px, py,
-                   terminal_color_pixel(background),
-                   terminal_color_pixel(foreground));
+    terminal_draw_codepoint(codepoint, px, py,
+                             terminal_color_pixel(background),
+                             terminal_color_pixel(foreground));
     stats.glyph_render_count++;
     terminal_mark_cell_dirty(srow, column);
     terminal.cursor_visible = true;
@@ -731,8 +748,9 @@ static void terminal_cursor_hide_locked(void){
         u32 codepoint = (cell && cell->codepoint) ? cell->codepoint : ' ';
         u32 fg = cell ? cell->fg_color : terminal.fg_color;
         u32 bg = cell ? cell->bg_color : terminal.bg_color;
-        draw_codepoint(codepoint, px, py, terminal_color_pixel((u8)fg),
-                       terminal_color_pixel((u8)bg));
+        terminal_draw_codepoint(codepoint, px, py,
+                                terminal_color_pixel((u8)fg),
+                                terminal_color_pixel((u8)bg));
         stats.glyph_render_count++;
         terminal_mark_cell_dirty(srow, column);
     }
@@ -987,9 +1005,9 @@ static void terminal_scroll(void) {
         u32 codepoint = (cell && cell->codepoint) ? cell->codepoint : ' ';
         u32 fg = cell ? cell->fg_color : terminal.fg_color;
         u32 bg = cell ? cell->bg_color : terminal.bg_color;
-        draw_codepoint(codepoint, px, bottom_py,
-                       terminal_color_pixel((u8)fg),
-                       terminal_color_pixel((u8)bg));
+        terminal_draw_codepoint(codepoint, px, bottom_py,
+                                terminal_color_pixel((u8)fg),
+                                terminal_color_pixel((u8)bg));
         stats.glyph_render_count++;
     }
 
