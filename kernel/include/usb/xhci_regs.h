@@ -157,7 +157,7 @@ typedef struct {
 #define XHCI_PORTSC_WDE                  (1 << 26) /* Wake on Disconnect Enable */
 #define XHCI_PORTSC_WOE                  (1 << 27) /* Wake on Over-Current Enable */
 #define XHCI_PORTSC_DR                   (1 << 30) /* Device Removable */
-#define XHCI_PORTSC_WPR                  (1 << 31) /* Warm Port Reset */
+#define XHCI_PORTSC_WPR                  (1U << 31) /* Warm Port Reset */
 
 /* * CRITICAL: Read-Modify-Write Protection Mask for PORTSC.
  * These bits are Read-Write-1-to-Clear. If you read PORTSC and write the same 
