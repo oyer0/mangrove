@@ -103,20 +103,28 @@ make test-all MTS_OUTPUT="$PWD/build/mts-comprehensive-example"
 make test-mts                    # Cheap orchestration controls only
 ```
 
-On Windows, `make test` and `make test-all` first validate native GCC
-ASan/UBSan and CDB heap-scan controls. MTS then runs every selected host group
-twice: `host-asan-<group>` uses the existing ASan/UBSan instrumentation, and
-`host-heap-<group>` uses UBSan plus CDB's exit-time `!heap -l` reachability
-scan. The separate profiles are required because the GCC ASan address-space
-layout prevents CDB's whole-process heap scan from completing. Both profiles
-run the same host group command and retain its original assertions and
-oracles. The heap profile uses `build/windows-host-heap` for Make outputs so
-incremental builds cannot reuse objects or archives compiled in the ASan
-profile.
+### Windows host profiles
 
-The Windows heap-profile `test-history` group has a two-hour deadline because
-its exhaustive MGFS fault-injection cases each launch independent fixtures and
-filesystem checkers under CDB. Its assertions and per-case checks are unchanged.
+Ordinary Windows `make test` and the host part of `make test-all` run the
+GCC ASan/UBSan controls and schedule `host-asan-<group>` once per host
+group. CDB and its symbol cache are only needed for the supplemental profile.
+
+To add the supplemental profile, use `make test MTS_WINDOWS_HEAP=1` or
+`make test-all MTS_WINDOWS_HEAP=1`. In PowerShell, use
+`.\build-windows.ps1 -Task test -WindowsHeap`. Make runs the CDB controls
+before MTS. When invoking `mts.py` directly in the configured environment,
+run `make check-host-windows-heap` first, then pass `--windows-heap` with
+`host` or `all`.
+
+The supplemental profile adds `host-heap-<group>` with UBSan and CDB's
+exit-time `!heap -l` reachability scan. ASan's address-space layout prevents
+that scan from completing. Both profiles run the same group commands and retain
+their assertions and oracles. The heap profile uses `build/windows-host-heap`
+to keep its objects and archives separate from the ordinary profile.
+
+The Windows heap-profile `test-history` group has a two-hour deadline for its
+MGFS fault-injection cases and independent checker runs under CDB. It remains
+unverified in the supplemental heap profile. An interrupted run is incomplete.
 
 The Windows heap profile detects unreachable busy allocations in the native
 process heaps used by MinGW `malloc`, including direct and parent-linked
@@ -124,10 +132,10 @@ indirect leaks; it also checks that globally reachable allocations are not
 reported. It is a native reachability check, not GCC LeakSanitizer, and it
 does not provide allocation-site stack traces. Raw `VirtualAlloc` regions and
 custom arenas are outside both this process-heap scan and ordinary GCC
-LeakSanitizer interception; those require explicit ownership tests. The CDB
-probe and each fixture scan are mandatory: a missing debugger, mismatched
-symbols, incomplete scan, or detected leak fails the selected Windows host
-profile instead of being skipped.
+LeakSanitizer interception. Explicit ownership tests cover those mechanisms.
+When the supplemental profile is selected, the CDB controls and each marked
+fixture scan are required. A missing debugger, mismatched symbols, incomplete
+scan, or detected leak prevents a passing supplemental result.
 
 CDB scans apply to marked native test executables launched by the shared host
 process helper. A test that loads a shared library into its Python interpreter

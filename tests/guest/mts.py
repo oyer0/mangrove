@@ -49,7 +49,8 @@ def guest_build_argument(build):
                          "Choose a new --output directory on that volume or change TMPDIR.") from error
 
 
-def plan(profile, make, output, accel, firmware, qemu, comprehensive=False):
+def plan(profile, make, output, accel, firmware, qemu, comprehensive=False,
+         *, windows_heap=False):
     full_guest = comprehensive or profile == "all"
     host_profiles = [("", {})]
     if os.name == "nt" and profile in ("host", "all"):
@@ -60,13 +61,14 @@ def plan(profile, make, output, accel, firmware, qemu, comprehensive=False):
                     "-fsanitize=address,undefined -fno-sanitize-recover=all",
                 "MANGROVE_SANITIZER_NAME": "address,undefined",
             }),
-            ("heap", {
+        ]
+        if windows_heap:
+            host_profiles.append(("heap", {
                 "MANGROVE_WINDOWS_TEST_PROFILE": "heap",
                 "MANGROVE_SANITIZER_FLAGS":
                     "-fsanitize=undefined -fno-sanitize-recover=all",
                 "MANGROVE_SANITIZER_NAME": "undefined",
-            }),
-        ]
+            }))
     groups = []
     for profile_name, environment in host_profiles:
         for name in HOST:
@@ -326,6 +328,8 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--comprehensive", action="store_true",
                         help="run the comprehensive guest matrix with the guest profile")
+    parser.add_argument("--windows-heap", action="store_true",
+                        help="add the supplemental Windows UBSan/CDB host profile")
     artifacts.add_retention_argument(parser)
     parser.add_argument("--accel", choices=("tcg", "kvm", "whpx", "hvf"))
     parser.add_argument("--ovmf-code", type=Path, default=default_path("code"))
@@ -333,6 +337,8 @@ def main():
     args = parser.parse_args()
     if args.comprehensive and args.profile != "guest":
         parser.error("--comprehensive requires the guest profile")
+    if args.windows_heap and (os.name != "nt" or args.profile == "guest"):
+        parser.error("--windows-heap requires Windows and the host or all profile")
     if os.name == "nt" and args.profile != "host":
         destination = args.output if args.output is not None else os.environ.get("TMPDIR")
         if destination:
@@ -383,7 +389,8 @@ def main():
     env.setdefault("ASAN_OPTIONS", "detect_leaks=0")
     Path(env["TMPDIR"]).mkdir()
     groups = plan(args.profile, args.make, output, args.accel,
-                  (args.ovmf_code, args.ovmf_vars), args.qemu, args.comprehensive)
+                  (args.ovmf_code, args.ovmf_vars), args.qemu, args.comprehensive,
+                  windows_heap=args.windows_heap)
     report["revision"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     report["tracked_diff_sha256"] = hashlib.sha256(subprocess.check_output(
         ["git", "diff", "HEAD", "--"], cwd=ROOT)).hexdigest()

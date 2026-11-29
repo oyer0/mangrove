@@ -9,11 +9,15 @@ param(
     [string] $ExfatToolsBin,
     [string] $WindowsCdb,
     [string] $WindowsSymbolCache,
-    [string[]] $MakeArgument = @()
+    [string[]] $MakeArgument = @(),
+    [switch] $WindowsHeap
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = $PSScriptRoot
+if ($WindowsHeap -and $Task -ne 'test') {
+    throw '-WindowsHeap requires -Task test.'
+}
 
 $savedEnvironment = @{}
 foreach ($name in 'MSYSTEM', 'CHERE_INVOKING', 'MANGROVE_UEFI_BIN', 'PYTHONPATH',
@@ -92,10 +96,10 @@ try {
         $env:MANGROVE_SANITIZER_CC = $SanitizerGcc
     }
     if ($WindowsCdb) {
-        if (-not (Test-Path -LiteralPath $WindowsCdb -PathType Leaf)) {
-            throw "Windows CDB executable not found: $WindowsCdb"
+        if (-not [IO.Path]::IsPathRooted($WindowsCdb)) {
+            $WindowsCdb = Join-Path $repoRoot $WindowsCdb
         }
-        $env:MANGROVE_WINDOWS_CDB = (Resolve-Path -LiteralPath $WindowsCdb).Path
+        $env:MANGROVE_WINDOWS_CDB = $WindowsCdb
     }
     if (-not $WindowsSymbolCache) {
         $WindowsSymbolCache = Join-Path $repoRoot 'build\windows-symbols'
@@ -158,6 +162,7 @@ try {
     $makeArguments = @("ELF_TOOL_PREFIX=$ElfToolPrefix")
     if ($qemuExecutable) { $makeArguments += "QEMU=$qemuExecutable" }
     $makeArguments += @($targets[$Task]) + @($MakeArgument)
+    if ($WindowsHeap) { $makeArguments += 'MTS_WINDOWS_HEAP=1' }
     & (Join-Path $msysBin 'make.exe') @makeArguments
     $makeExitCode = $LASTEXITCODE
 } finally {

@@ -136,29 +136,6 @@ class Orchestration(unittest.TestCase):
     def test_profiles_and_atomic_summary(self):
         plans = {p: mts.plan(p, "make", self.output, "tcg", (Path("code"), Path("vars")), "qemu")
                  for p in ("host", "guest", "all")}
-        host_groups = [g for g in plans["host"]
-                       if not g.skip and g.command[-1].startswith("test-")]
-        if os.name == "nt":
-            self.assertEqual(
-                [group.name for group in host_groups],
-                ["host-asan-" + name for name in mts.HOST] +
-                ["host-heap-" + name for name in mts.HOST])
-            by_name = {group.name: group for group in host_groups}
-            self.assertEqual(by_name["host-heap-history"].seconds, 7200)
-            self.assertEqual(by_name["host-asan-history"].seconds, 1800)
-            for group in host_groups:
-                profile = "heap" if group.name.startswith("host-heap-") else "asan"
-                self.assertEqual(group.environment["MANGROVE_WINDOWS_TEST_PROFILE"],
-                                 profile)
-                self.assertIn("undefined",
-                              group.environment["MANGROVE_SANITIZER_FLAGS"])
-                if profile == "heap":
-                    self.assertNotIn("address", group.environment["MANGROVE_SANITIZER_FLAGS"])
-                else:
-                    self.assertIn("address", group.environment["MANGROVE_SANITIZER_FLAGS"])
-        else:
-            self.assertEqual([group.command[-1] for group in host_groups],
-                             ["test-" + name for name in mts.HOST])
         standard = [g.name for g in plans["guest"] if not g.skip]
         self.assertEqual(standard, ["guest-build", "guest-root", "guest-secondary"])
         full_guest = mts.plan("guest", "make", self.output, "tcg",
@@ -176,6 +153,43 @@ class Orchestration(unittest.TestCase):
         mts.save(self.output, dict(status="PASS"))
         self.assertEqual(json.loads((self.output / "summary.json").read_text())["status"], "PASS")
         self.assertFalse((self.output / "summary.tmp").exists())
+
+    def test_windows_heap_profile_is_opt_in(self):
+        firmware = (Path("code"), Path("vars"))
+        for platform in ("nt", "posix"):
+            for profile in ("host", "all", "guest"):
+                for enabled in (False, True):
+                    with self.subTest(platform=platform, profile=profile, enabled=enabled):
+                        with patch.object(mts.os, "name", platform):
+                            groups = mts.plan(profile, "make", self.output, "tcg",
+                                              firmware, "qemu", windows_heap=enabled)
+                        host = [g for g in groups
+                                if not g.skip and g.name.startswith("host-")]
+                        if profile == "guest":
+                            self.assertEqual(host, [])
+                            continue
+                        modes = ["asan"] if platform == "nt" else [""]
+                        if platform == "nt" and enabled:
+                            modes.append("heap")
+                        self.assertEqual(
+                            [g.name for g in host],
+                            ["host-" + (mode + "-" if mode else "") + name
+                             for mode in modes for name in mts.HOST])
+                        self.assertEqual([g.command[-1] for g in host],
+                                         ["test-" + name for name in mts.HOST] * len(modes))
+                        for group in host:
+                            if platform != "nt":
+                                self.assertEqual(group.environment, {})
+                                continue
+                            heap = group.name.startswith("host-heap-")
+                            mode = "heap" if heap else "asan"
+                            self.assertEqual(group.environment["MANGROVE_WINDOWS_TEST_PROFILE"],
+                                             mode)
+                            flags = group.environment["MANGROVE_SANITIZER_FLAGS"]
+                            self.assertIn("undefined", flags)
+                            self.assertEqual("address" in flags, not heap)
+                            if group.name.endswith("-history"):
+                                self.assertEqual(group.seconds, 7200 if heap else 1800)
 
     def test_group_environment_overlay(self):
         group = self.run_group(

@@ -4,9 +4,9 @@ Windows is supported primarily for building, running, and experimenting with
 Mangrove, including testing functionality inside its guest OS. Linux is the
 recommended host for active source development because Windows has different
 host compiler and diagnostic coverage. The Windows host suite provides GCC
-ASan/UBSan and a supplementary CDB process-heap reachability scan; it does not
-provide native GCC LeakSanitizer. CDB's coverage and exclusions are described
-in [host-test diagnostic coverage](#images-and-tests).
+ASan/UBSan for ordinary host testing and an opt-in CDB process-heap
+reachability scan. Native GCC LeakSanitizer is unavailable in the tested setup.
+See [host-test diagnostic coverage](#images-and-tests) for the limits.
 
 The Windows workflow uses PowerShell for Git and project commands, MSYS2
 UCRT64 for host tools, a Windows-hosted GNU GCC cross compiler and GNU
@@ -70,9 +70,10 @@ trace preflight.
 
 The build-only minimum is Git, MSYS2 Make/GCC/binutils/Python, UCRT64
 MinGW-w64 GCC/binutils, and a compatible x86-64 ELF GCC/binutils toolchain.
-The full host MTS profile additionally uses native ASan/UBSan GCC, the Windows
-Debugging Tools command-line CDB and SymChk with matching `ntdll.pdb` symbols,
-MPFR/MPC, FAT tools, mtools, and the local exfatprogs tools. Guest qualification adds
+Ordinary host MTS uses native ASan/UBSan GCC, MPFR/MPC, FAT tools, mtools,
+and local exfatprogs. The supplemental heap profile also needs the Windows
+Debugging Tools command-line CDB and SymChk with matching `ntdll.pdb` symbols.
+Guest qualification adds
 QEMU, bundled OVMF, WHPX, and QEMU's required trace backends/events. The single
 package command above installs the complete set for convenience.
 
@@ -391,8 +392,10 @@ any image or flashing utility.
 `libasan` and `libubsan`. The tested sanitizer-capable GCC 14.4 targets
 `x86_64-w64-mingw32`, uses the `mcf` thread model, and ships both runtime
 archives. Host fixtures use shared Win32 adapters for locks, condition variables,
-barriers, and threads. Windows MTS runs each required host group under both
-ASan/UBSan and UBSan plus process-heap reachability checking.
+barriers, and threads. Ordinary MTS schedules the ASan/UBSan profile.
+Use `.\build-windows.ps1 -Task test -WindowsHeap` or
+`make test MTS_WINDOWS_HEAP=1` to add the supplemental UBSan/CDB profile.
+`make test-all MTS_WINDOWS_HEAP=1` adds it to comprehensive qualification.
 
 PowerShell, direct Make, and MTS use the same process-local policy to capture
 crash diagnostics and exact exit statuses without Windows error dialogs.
@@ -440,12 +443,15 @@ The tested GCC cannot link `-fsanitize=leak`, and enabling
 leaking controls. Windows MTS records this distinction rather than describing
 the CDB scan as compiler instrumentation.
 
+### Optional CDB setup
+
 CDB and SymChk are part of Microsoft's standalone Debugging Tools for Windows;
 install that component from the [Windows SDK installer](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/debugger-download-tools)
 and select only **Debugging Tools for Windows**. No WinDbg graphical debugger
 is launched by MTS. The first symbol setup downloads the PDB matching the
 current system `ntdll.dll` into the ignored repository-local cache; the MTS
-preflight verifies it with SymChk, after which qualification works offline:
+preflight verifies it with SymChk. The supplemental profile can then use
+the cache offline:
 
 ```powershell
 $debuggers = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Debuggers\x64'

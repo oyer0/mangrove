@@ -901,20 +901,27 @@ MTS_OUTPUT ?=
 MTS_ACCEL ?= $(NATIVE_GUEST_ACCEL)
 MTS_COMPREHENSIVE ?= 0
 MTS_RETAIN_ARTIFACTS ?= 0
+MTS_WINDOWS_HEAP ?= 0
+ifneq ($(findstring _NT,$(UNAME)),)
+ifneq ($(filter 1 yes true,$(MTS_WINDOWS_HEAP)),)
+MTS_WINDOWS_HEAP_CHECK := check-host-windows-heap
+MTS_WINDOWS_HEAP_ARG := --windows-heap
+endif
+endif
 MTS_ARGS = --make "$(MAKE)" --qemu "$(QEMU)" $(if $(MTS_OUTPUT),--output "$(MTS_OUTPUT)") $(if $(filter 1 yes true,$(MTS_RETAIN_ARTIFACTS)),--retain-artifacts) --accel "$(MTS_ACCEL)" --ovmf-code "$(OVMF_CODE_SOURCE)" --ovmf-vars "$(OVMF_VARS_SOURCE)"
 .PHONY: test test-guest test-all test-mts
-test: check-host-sanitizers check-host-windows-heap
-	python3 tests/guest/mts.py host $(MTS_ARGS)
+test: check-host-sanitizers $(MTS_WINDOWS_HEAP_CHECK)
+	python3 tests/guest/mts.py host $(MTS_ARGS) $(MTS_WINDOWS_HEAP_ARG)
 
 test-guest:
 	$(QEMU_ACCEL_PREFLIGHT) "$(MTS_ACCEL)"
 	$(if $(filter 1 yes true,$(MTS_COMPREHENSIVE)),python3 tools/check_qemu_trace.py --qemu "$(QEMU)")
 	python3 tests/guest/mts.py guest $(MTS_ARGS) $(if $(filter 1 yes true,$(MTS_COMPREHENSIVE)),--comprehensive)
 
-test-all: check-host-sanitizers check-host-windows-heap
+test-all: check-host-sanitizers $(MTS_WINDOWS_HEAP_CHECK)
 	$(QEMU_ACCEL_PREFLIGHT) "$(MTS_ACCEL)"
 	python3 tools/check_qemu_trace.py --qemu "$(QEMU)"
-	python3 tests/guest/mts.py all $(MTS_ARGS)
+	python3 tests/guest/mts.py all $(MTS_ARGS) $(MTS_WINDOWS_HEAP_ARG)
 
 test-mts:
 	python3 tests/guest/mts_test.py
