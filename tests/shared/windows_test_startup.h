@@ -2,6 +2,10 @@
 #pragma once
 
 #ifdef _WIN32
+#ifdef MANGROVE_WINDOWS_HEAP_LEAK_CHECK
+static const volatile char mangrove_windows_heap_marker[] =
+    "MANGROVE_WINDOWS_HEAP_CHECK_BINARY";
+#endif
 /* Keep failures visible to the test harness while preventing the UCRT from
  * opening an interactive abort dialog in unattended host-test processes. */
 typedef unsigned int mangrove_test_error_mode_t;
@@ -40,6 +44,9 @@ static void mangrove_test_configure_crt(const char *name)
 
 static void __attribute__((constructor)) mangrove_test_process_startup(void)
 {
+#ifdef MANGROVE_WINDOWS_HEAP_LEAK_CHECK
+    (void)mangrove_windows_heap_marker[0];
+#endif
     const mangrove_test_error_mode_t no_windows_error_dialogs = 0x00008003U;
     (void)SetErrorMode(GetErrorMode() | no_windows_error_dialogs);
 

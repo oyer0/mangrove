@@ -4,6 +4,7 @@
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -99,17 +100,25 @@ void *memcpy(void *,const void *,usize);
 void *memmove(void *,const void *,usize);
 int memcmp(const void *,const void *,usize);
 ''')
-    flags=[CC,'-std=c17','-O1','-Wall','-Wextra','-Werror','-Wno-misleading-indentation',
-           '-fno-builtin','-fsanitize=address,undefined','-fno-sanitize-recover=all']
+    base_flags=[CC,'-std=c17','-O1','-Wall','-Wextra','-Werror','-Wno-misleading-indentation',
+                '-fno-builtin']
+    sanitizer_flags=shlex.split(os.environ.get(
+        'MANGROVE_SANITIZER_FLAGS',
+        '-fsanitize=address,undefined -fno-sanitize-recover=all'))
+    asan_control_flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all']
     renames=['strlen','strcmp','strncmp','strchr','strrchr','strstr','strpbrk',
              'strspn','strcspn','strcpy','strncpy','strncat','strcoll','strxfrm',
              'strcat','memchr','memset','memcpy','memmove','memcmp']
     for historical,source in [(False,ROOT/'libc/src/string.c'),(True,old)]:
+        flags=base_flags+(asan_control_flags if historical else sanitizer_flags)
         obj=folder/'string.o';binary=folder/'test'
         includes=['-I'+str(legacy_include)] if historical else ['-I'+str(ROOT/'libc/include'),'-I'+str(ROOT/'include')]
         command=flags+includes+['-D'+n+'=probe_'+n for n in renames]
         command+=['-c',str(source),'-o',str(obj)]
-        subprocess.run(command,check=True)
+        compile_environment=os.environ.copy()
+        if historical:
+            compile_environment['MANGROVE_WINDOWS_PRESERVE_ASAN']='1'
+        subprocess.run(command,check=True,env=compile_environment)
         selected_fixture=fixture
         if historical:
             selected_fixture=folder/'historical-test.c'
@@ -130,10 +139,11 @@ int main(void) {
         if not historical:
             strtok_obj=folder/'strtok.o'
             subprocess.run(flags+includes+['-Dstrtok=probe_strtok','-c',
-                str(ROOT/'libc/src/strtok.c'),'-o',str(strtok_obj)],check=True)
+                str(ROOT/'libc/src/strtok.c'),'-o',str(strtok_obj)],check=True,
+                env=compile_environment)
             objects.append(strtok_obj)
         subprocess.run(flags+[str(selected_fixture)]+[str(item) for item in objects]+
-                        ['-o',str(binary)],check=True)
+                        ['-o',str(binary)],check=True,env=compile_environment)
         result=subprocess.run([str(binary)],text=True,capture_output=True,timeout=15,
             env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
         if historical:

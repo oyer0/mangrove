@@ -7,6 +7,8 @@ param(
     [string] $QemuBin,
     [string] $SanitizerGcc,
     [string] $ExfatToolsBin,
+    [string] $WindowsCdb,
+    [string] $WindowsSymbolCache,
     [string[]] $MakeArgument = @()
 )
 
@@ -15,7 +17,8 @@ $repoRoot = $PSScriptRoot
 
 $savedEnvironment = @{}
 foreach ($name in 'MSYSTEM', 'CHERE_INVOKING', 'MANGROVE_UEFI_BIN', 'PYTHONPATH',
-                  'Path', 'MANGROVE_SANITIZER_CC') {
+                  'Path', 'MANGROVE_SANITIZER_CC', 'MANGROVE_WINDOWS_CDB',
+                  'MANGROVE_WINDOWS_SYMBOL_CACHE') {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 Push-Location -LiteralPath $repoRoot
@@ -29,6 +32,8 @@ try {
         if (-not $QemuBin) { $QemuBin = $settings.QemuBin }
         if (-not $SanitizerGcc) { $SanitizerGcc = $settings.SanitizerGcc }
         if (-not $ExfatToolsBin) { $ExfatToolsBin = $settings.ExfatToolsBin }
+        if (-not $WindowsCdb) { $WindowsCdb = $settings.WindowsCdb }
+        if (-not $WindowsSymbolCache) { $WindowsSymbolCache = $settings.WindowsSymbolCache }
     }
     if (-not $Msys2Root) { $Msys2Root = $env:MSYS2_ROOT }
     if (-not $ElfToolchainBin) { $ElfToolchainBin = $env:MANGROVE_ELF_TOOLCHAIN_BIN }
@@ -36,6 +41,8 @@ try {
     if (-not $QemuBin) { $QemuBin = $env:MANGROVE_QEMU_BIN }
     if (-not $SanitizerGcc) { $SanitizerGcc = $env:MANGROVE_SANITIZER_CC }
     if (-not $ExfatToolsBin) { $ExfatToolsBin = $env:MANGROVE_EXFAT_TOOLS_BIN }
+    if (-not $WindowsCdb) { $WindowsCdb = $env:MANGROVE_WINDOWS_CDB }
+    if (-not $WindowsSymbolCache) { $WindowsSymbolCache = $env:MANGROVE_WINDOWS_SYMBOL_CACHE }
     if (-not $Msys2Root -or -not (Test-Path (Join-Path $Msys2Root 'usr\bin\make.exe'))) {
         throw 'Set Msys2Root in build/windows.local.psd1 or MSYS2_ROOT to the MSYS2 installation directory.'
     }
@@ -84,6 +91,19 @@ try {
     if ($SanitizerGcc) {
         $env:MANGROVE_SANITIZER_CC = $SanitizerGcc
     }
+    if ($WindowsCdb) {
+        if (-not (Test-Path -LiteralPath $WindowsCdb -PathType Leaf)) {
+            throw "Windows CDB executable not found: $WindowsCdb"
+        }
+        $env:MANGROVE_WINDOWS_CDB = (Resolve-Path -LiteralPath $WindowsCdb).Path
+    }
+    if (-not $WindowsSymbolCache) {
+        $WindowsSymbolCache = Join-Path $repoRoot 'build\windows-symbols'
+    }
+    if (-not [IO.Path]::IsPathRooted($WindowsSymbolCache)) {
+        $WindowsSymbolCache = Join-Path $repoRoot $WindowsSymbolCache
+    }
+    $env:MANGROVE_WINDOWS_SYMBOL_CACHE = $WindowsSymbolCache
 
     $required = @('gcc', 'x86_64-w64-mingw32-gcc', 'ld',
                   "$ElfToolPrefix-gcc", "$ElfToolPrefix-ld", "$ElfToolPrefix-ar",

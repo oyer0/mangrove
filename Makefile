@@ -30,7 +30,7 @@ BOOT_LD  := $(UEFI_BIN)/ld
 endif
 # A direct host-test Make invocation selects native GCC by target and real
 # sanitizer capability. Build-only goals need the ordinary UCRT64 host GCC.
-ifneq ($(filter test% check-host-sanitizers,$(MAKECMDGOALS)),)
+ifneq ($(filter test% check-host-sanitizers check-host-windows-heap,$(MAKECMDGOALS)),)
 ifeq ($(MANGROVE_SANITIZER_CC_VALIDATED),1)
 override HOST_CC := $(MANGROVE_SANITIZER_CC)
 else
@@ -46,11 +46,15 @@ export MANGROVE_SANITIZER_CC MANGROVE_SANITIZER_CC_VALIDATED
 # sanitizer/runtime DLLs. Keep its bin directory in this Make process tree
 # even when the compiler was configured by absolute path outside PATH.
 export PATH := $(shell dirname "$$(cygpath -u "$(MANGROVE_SANITIZER_CC)")"):$(PATH)
-# Windows test instrumentation is mandatory once a capable host GCC has
-# been selected. An empty caller environment must not make MFQS or checker
-# fixtures run without ASan/UBSan.
+# Windows host qualification has separate ASan/UBSan and reachability-heap
+# profiles. The debugger scan cannot inspect GCC ASan's reserved address space.
+ifeq ($(MANGROVE_WINDOWS_TEST_PROFILE),heap)
+override MANGROVE_SANITIZER_FLAGS := -fsanitize=undefined -fno-sanitize-recover=all
+override MANGROVE_SANITIZER_NAME := undefined
+else
 override MANGROVE_SANITIZER_FLAGS := -fsanitize=address,undefined -fno-sanitize-recover=all
 override MANGROVE_SANITIZER_NAME := address,undefined
+endif
 export MANGROVE_SANITIZER_FLAGS MANGROVE_SANITIZER_NAME
 else
 HOST_CC     := gcc
@@ -69,6 +73,9 @@ HOST_LIBC_INCLUDE_FLAGS := -Iinclude -idirafter libc/include
 FSSTRESS_HOST_ADAPTER := userspace/fsstress/windows.c
 RUN_TEST_PROCESS := python3 tests/shared/windows_test_process.py --
 HOST_WINDOWS_TEST_STARTUP_FLAGS := -include tests/shared/windows_test_startup.h
+ifeq ($(MANGROVE_WINDOWS_TEST_PROFILE),heap)
+HOST_WINDOWS_TEST_STARTUP_FLAGS += -DMANGROVE_WINDOWS_HEAP_LEAK_CHECK
+endif
 MANGROVE_WINDOWS_TEST_SUPPORT := $(shell cygpath -m "$(CURDIR)/tests/shared")
 export PYTHONPATH := $(MANGROVE_WINDOWS_TEST_SUPPORT)$(if $(PYTHONPATH),;$(PYTHONPATH))
 # Python's subprocess passes a bare argv[0] through CreateProcess. The Windows
@@ -179,12 +186,17 @@ MISSING_ELF_TOOLS  := $(foreach tool,$(ELF_TOOLS),$(if $(shell command -v $(tool
 # Keep the raw compiler path for Python test arguments. MSYS shell commands
 # use its POSIX spelling, quoted to support configured paths containing spaces.
 ifneq ($(findstring _NT,$(UNAME)),)
-HOST_CC_COMMAND := "$(shell cygpath -u "$(HOST_CC)")"
+HOST_CC_EXECUTABLE := $(shell cygpath -u "$(HOST_CC)")
+HOST_CC_COMMAND := "$(HOST_CC_EXECUTABLE)"
+ifeq ($(MANGROVE_WINDOWS_TEST_PROFILE),heap)
+HOST_CC_COMMAND := bash tests/shared/windows_test_cc.sh "$(HOST_CC_EXECUTABLE)"
+endif
 HOST_CC_COMMAND += $(HOST_WINDOWS_TEST_STARTUP_FLAGS)
 else
-HOST_CC_COMMAND := "$(HOST_CC)"
+HOST_CC_EXECUTABLE := $(HOST_CC)
+HOST_CC_COMMAND := "$(HOST_CC_EXECUTABLE)"
 endif
-MISSING_HOST_TOOLS := $(if $(shell command -v $(HOST_CC_COMMAND) 2>/dev/null),,$(HOST_CC))
+MISSING_HOST_TOOLS := $(if $(shell command -v "$(HOST_CC_EXECUTABLE)" 2>/dev/null),,$(HOST_CC))
 ifneq ($(strip $(MISSING_BOOT_TOOLS)),)
 ifneq ($(findstring _NT,$(UNAME)),)
 $(error Missing MinGW-w64 UEFI compiler or linker: $(MISSING_BOOT_TOOLS). Install mingw-w64-ucrt-x86_64-gcc and mingw-w64-ucrt-x86_64-binutils in MSYS2 UCRT64.)
@@ -226,8 +238,17 @@ QEMU_PLATFORM_ARGS = -accel $(QEMU_ACCEL) -cpu $(QEMU_CPU)
 
 BUILD_DIR    := build
 ifneq ($(findstring _NT,$(UNAME)),)
+ifeq ($(MANGROVE_WINDOWS_TEST_PROFILE),heap)
+# Heap reachability uses UBSan instead of ASan. Keep its persistent Make
+# outputs separate so a prior sanitizer profile cannot leave incompatible
+# instrumented objects or archives for incremental builds.
+BUILD_DIR := build/windows-host-heap
+endif
 EXFAT_TOOLS_BIN ?= $(if $(MANGROVE_EXFAT_TOOLS_BIN),$(MANGROVE_EXFAT_TOOLS_BIN),build/windows-exfat/bin)
 export PATH := $(shell cygpath -au "$(EXFAT_TOOLS_BIN)"):$(PATH)
+MANGROVE_WINDOWS_SYMBOL_CACHE ?= $(shell cygpath -m "$(abspath build/windows-symbols)")
+MANGROVE_WINDOWS_HEAP_LOG_DIR ?= $(shell cygpath -m "$(abspath $(BUILD_DIR)/windows-heap-runs)")
+export MANGROVE_WINDOWS_SYMBOL_CACHE MANGROVE_WINDOWS_HEAP_LOG_DIR
 endif
 ifeq ($(findstring _NT,$(UNAME)),)
 HOST_TEST_DIR ?= $(abspath $(BUILD_DIR))/host-tests
@@ -832,10 +853,17 @@ DEPS := $(BOOT_OBJS:.o=.d) $(ALL_KERNEL_OBJS:.o=.d)
 # Everyday targets
 all: image
 
-.PHONY: check-host-sanitizers
+.PHONY: check-host-sanitizers check-host-windows-heap
 check-host-sanitizers:
 ifneq ($(findstring _NT,$(UNAME)),)
 	python3 tests/toolchain/windows_sanitizer_probe_test.py "$(HOST_CC)"
+else
+	@:
+endif
+
+check-host-windows-heap:
+ifneq ($(findstring _NT,$(UNAME)),)
+	python3 tests/toolchain/windows_heap_leak_probe_test.py "$(HOST_CC)"
 else
 	@:
 endif
@@ -875,7 +903,7 @@ MTS_COMPREHENSIVE ?= 0
 MTS_RETAIN_ARTIFACTS ?= 0
 MTS_ARGS = --make "$(MAKE)" --qemu "$(QEMU)" $(if $(MTS_OUTPUT),--output "$(MTS_OUTPUT)") $(if $(filter 1 yes true,$(MTS_RETAIN_ARTIFACTS)),--retain-artifacts) --accel "$(MTS_ACCEL)" --ovmf-code "$(OVMF_CODE_SOURCE)" --ovmf-vars "$(OVMF_VARS_SOURCE)"
 .PHONY: test test-guest test-all test-mts
-test: check-host-sanitizers
+test: check-host-sanitizers check-host-windows-heap
 	python3 tests/guest/mts.py host $(MTS_ARGS)
 
 test-guest:
@@ -883,7 +911,7 @@ test-guest:
 	$(if $(filter 1 yes true,$(MTS_COMPREHENSIVE)),python3 tools/check_qemu_trace.py --qemu "$(QEMU)")
 	python3 tests/guest/mts.py guest $(MTS_ARGS) $(if $(filter 1 yes true,$(MTS_COMPREHENSIVE)),--comprehensive)
 
-test-all:
+test-all: check-host-sanitizers check-host-windows-heap
 	$(QEMU_ACCEL_PREFLIGHT) "$(MTS_ACCEL)"
 	python3 tools/check_qemu_trace.py --qemu "$(QEMU)"
 	python3 tests/guest/mts.py all $(MTS_ARGS)

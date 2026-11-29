@@ -27,8 +27,9 @@ class QemuAcceleratorTests(unittest.TestCase):
 
     def test_linux_default_selection_fails_when_kvm_is_unavailable(self):
         diagnostic = io.StringIO()
-        with patch.object(qemu_accel, "accel_error", return_value=
-                          "KVM device is unavailable"):
+        with patch.object(qemu_accel, "default_accel", return_value="kvm"), \
+                patch.object(qemu_accel, "accel_error", return_value=
+                             "KVM device is unavailable"):
             with contextlib.redirect_stderr(diagnostic):
                 with self.assertRaises(SystemExit) as raised:
                     qemu_accel.select_default_accel("qemu-test")

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Serial MTS orchestration. Existing tests retain their own assertions/oracles."""
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import hashlib
 import os
@@ -37,6 +37,7 @@ class Group:
     tools: tuple = ()
     receipt: dict | None = None
     skip: str = ""
+    environment: dict = field(default_factory=dict)
 
 
 def guest_build_argument(build):
@@ -50,11 +51,34 @@ def guest_build_argument(build):
 
 def plan(profile, make, output, accel, firmware, qemu, comprehensive=False):
     full_guest = comprehensive or profile == "all"
-    groups = [Group("host-" + name, [make, "--no-print-directory", "test-" + name],
-                    3600 if name in ("mfqs", "storage") else 1800,
-                    MEDIA if name in ("mfqs", "storage") else (),
-                    skip="host suite not requested by guest profile" if profile == "guest" else "")
-              for name in HOST]
+    host_profiles = [("", {})]
+    if os.name == "nt" and profile in ("host", "all"):
+        host_profiles = [
+            ("asan", {
+                "MANGROVE_WINDOWS_TEST_PROFILE": "asan",
+                "MANGROVE_SANITIZER_FLAGS":
+                    "-fsanitize=address,undefined -fno-sanitize-recover=all",
+                "MANGROVE_SANITIZER_NAME": "address,undefined",
+            }),
+            ("heap", {
+                "MANGROVE_WINDOWS_TEST_PROFILE": "heap",
+                "MANGROVE_SANITIZER_FLAGS":
+                    "-fsanitize=undefined -fno-sanitize-recover=all",
+                "MANGROVE_SANITIZER_NAME": "undefined",
+            }),
+        ]
+    groups = []
+    for profile_name, environment in host_profiles:
+        for name in HOST:
+            group_name = "host-" + (profile_name + "-" if profile_name else "") + name
+            seconds = (7200 if profile_name == "heap" and name == "history" else
+                       3600 if name in ("mfqs", "storage") else 1800)
+            groups.append(Group(
+                group_name, [make, "--no-print-directory", "test-" + name],
+                seconds,
+                MEDIA if name in ("mfqs", "storage") else (),
+                skip="host suite not requested by guest profile" if profile == "guest" else "",
+                environment=environment))
     if profile == "host":
         groups.append(Group("guest", [], skip="guest qualification requires test-guest or test-all"))
     else:
@@ -213,7 +237,10 @@ def execute(group, output, env):
                   executed=False, log=str(output / (group.name + ".log")))
     if group.skip:
         return {**result, "status": "SKIPPED", "reason": group.skip}
-    missing = [tool for tool in group.tools if not shutil.which(tool, path=env["PATH"])]
+    group_environment = dict(env)
+    group_environment.update(group.environment)
+    missing = [tool for tool in group.tools
+               if not shutil.which(tool, path=group_environment["PATH"])]
     if missing:
         return {**result, "reason": "missing prerequisite(s): " + ", ".join(missing)}
     started = time.monotonic()
@@ -223,11 +250,12 @@ def execute(group, output, env):
             process_options = {}
             if os.name == "nt":
                 import windows_job
-                process = windows_job.start(group.command, cwd=ROOT, env=env,
+                process = windows_job.start(group.command, cwd=ROOT,
+                                            env=group_environment,
                                             stdout=log, stderr=subprocess.STDOUT)
             else:
                 process_options["start_new_session"] = True
-                process = subprocess.Popen(group.command, cwd=ROOT, env=env, stdout=log,
+                process = subprocess.Popen(group.command, cwd=ROOT, env=group_environment, stdout=log,
                                            stderr=subprocess.STDOUT, **process_options)
             result["executed"] = True
             while process.poll() is None:

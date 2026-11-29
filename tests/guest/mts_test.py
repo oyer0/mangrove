@@ -136,8 +136,29 @@ class Orchestration(unittest.TestCase):
     def test_profiles_and_atomic_summary(self):
         plans = {p: mts.plan(p, "make", self.output, "tcg", (Path("code"), Path("vars")), "qemu")
                  for p in ("host", "guest", "all")}
-        hosts = [g.command[-1] for g in plans["host"] if not g.skip]
-        self.assertEqual(hosts, ["test-" + name for name in mts.HOST])
+        host_groups = [g for g in plans["host"]
+                       if not g.skip and g.command[-1].startswith("test-")]
+        if os.name == "nt":
+            self.assertEqual(
+                [group.name for group in host_groups],
+                ["host-asan-" + name for name in mts.HOST] +
+                ["host-heap-" + name for name in mts.HOST])
+            by_name = {group.name: group for group in host_groups}
+            self.assertEqual(by_name["host-heap-history"].seconds, 7200)
+            self.assertEqual(by_name["host-asan-history"].seconds, 1800)
+            for group in host_groups:
+                profile = "heap" if group.name.startswith("host-heap-") else "asan"
+                self.assertEqual(group.environment["MANGROVE_WINDOWS_TEST_PROFILE"],
+                                 profile)
+                self.assertIn("undefined",
+                              group.environment["MANGROVE_SANITIZER_FLAGS"])
+                if profile == "heap":
+                    self.assertNotIn("address", group.environment["MANGROVE_SANITIZER_FLAGS"])
+                else:
+                    self.assertIn("address", group.environment["MANGROVE_SANITIZER_FLAGS"])
+        else:
+            self.assertEqual([group.command[-1] for group in host_groups],
+                             ["test-" + name for name in mts.HOST])
         standard = [g.name for g in plans["guest"] if not g.skip]
         self.assertEqual(standard, ["guest-build", "guest-root", "guest-secondary"])
         full_guest = mts.plan("guest", "make", self.output, "tcg",
@@ -155,6 +176,13 @@ class Orchestration(unittest.TestCase):
         mts.save(self.output, dict(status="PASS"))
         self.assertEqual(json.loads((self.output / "summary.json").read_text())["status"], "PASS")
         self.assertFalse((self.output / "summary.tmp").exists())
+
+    def test_group_environment_overlay(self):
+        group = self.run_group(
+            "import os; print(os.environ['MANGROVE_TEST_PROFILE'])",
+            environment={"MANGROVE_TEST_PROFILE": "heap"})
+        self.assertEqual(group["status"], "PASS", group)
+        self.assertIn("heap", Path(group["log"]).read_text())
 
     def test_guest_build_rejects_cross_volume_path(self):
         import ntpath
