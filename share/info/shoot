@@ -81,7 +81,7 @@ CONFIGURATION
 Shoot reads the optional `~/.config/shoot/config` file at startup. `reload`
 reads it again. Missing configuration uses these defaults:
 
-    prompt_color=green
+    prompt_color=bright_green
     completion_color=dark_gray
     completion_case_sensitive=true
     history_enabled=true

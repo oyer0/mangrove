@@ -112,7 +112,7 @@ either file. The currently recognized keys are:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `prompt_color` | `green` | Prompt foreground palette entry. |
+| `prompt_color` | `bright_green` | Prompt foreground palette entry. |
 | `completion_color` | `dark_gray` | Completion text palette entry. |
 | `completion_case_sensitive` | `true` | Command/path completion matching. |
 | `history_enabled` | `true` | Record and navigate session history. |
@@ -132,7 +132,7 @@ number; it continues to run. A missing optional file is normal. Run the
 `reload` built-in to read the current file again.
 
 ```ini
-prompt_color=green
+prompt_color=bright_green
 completion_color=dark_gray
 completion_case_sensitive=true
 history_enabled=true

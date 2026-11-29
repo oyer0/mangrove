@@ -103,7 +103,7 @@ static bool config_error(char *diagnostic, usize capacity, usize line,
 void shoot_config_defaults(shoot_config_t *config)
 {
     if (!config) return;
-    config->prompt_color = MG_TERMINAL_COLOR_GREEN;
+    config->prompt_color = MG_TERMINAL_COLOR_BRIGHT_GREEN;
     config->completion_color = MG_TERMINAL_COLOR_DARK_GRAY;
     config->completion_case_sensitive = true;
     config->history_enabled = true;

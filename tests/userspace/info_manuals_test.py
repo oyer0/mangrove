@@ -169,7 +169,7 @@ def main():
     shoot = sections((INFO_DIR / "shoot").read_text(encoding="utf-8"),
                      INFO_DIR / "shoot")
     assert "CONFIGURATION" in shoot
-    for key in ("prompt_color=green", "history_limit=256",
+    for key in ("prompt_color=bright_green", "history_limit=256",
                 "history_ignore_space=true"):
         assert key in shoot["CONFIGURATION"]
     assert "Unknown keys are ignored" not in shoot["CONFIGURATION"]

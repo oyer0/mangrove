@@ -196,7 +196,8 @@ int main(void)
     setup();
     memset(&config, 0, sizeof(config));
     assert(shoot_config_reload(&config, diagnostic, sizeof(diagnostic)));
-    check_value(&config, MG_TERMINAL_COLOR_GREEN);
+    check_value(&config, MG_TERMINAL_COLOR_BRIGHT_GREEN);
+    assert(config.completion_color == MG_TERMINAL_COLOR_DARK_GRAY);
     assert(directory_creates == 0U && file_creates == 0U);
 
     setup(); seed(legacy, "prompt_color=blue\nhistory_limit=77\n");
@@ -226,11 +227,19 @@ int main(void)
     check_value(&config, MG_TERMINAL_COLOR_CYAN);
     assert(directory_creates == 0U && file_creates == 0U);
 
+    /* A user's explicit classic green setting remains index 2. */
+    setup(); seed(current,
+        "prompt_color=green\ncompletion_color=cyan\n");
+    memset(&config, 0, sizeof(config));
+    assert(shoot_config_reload(&config, diagnostic, sizeof(diagnostic)));
+    check_value(&config, MG_TERMINAL_COLOR_GREEN);
+    assert(config.completion_color == MG_TERMINAL_COLOR_CYAN);
+
     setup(); seed(legacy, "prompt_color=purple\n");
     memset(&config, 0, sizeof(config));
     config.prompt_color = MG_TERMINAL_COLOR_YELLOW;
     assert(!shoot_config_reload(&config, diagnostic, sizeof(diagnostic)));
-    check_value(&config, MG_TERMINAL_COLOR_GREEN);
+    check_value(&config, MG_TERMINAL_COLOR_BRIGHT_GREEN);
     assert(find_file(current) < 0);
     assert(strstr(diagnostic, legacy) != NULL &&
            strstr(diagnostic, "line 1") != NULL &&
@@ -238,7 +247,7 @@ int main(void)
 
     setup(); seed(current, "");
     assert(shoot_config_reload(&config, diagnostic, sizeof(diagnostic)));
-    check_value(&config, MG_TERMINAL_COLOR_GREEN);
+    check_value(&config, MG_TERMINAL_COLOR_BRIGHT_GREEN);
     assert(config.history_limit == 256U && diagnostic[0] == '\0');
 
     setup(); seed(current, "prompt_color=blue\n");
@@ -246,28 +255,28 @@ int main(void)
     memset(&config, 0, sizeof(config));
     config.prompt_color = MG_TERMINAL_COLOR_YELLOW;
     assert(!shoot_config_reload(&config, diagnostic, sizeof(diagnostic)));
-    check_value(&config, MG_TERMINAL_COLOR_GREEN);
+    check_value(&config, MG_TERMINAL_COLOR_BRIGHT_GREEN);
     assert(strstr(diagnostic, current) != NULL &&
            strstr(diagnostic, "I/O failure") != NULL);
 
     setup(); seed(current, "prompt_color=blue\n");
     open_result = MG_ERR_ACCESS_DENIED;
     assert(!shoot_config_reload(&config, diagnostic, sizeof(diagnostic)));
-    check_value(&config, MG_TERMINAL_COLOR_GREEN);
+    check_value(&config, MG_TERMINAL_COLOR_BRIGHT_GREEN);
     assert(strstr(diagnostic, current) != NULL &&
            strstr(diagnostic, "access denied") != NULL);
 
     setup(); seed(current, "prompt_color=blue\n");
     fail_next_allocation = true;
     assert(!shoot_config_reload(&config, diagnostic, sizeof(diagnostic)));
-    check_value(&config, MG_TERMINAL_COLOR_GREEN);
+    check_value(&config, MG_TERMINAL_COLOR_BRIGHT_GREEN);
     assert(strstr(diagnostic, current) != NULL &&
            strstr(diagnostic, "out of memory") != NULL);
 
     setup(); seed(current, "prompt_color=blue\n");
     close_result = MG_ERR_IO;
     assert(!shoot_config_reload(&config, diagnostic, sizeof(diagnostic)));
-    check_value(&config, MG_TERMINAL_COLOR_GREEN);
+    check_value(&config, MG_TERMINAL_COLOR_BRIGHT_GREEN);
     assert(strstr(diagnostic, current) != NULL &&
            strstr(diagnostic, "I/O failure") != NULL);
 
