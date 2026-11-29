@@ -1,5 +1,9 @@
 # macOS development setup
 
+macOS support is experimental and has not been thoroughly tested. Linux is
+the recommended host for active development and complete qualification. The
+known macOS limits are listed in the qualification section below.
+
 Mangrove's macOS build uses GNU tools throughout: native Homebrew GCC for
 host tools and tests, the `x86_64-elf` GCC/Binutils toolchain for the kernel
 and userspace, and MinGW-w64 GCC/Binutils for the UEFI loader. Apple Clang,

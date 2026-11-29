@@ -1,8 +1,9 @@
 # Linux development setup
 
-Linux is Mangrove's primary native build and qualification host. This guide
-covers Fedora and Debian/Ubuntu package families. Use an x86-64 host for the
-complete MTS profile: its MPFR math oracle executes x86-64 host binaries.
+Linux is Mangrove's fully supported and recommended development and testing
+host. This guide covers Fedora and Debian/Ubuntu package families. Use an
+x86-64 host for the complete MTS profile: its MPFR math oracle executes x86-64
+host binaries.
 
 After the operating-system packages are installed and the repository is
 available locally, builds and qualification use the checked-out sources and
@@ -195,9 +196,13 @@ configuration commands.
 
 `make test` runs the complete current host regression profile, including
 sanitizer-backed host fixtures, MPFR/MPC math checks, exFAT checks, and host
-filesystem workloads. Its standard MTS policy disables LeakSanitizer checks
-(`ASAN_OPTIONS=detect_leaks=0`) while retaining ASan/UBSan. Guest campaigns use
-isolated images and default to KVM on Linux. `make test-all` is the full,
+filesystem workloads. GCC provides ASan, UBSan, and LeakSanitizer on Linux.
+The standard MTS policy disables LeakSanitizer checks
+(`ASAN_OPTIONS=detect_leaks=0`) while retaining ASan/UBSan. Leak detection can
+be enabled for applicable tests with `ASAN_OPTIONS=detect_leaks=1 make test`;
+individual recipes that explicitly set `detect_leaks=0` remain outside LSan
+coverage. A Linux host MTS run with leak detection enabled has passed. Guest
+campaigns use isolated images and default to KVM on Linux. `make test-all` is the full,
 expensive qualification profile: it runs host checks plus roughly 140 guest
 boots and requires 64 GiB of free workspace. Keep the evidence directory new
 for each run.

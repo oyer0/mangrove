@@ -3,10 +3,20 @@
 This index links to current system behavior, user guides, and development
 procedures. Source code is authoritative for implementation details.
 
+## Development-host support
+
+Linux is fully supported and recommended for Mangrove source development and
+testing. Windows is supported primarily for building, running, and experimenting
+with Mangrove, including testing inside the guest OS; host toolchain and
+diagnostic differences make it unsuitable as the recommended active source
+development host. macOS is experimental and has not been thoroughly tested.
+Read the host setup guides for verified capabilities and platform-specific
+limits.
+
 ## User guides
 
-- [Windows development setup](development/windows.md): PowerShell entry point,
-  MSYS2 host tools, ELF and UEFI toolchains, virtual disks, and QEMU.
+- [Windows development setup](development/windows.md): supported build, run,
+  and guest experimentation workflow, including host-test diagnostic limits.
 
 - [Shoot shell](shell/README.md): overview and supported execution model.
   - [Command language](shell/language.md): quoting, variables, blocks, scripts,

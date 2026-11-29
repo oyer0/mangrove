@@ -1,5 +1,13 @@
 # Windows development setup
 
+Windows is supported primarily for building, running, and experimenting with
+Mangrove, including testing functionality inside its guest OS. Linux is the
+recommended host for active source development because Windows has different
+host compiler and diagnostic coverage. The Windows host suite provides GCC
+ASan/UBSan and a supplementary CDB process-heap reachability scan; it does not
+provide native GCC LeakSanitizer. CDB's coverage and exclusions are described
+in [host-test diagnostic coverage](#images-and-tests).
+
 The Windows workflow uses PowerShell for Git and project commands, MSYS2
 UCRT64 for host tools, a Windows-hosted GNU GCC cross compiler and GNU
 Binutils for Mangrove's x86-64 ELF targets, and MinGW-w64 GCC/binutils for the
@@ -26,18 +34,24 @@ winget install --id SoftwareFreedomConservancy.QEMU --exact
 winget install --id 7zip.7zip --exact
 ```
 
-Open the MSYS2 UCRT64 shell. Update MSYS2 first. If the update asks you to
-close the shell, do so, open UCRT64 again, and repeat the update command before
-installing the packages below.
+Run MSYS2 package management from PowerShell. If the update asks to close the
+terminal, start a new PowerShell session and repeat `-Syu` before installing
+packages.
 
-```sh
-pacman -Syu
-pacman -S --needed make gcc dosfstools \
-  mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-binutils \
-  mingw-w64-ucrt-x86_64-python \
-  mingw-w64-ucrt-x86_64-mtools \
-  mingw-w64-ucrt-x86_64-mpfr \
+```powershell
+$msys2 = if ($env:MSYS2_ROOT) { $env:MSYS2_ROOT } else { 'C:\msys64' }
+$env:MSYSTEM = 'UCRT64'
+$env:CHERE_INVOKING = '1'
+& (Join-Path $msys2 'usr\bin\pacman.exe') -Syu
+if ($LASTEXITCODE -ne 0) { throw 'MSYS2 update failed' }
+& (Join-Path $msys2 'usr\bin\pacman.exe') -S --needed `
+  make gcc dosfstools `
+  mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-binutils `
+  mingw-w64-ucrt-x86_64-python `
+  mingw-w64-ucrt-x86_64-mtools `
+  mingw-w64-ucrt-x86_64-mpfr `
   mingw-w64-ucrt-x86_64-mpc
+if ($LASTEXITCODE -ne 0) { throw 'MSYS2 development packages failed to install' }
 ```
 
 GNU Make, MSYS2 GCC and `dosfstools` support repository builds and FAT image
@@ -49,10 +63,16 @@ profile also needs native Windows QEMU with WHPX, Simple and log trace
 backends, and the required events; the WinGet package path is checked below. No Linux KVM, Linux
 device tools, cloud service or physical disk is used by this workflow.
 
+QEMU's optional local source build needs additional UCRT64 dependencies listed
+in the [trace-capable QEMU procedure](qemu-trace.md#windows-source-build).
+Those packages are not required when the installed QEMU already passes the
+trace preflight.
+
 The build-only minimum is Git, MSYS2 Make/GCC/binutils/Python, UCRT64
 MinGW-w64 GCC/binutils, and a compatible x86-64 ELF GCC/binutils toolchain.
-The full host MTS profile additionally uses native ASan/UBSan GCC, MPFR/MPC,
-FAT tools, mtools, and the local exfatprogs tools. Guest qualification adds
+The full host MTS profile additionally uses native ASan/UBSan GCC, the Windows
+Debugging Tools command-line CDB and SymChk with matching `ntdll.pdb` symbols,
+MPFR/MPC, FAT tools, mtools, and the local exfatprogs tools. Guest qualification adds
 QEMU, bundled OVMF, WHPX, and QEMU's required trace backends/events. The single
 package command above installs the complete set for convenience.
 
@@ -188,6 +208,11 @@ When blank, the entry point checks the standard WinGet location and then PATH.
 its target and executes ASan and UBSan clean and faulting controls. Set it to
 the path printed by the sanitizer archive extraction above, or pass that path
 with `-SanitizerGcc` to the PowerShell entry point.
+`WindowsCdb` and `WindowsSymbolCache` optionally select the CDB executable and
+local Windows symbol cache used by the heap profile. Their corresponding
+environment variables are `MANGROVE_WINDOWS_CDB` and
+`MANGROVE_WINDOWS_SYMBOL_CACHE`; the defaults discover the installed SDK tools
+and use `build/windows-symbols`.
 `ExfatToolsBin` defaults to
 `build/windows-exfat/bin`, the output directory of the exfatprogs build
 script. The selected path is added to this PowerShell process's PATH.
@@ -277,8 +302,9 @@ trace preflight verifies the six storage/USB trace events and confirms that
 the binary trace-file option works. It starts a diskless `-machine none` QEMU
 instance. The Windows QEMU package must pass this check; if it does not, the
 [trace-capable QEMU guide](qemu-trace.md) documents the reproducible upstream
-source build for Linux, macOS, and Windows. The Windows source-build fallback
-has not been executed as part of Mangrove's Windows qualification.
+source build for Linux, macOS, and Windows. On Windows, the signed QEMU 11.1.3
+source build has been qualified with UCRT64 GCC, WHPX, slirp, and both trace
+backends.
 
 For QEMU acceleration, install the Windows Hypervisor Platform feature from
 an elevated PowerShell when it is not enabled, then restart if requested:
@@ -361,39 +387,107 @@ persistent virtual development disk under `.mangrove/`. `make usb-image`
 creates a regular file under `build/`; do not pass physical device paths to
 any image or flashing utility.
 
-`make test` runs host regression tests. MSYS2 UCRT64 GCC 16.2 lacks
+`make test` runs the complete host MTS profile. MSYS2 UCRT64 GCC 16.2 lacks
 `libasan` and `libubsan`. The tested sanitizer-capable GCC 14.4 targets
 `x86_64-w64-mingw32`, uses the `mcf` thread model, and ships both runtime
 archives. Host fixtures use shared Win32 adapters for locks, condition variables,
-barriers, and threads. All 23 required MTS host groups have passed on Windows,
-including the sanitizer-backed slab, heap, and filesystem regressions.
+barriers, and threads. Windows MTS runs each required host group under both
+ASan/UBSan and UBSan plus process-heap reachability checking.
 
 PowerShell, direct Make, and MTS use the same process-local policy to capture
 crash diagnostics and exact exit statuses without Windows error dialogs.
 The policy applies to tests and their children and leaves Windows-wide error
 reporting settings alone.
 
-Windows host sanitizer coverage uses GCC AddressSanitizer and
-UndefinedBehaviorSanitizer instrumentation. The probe verifies heap, stack,
+Windows host memory checks use two profiles. The first uses GCC
+AddressSanitizer and UndefinedBehaviorSanitizer; its controls cover heap, stack
 and global buffer overflows, use-after-free, signed overflow, invalid shifts,
-and division by zero. On the tested Windows GCC, `-fsanitize=leak` fails to
-link with `cannot find -llsan`. Enabling `ASAN_OPTIONS=detect_leaks=1` also
-exits with an unsupported-platform diagnostic on both a clean program and an
-intentionally leaking one. MTS defaults to `ASAN_OPTIONS=detect_leaks=0`.
-Native Windows LeakSanitizer coverage remains unavailable. Explicit allocation
-and reclamation assertions still run.
+and division by zero. The second uses GCC UBSan and the Windows Debugging Tools
+command-line debugger CDB to run `!heap -l` after each marked host fixture exits.
+MTS runs every required Windows host group in both profiles. The heap profile
+does not link ASan: its reserved address-space layout prevents `!heap -l` from
+finishing its process-wide scan. The existing ASan profile remains separately
+required and unchanged. Make outputs for the heap profile live under
+`build/windows-host-heap`, so incremental builds cannot reuse ASan-instrumented
+objects or archives.
 
-Dr. Memory 2.6.20434 was evaluated as an independent leak checker for
-native GNU-built executables. On Windows 11 build 26300 it failed before a
-clean allocation/free control entered `main` and produced no leak report.
-[Upstream Windows startup failures](https://github.com/DynamoRIO/drmemory/issues/2573)
+Microsoft documents [`!heap -l`](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/-heap)
+as a reachability scan for busy blocks in process heaps. Mangrove's Windows host
+fixtures use MinGW `malloc` and the Win32 process heap; the qualification probe
+verifies clean allocation/free, globally reachable memory, a direct lost
+allocation, and a parent-linked indirect leak. It requires one and two
+unreachable blocks for the positive controls and none for the clean controls.
+The probe also checks target stdin/stdout, exit codes, and unattended abort
+handling. CDB's own exit code does not indicate a leak, so the shared test
+launcher requires a complete, parseable scan result and turns an unexpected
+leak or debugger error into a test failure while preserving an already-failing
+target status.
 
-A native Boehm GC 8.2.12 evaluation detected unreachable collector-managed
-objects and preserved live objects reachable from globals, registered thread
-stacks, and registers. It falsely reported live objects referenced only through
-GCC or Win32 thread-local storage, and missed intentionally leaked `HeapAlloc`
-memory. These limits leave Windows without equivalent reachability-based leak
-coverage. Boehm GC is outside the build and test dependencies.
+This provides reachability-based leak detection for the process-heap
+allocations used by the host fixtures; it is not GCC LeakSanitizer and does not
+provide allocation-site stack traces. Allocations from custom arenas or raw
+`VirtualAlloc` calls are outside `!heap -l` coverage and require their own
+ownership assertions. The Mangrove runtime allocator fixture uses raw virtual
+memory as its backing store and verifies release through its allocator
+contract; the same custom arena is not intercepted by GCC LeakSanitizer either.
+The scan is applied to marked native test executables. The password host fixture
+loads its production-code wrapper into the Python process and has no heap
+allocation path to scan; the wrapper therefore retains its existing unsanitized
+shared-library build rather than loading a second GCC sanitizer runtime into
+the interpreter.
+The tested GCC cannot link `-fsanitize=leak`, and enabling
+`ASAN_OPTIONS=detect_leaks=1` reports an unsupported runtime on both clean and
+leaking controls. Windows MTS records this distinction rather than describing
+the CDB scan as compiler instrumentation.
+
+CDB and SymChk are part of Microsoft's standalone Debugging Tools for Windows;
+install that component from the [Windows SDK installer](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/debugger-download-tools)
+and select only **Debugging Tools for Windows**. No WinDbg graphical debugger
+is launched by MTS. The first symbol setup downloads the PDB matching the
+current system `ntdll.dll` into the ignored repository-local cache; the MTS
+preflight verifies it with SymChk, after which qualification works offline:
+
+```powershell
+$debuggers = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Debuggers\x64'
+$symbolCache = Join-Path (Get-Location) 'build\windows-symbols'
+New-Item -ItemType Directory -Force $symbolCache | Out-Null
+& (Join-Path $debuggers 'symchk.exe') /if "$env:WINDIR\System32\ntdll.dll" `
+  /s "srv*$symbolCache*https://msdl.microsoft.com/download/symbols"
+if ($LASTEXITCODE -ne 0) { throw 'Unable to cache matching ntdll symbols' }
+& (Join-Path $debuggers 'symchk.exe') /if "$env:WINDIR\System32\ntdll.dll" `
+  /s $symbolCache /q
+if ($LASTEXITCODE -ne 0) { throw 'Cached ntdll symbols did not verify offline' }
+```
+
+Set `WindowsCdb` and `WindowsSymbolCache` in `build/windows.local.psd1`, or
+`MANGROVE_WINDOWS_CDB` and `MANGROVE_WINDOWS_SYMBOL_CACHE` in the current
+PowerShell process, when using non-default locations. Direct Make invocation
+discovers the SDK tools and uses `build/windows-symbols` by default. Clean CDB
+run directories are removed. A failed standalone preflight retains its log
+under `build/windows-heap-runs/`; a failed MTS heap-profile scan retains its
+log under `build/windows-host-heap/windows-heap-runs/`. The process-wide scan
+took about six seconds for a small control in the tested environment, so the
+additional MTS profile adds runtime compared with ASan/UBSan alone.
+
+Dr. Memory 2.6.20434 does not provide a reliable replacement on Windows 11
+build 26300. Full checking reports an unaddressable access in MinGW's
+`_pei386_runtime_relocator` and then crashes internally. Leak-only mode passed
+the clean and direct-leak UBSan controls after generating a local syscall
+table, but crashed on an uninstrumented clean control and a UBSan indirect-leak
+control. It also emits an upstream disk-write warning while writing its result
+files ([issue 2566](https://github.com/DynamoRIO/drmemory/issues/2566)). These
+results do not qualify Dr. Memory for MTS.
+
+Boehm GC leak mode is also unsuitable as a host-wide replacement: its scan
+covers collector-managed allocations, can treat GCC or Win32 thread-local
+references as unreachable, and does not inspect ordinary `HeapAlloc` blocks.
+Using it would change allocator semantics while still leaving process-heap
+allocations unchecked. It is not a build or test dependency.
+
+The Windows heap profile is a supplementary process-heap reachability check,
+not full LeakSanitizer parity. The tested MinGW GCC has no `liblsan`, and
+`-fsanitize=leak` fails to link. Raw `VirtualAlloc` regions and custom arenas
+remain outside CDB's `!heap -l` scan and require explicit ownership assertions.
 
 The MGFS checker-record regression has a Windows host-media implementation
 using Windows file APIs. It opens only bounded regular disk files, rejects

@@ -164,73 +164,136 @@ qualified by the Linux host run.
 ## Windows source build
 
 The WinGet QEMU package is preferred on Windows when it passes the trace
-preflight. If it does not, QEMU's upstream build guide supports MSYS2 MinGW
-hosts. The following UCRT64 procedure keeps the upstream release and build
-under ignored `build/`; it is documented from QEMU's build instructions but
-has not been executed as part of Mangrove's Windows qualification.
+preflight. If it does not, QEMU's upstream build guide supports MSYS2 UCRT64.
+The commands below keep the verified source, build, and install under ignored
+`build/` while PowerShell remains the interactive shell. They have been used
+to build and qualify QEMU 11.1.3 with UCRT64 GCC, WHPX, slirp, and the Simple
+and log trace backends.
 
-Open the MSYS2 UCRT64 shell, update MSYS2, and install the local build tools:
-
-```sh
-pacman -Syu
-pacman -S --needed base-devel bison flex gnupg curl xz \
-  mingw-w64-ucrt-x86_64-toolchain \
-  mingw-w64-ucrt-x86_64-glib2 \
-  mingw-w64-ucrt-x86_64-pixman \
-  mingw-w64-ucrt-x86_64-libslirp \
-  mingw-w64-ucrt-x86_64-ninja \
-  mingw-w64-ucrt-x86_64-pkgconf \
-  mingw-w64-ucrt-x86_64-python
-```
-
-QEMU's Windows build runs Python steps that create symbolic links. Enable
-Windows Developer Mode, or build from a shell with the required symbolic-link
-privilege, before configuring. The prebuilt WinGet package does not need this
-build permission.
-
-From the repository root in the same shell, use the signed-source download
-procedure above with `trace_root="$PWD/build/qemu-trace"`. Then configure and
-build the x86-64 Windows host emulator with WHPX, user-mode networking, and
-both required tracing backends:
-
-```sh
-set -eu
-trace_root="$PWD/build/qemu-trace"
-version=11.1.3
-cd "$trace_root/build"
-PIP_NO_INDEX=1 "$trace_root/source/qemu-$version/configure" \
-  --disable-download \
-  --prefix="$trace_root/install" \
-  --target-list=x86_64-softmmu \
-  --enable-whpx \
-  --enable-slirp \
-  --enable-trace-backends=simple,log \
-  --disable-docs --disable-gtk --disable-sdl --disable-curses --disable-vnc
-ninja
-test -f qemu-system-x86_64.exe
-```
-
-Select it in PowerShell and repeat all three checks before guest qualification:
+Update MSYS2 and install these additional packages from PowerShell. If the
+update asks to close the terminal, run the update again in a new PowerShell
+session before installing packages:
 
 ```powershell
 $msys2 = if ($env:MSYS2_ROOT) { $env:MSYS2_ROOT } else { 'C:\msys64' }
-$env:PATH = "$msys2\ucrt64\bin;$env:PATH"
-$env:MANGROVE_QEMU_BIN = (Resolve-Path .\build\qemu-trace\build).Path
-$env:OVMF_CODE_SOURCE = (Join-Path $env:ProgramFiles 'qemu\share\edk2-x86_64-code.fd').Replace('\','/')
-$env:OVMF_VARS_SOURCE = (Join-Path $env:ProgramFiles 'qemu\share\edk2-i386-vars.fd').Replace('\','/')
-if (-not (Test-Path $env:OVMF_CODE_SOURCE) -or -not (Test-Path $env:OVMF_VARS_SOURCE)) {
-  throw 'Select a matching OVMF CODE/VARS pair with OVMF_CODE_SOURCE and OVMF_VARS_SOURCE.'
-}
-$qemu = Join-Path $env:MANGROVE_QEMU_BIN 'qemu-system-x86_64.exe'
-& $qemu -accel help
-python tools/check_qemu_trace.py --qemu $qemu
-python tests/guest/qemu_accel.py --qemu $qemu --accel whpx
+$env:MSYSTEM = 'UCRT64'
+$env:CHERE_INVOKING = '1'
+& (Join-Path $msys2 'usr\bin\pacman.exe') -Syu
+if ($LASTEXITCODE -ne 0) { throw 'MSYS2 update failed' }
+& (Join-Path $msys2 'usr\bin\pacman.exe') -S --needed `
+  base-devel bison flex gnupg curl xz `
+  mingw-w64-ucrt-x86_64-gcc `
+  mingw-w64-ucrt-x86_64-binutils `
+  mingw-w64-ucrt-x86_64-glib2 `
+  mingw-w64-ucrt-x86_64-pixman `
+  mingw-w64-ucrt-x86_64-libslirp `
+  mingw-w64-ucrt-x86_64-meson `
+  mingw-w64-ucrt-x86_64-ninja `
+  mingw-w64-ucrt-x86_64-pkgconf `
+  mingw-w64-ucrt-x86_64-python `
+  mingw-w64-ucrt-x86_64-python-pip `
+  mingw-w64-ucrt-x86_64-python-setuptools `
+  mingw-w64-ucrt-x86_64-python-wheel
+if ($LASTEXITCODE -ne 0) { throw 'QEMU build dependencies failed to install' }
 ```
 
-`build-windows.ps1` adds MSYS2 UCRT64 DLLs to the child process path. Keep
-`MANGROVE_QEMU_BIN` set in PowerShell or set `QemuBin` in
-`build/windows.local.psd1` to make the wrapper select this executable. Review
-the [upstream QEMU Windows build instructions](https://www.qemu.org/docs/master/devel/build-environment.html#windows) if its MSYS2 prerequisites change.
+From the repository root, download the QEMU archive and detached signature
+and verify the release manager's published fingerprint in an isolated,
+repository-local keyring. This does not change the user's GPG configuration.
+The extraction helper requires Python 3.12 or newer and a new, empty
+destination directory:
+
+```powershell
+$msys2 = if ($env:MSYS2_ROOT) { $env:MSYS2_ROOT } else { 'C:\msys64' }
+$traceRoot = Join-Path $PWD 'build/qemu-trace'
+$download = Join-Path $traceRoot 'download'
+New-Item -ItemType Directory -Force $download | Out-Null
+$version = '11.1.3'
+$key = 'CEACC9E15534EBABB82D3FA03353C9CEF108B584'
+$archive = Join-Path $download "qemu-$version.tar.xz"
+$signature = "${archive}.sig"
+$gnupg = Join-Path $traceRoot 'gnupg'
+New-Item -ItemType Directory -Force $gnupg | Out-Null
+Invoke-WebRequest "https://download.qemu.org/qemu-$version.tar.xz" -OutFile $archive
+Invoke-WebRequest "https://download.qemu.org/qemu-$version.tar.xz.sig" -OutFile $signature
+$gpg = Join-Path $msys2 'usr\bin\gpg.exe'
+& $gpg --homedir $gnupg --batch --keyserver hkps://keys.openpgp.org `
+  --recv-keys $key
+if ($LASTEXITCODE -ne 0) { throw 'QEMU signing key retrieval failed' }
+$fingerprintRecord = & $gpg --homedir $gnupg --with-colons --fingerprint $key |
+  Where-Object { $_.StartsWith('fpr:') } | Select-Object -First 1
+if (-not $fingerprintRecord -or $fingerprintRecord.Split(':')[9] -ne $key) {
+  throw 'QEMU signing key fingerprint mismatch'
+}
+& $gpg --homedir $gnupg --batch --verify $signature $archive
+if ($LASTEXITCODE -ne 0) { throw 'QEMU source signature verification failed' }
+
+$archive = Join-Path $traceRoot 'download/qemu-11.1.3.tar.xz'
+$source = Join-Path $traceRoot 'source'
+$python = Join-Path $msys2 'ucrt64\bin\python.exe'
+if (-not (Test-Path -LiteralPath $python)) {
+  throw 'Install the MSYS2 UCRT64 Python package before extracting QEMU source'
+}
+& $python tools/extract_qemu_windows.py `
+  --archive $archive --destination $source --version 11.1.3
+if ($LASTEXITCODE -ne 0) { throw 'QEMU source extraction failed' }
+```
+
+Windows 11 Developer Mode does not consistently make PowerShell 5.1's
+`New-Item -ItemType SymbolicLink` succeed: it can still report that
+administrator privilege is required. In the same non-elevated session,
+`cmd /c mklink /D` and Python's `os.symlink` work. On Windows, Python must be
+given `target_is_directory=True` for directory links; relying on its default
+can create a file-tagged symlink when the target does not yet exist. The
+helper requires a destination below the resolved checkout and rejects
+symlink/junction ancestors, unsafe archive paths, and hard links. It extracts
+regular archive entries before creating links with the correct target type and
+skips only QEMU's Unix-only `/opt/X11/include` link. Windows Developer Mode or
+the Create symbolic links user right is still required for extraction and
+QEMU's configure-time link setup. No administrator shell is needed when that
+right is available.
+
+Configure from the repository root and build with a bounded number of jobs:
+
+```powershell
+$env:MSYSTEM = 'UCRT64'
+$env:CHERE_INVOKING = '1'
+$env:PATH = "$msys2\ucrt64\bin;$msys2\usr\bin;$env:PATH"
+$build = Join-Path $traceRoot 'build-windows'
+New-Item -ItemType Directory -Force $build | Out-Null
+$bash = Join-Path $msys2 'usr\bin\bash.exe'
+$ninja = Join-Path $msys2 'ucrt64\bin\ninja.exe'
+Push-Location $build
+try {
+  & $bash --noprofile --norc -c `
+    'PIP_NO_INDEX=1 ../source/qemu-11.1.3/configure --disable-download --prefix=../install-windows --target-list=x86_64-softmmu --enable-whpx --enable-slirp --enable-trace-backends=simple,log --disable-docs --disable-gtk --disable-sdl --disable-curses --disable-vnc'
+  if ($LASTEXITCODE -ne 0) { throw 'QEMU configure failed' }
+  & $ninja -C . -j4
+  if ($LASTEXITCODE -ne 0) { throw 'QEMU build failed' }
+} finally {
+  Pop-Location
+}
+```
+
+Select the resulting executable in PowerShell and verify the trace and WHPX
+capabilities before guest qualification:
+
+```powershell
+$qemu = Join-Path $build 'qemu-system-x86_64.exe'
+$env:MANGROVE_QEMU_BIN = $build
+& $qemu -accel help
+python tools/check_qemu_trace.py --qemu $qemu
+if ($LASTEXITCODE -ne 0) { throw 'QEMU trace preflight failed' }
+python tests/guest/qemu_accel.py --qemu $qemu --accel whpx
+if ($LASTEXITCODE -ne 0) { throw 'WHPX initialization failed' }
+```
+
+Set `QemuBin` in `build/windows.local.psd1` or `MANGROVE_QEMU_BIN` in
+PowerShell for subsequent Mangrove commands. `build-windows.ps1` adds MSYS2
+UCRT64 DLLs to its child process path and invokes GNU Make without changing
+the user's persistent `PATH`. Review the [upstream QEMU Windows build
+instructions](https://www.qemu.org/docs/master/devel/build-environment.html#windows)
+if its MSYS2 prerequisites change.
 
 ## Verify and select the executable
 

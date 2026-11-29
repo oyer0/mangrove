@@ -1,5 +1,17 @@
 # Mangrove Test Suite (MTS)
 
+## Development-host coverage
+
+Linux is fully supported and recommended for development and testing. Windows
+is supported primarily for building, running, and guest OS experimentation;
+its host-test diagnostics differ because native MinGW GCC has no LeakSanitizer
+runtime and CDB `!heap -l` scans process heaps rather than all allocation
+mechanisms. macOS is experimental and not thoroughly tested. Host results are
+reported with their actual platform and diagnostic profile; a pass on one host
+does not imply identical diagnostic coverage on another. See the [Linux
+setup](linux.md), [Windows setup](windows.md), and [macOS
+setup](macos.md) guides for verified capabilities and limits.
+
 `make test-ps2-keyboard` exercises production i8042 setup, translated scancodes,
 IRQ dispatch, common EOI handling and keyboard delivery against host port-I/O
 fixtures, including missing hardware, bounded ACK/RESEND failures, AUX reply
@@ -90,6 +102,37 @@ make test-guest MTS_ACCEL=tcg       # Explicit TCG portability/debug run
 make test-all MTS_OUTPUT="$PWD/build/mts-comprehensive-example"
 make test-mts                    # Cheap orchestration controls only
 ```
+
+On Windows, `make test` and `make test-all` first validate native GCC
+ASan/UBSan and CDB heap-scan controls. MTS then runs every selected host group
+twice: `host-asan-<group>` uses the existing ASan/UBSan instrumentation, and
+`host-heap-<group>` uses UBSan plus CDB's exit-time `!heap -l` reachability
+scan. The separate profiles are required because the GCC ASan address-space
+layout prevents CDB's whole-process heap scan from completing. Both profiles
+run the same host group command and retain its original assertions and
+oracles. The heap profile uses `build/windows-host-heap` for Make outputs so
+incremental builds cannot reuse objects or archives compiled in the ASan
+profile.
+
+The Windows heap-profile `test-history` group has a two-hour deadline because
+its exhaustive MGFS fault-injection cases each launch independent fixtures and
+filesystem checkers under CDB. Its assertions and per-case checks are unchanged.
+
+The Windows heap profile detects unreachable busy allocations in the native
+process heaps used by MinGW `malloc`, including direct and parent-linked
+indirect leaks; it also checks that globally reachable allocations are not
+reported. It is a native reachability check, not GCC LeakSanitizer, and it
+does not provide allocation-site stack traces. Raw `VirtualAlloc` regions and
+custom arenas are outside both this process-heap scan and ordinary GCC
+LeakSanitizer interception; those require explicit ownership tests. The CDB
+probe and each fixture scan are mandatory: a missing debugger, mismatched
+symbols, incomplete scan, or detected leak fails the selected Windows host
+profile instead of being skipped.
+
+CDB scans apply to marked native test executables launched by the shared host
+process helper. A test that loads a shared library into its Python interpreter
+does not create a separate scan target; the existing password fixture uses
+that form and does not allocate heap storage in its production-code calls.
 
 `MTS_OUTPUT` must name a new directory and explicitly retains the complete
 aggregate evidence. Without it, MTS uses a unique temporary workspace under
@@ -297,8 +340,9 @@ evidence remains INCOMPLETE. Assertions and sanitizer failures remain failures.
 MTS continues independent groups after ordinary failures. A failed guest build
 prevents dependent guest execution; interruption prevents starting further
 required work. Deadlines are 30 minutes per ordinary host group, 60 minutes for
-MFQS/storage, 15 minutes for the build and two hours per guest group. Existing
-shorter per-boot/native deadlines still apply. A monitored 64 MiB group-log
+MFQS/storage, two hours for the Windows heap-profile history group, 15 minutes
+for the build and two hours per guest group. Existing shorter per-boot/native
+deadlines still apply. A monitored 64 MiB group-log
 limit stops excessive output; a producer can emit beyond it between checks,
 and oversized logs never qualify. Handled deadlines and interruptions terminate
 and reap owned QEMU process sessions before cleanup. Independent post-run image
