@@ -106,6 +106,8 @@ static mock_file_t mock_files[MOCK_FILE_COUNT];
 static char *mock_directories[MOCK_DIRECTORY_COUNT];
 static usize mock_directory_count;
 static char mock_cwd[256] = "/home/developer";
+static char mock_home[256] = "/home/developer";
+static mg_result_t mock_identity_result = MG_OK;
 static mock_handle_t mock_handles[MOCK_HANDLE_COUNT];
 static mock_directory_handle_t mock_directory_handles[
     MOCK_DIRECTORY_HANDLE_COUNT];
@@ -167,6 +169,9 @@ static usize glob_free_count;
 static const char *path_info_disappear_path;
 static usize language_allocation_count;
 static usize language_allocation_fail_at = (usize)-1;
+
+static void expect_say_arguments(const char *const *expected, usize count);
+static int run_mock_script(const char *data, usize length);
 
 void *shoot_language_test_malloc(size_t size)
 {
@@ -459,11 +464,12 @@ mg_result_t process_getcwd(char *buffer, usize capacity, usize *out_size)
 
 mg_result_t process_get_identity(mg_identity_t *identity)
 {
+    if (result_is_error(mock_identity_result)) return mock_identity_result;
     if (!identity) return MG_ERR_BAD_ARGUMENT;
     memset(identity, 0, sizeof(*identity));
     identity->uid = 1U;
     strcpy(identity->username, "developer");
-    strcpy(identity->home, "/home/developer");
+    strcpy(identity->home, mock_home);
     return MG_OK;
 }
 
@@ -692,7 +698,11 @@ mg_result_t path_remove(const char *path)
 
 mg_result_t file_create(const char *path)
 {
-    return file_create_mock(path) ? MG_OK : MG_ERR_NO_MEMORY;
+    char *resolved = NULL;
+    if (!mock_path_resolve(path, &resolved)) return MG_ERR_NAME_TOO_LONG;
+    bool created = file_create_mock(resolved) != NULL;
+    free(resolved);
+    return created ? MG_OK : MG_ERR_NO_MEMORY;
 }
 
 mg_result_t file_open(const char *path, u32 flags)
@@ -717,7 +727,10 @@ mg_result_t file_open(const char *path, u32 flags)
         handle->memory_length = mock_script_length;
         return (mg_result_t)handle->value;
     }
-    mock_file_t *file = file_find(path);
+    char *resolved = NULL;
+    if (!mock_path_resolve(path, &resolved)) return MG_ERR_NAME_TOO_LONG;
+    mock_file_t *file = file_find(resolved);
+    free(resolved);
     if (!file || (!(flags & MG_OPEN_READ) && !(flags & MG_OPEN_WRITE)))
         return MG_ERR_NOT_FOUND;
     handle = handle_allocate();
@@ -1057,9 +1070,124 @@ static void test_tokenizer_expansion_and_invalid_input(shell_state_t *state)
     assert(command.argument_count == 1U &&
            !strcmp(command.arguments[0], "~/literal") &&
            !command.argument_home_expand[0]);
+    assert(parse_test_command(state, "say ~ '~/literal' \"~/literal\" pre~/literal \"\"~",
+                              &command) == SHELL_PARSE_OK);
+    assert(command.argument_count == 5U &&
+           command.argument_home_expand[0] &&
+           !command.argument_home_expand[1] &&
+           !command.argument_home_expand[2] &&
+           !command.argument_home_expand[3] &&
+           !command.argument_home_expand[4]);
     assert(parse_test_command(state, "say trailing\\", &command) ==
            SHELL_PARSE_INVALID_SYNTAX);
     shell_command_destroy(&command);
+}
+
+static void test_home_expansion(shell_state_t *state)
+{
+    static const char *const spaced_home_matches[] = {
+        "/home/developer */glob/a1.cfg",
+        "/home/developer */glob/second file.cfg"
+    };
+    const char *script =
+        "mark ~/glob/a?.cfg\n"
+        "say script-output > ~/script-output.txt\n"
+        "say \"~/glob/*.cfg\"\n";
+
+    directory_create_mock("/home/developer *");
+    directory_create_mock("/home/developer */glob");
+    assert(file_create_mock("/home/developer */glob/a1.cfg"));
+    assert(file_create_mock("/home/developer */glob/second file.cfg"));
+    strcpy(mock_home, "/home/developer *");
+
+    reset_observations();
+    assert(shell_execute_line(state, "say ~", NULL, 0, false));
+    assert(last_argc == 2U &&
+           !strcmp(last_argv[1], "/home/developer *"));
+
+    reset_observations();
+    assert(shell_execute_line(state, "say ~/glob/*.cfg", NULL, 0, false));
+    expect_say_arguments(spaced_home_matches,
+                         sizeof(spaced_home_matches) /
+                             sizeof(spaced_home_matches[0]));
+
+    reset_observations();
+    assert(shell_execute_line(state,
+        "say '~' '~/glob/*.cfg' \"~/glob/*.cfg\" pre~/glob/*.cfg \\~/glob/*.cfg ~developer/path",
+        NULL, 0, false));
+    assert(last_argc == 7U);
+    assert(!strcmp(last_argv[1], "~"));
+    assert(!strcmp(last_argv[2], "~/glob/*.cfg"));
+    assert(!strcmp(last_argv[3], "~/glob/*.cfg"));
+    assert(!strcmp(last_argv[4], "pre~/glob/*.cfg"));
+    assert(!strcmp(last_argv[5], "~/glob/*.cfg"));
+    assert(!strcmp(last_argv[6], "~developer/path"));
+
+    reset_observations();
+    assert(shell_execute_line(state, "jump ~", NULL, 0, false));
+    assert(builtin_jump_count == 1U &&
+           !strcmp(builtin_jump_argument, "/home/developer *"));
+
+    assert(shell_try_assignment(state, "tilde_value = ~/glob/*.cfg") ==
+           SHELL_ASSIGNMENT_OK);
+    reset_observations();
+    assert(shell_execute_line(state, "say $tilde_value", NULL, 0, false));
+    assert(last_argc == 2U &&
+           !strcmp(last_argv[1], "~/glob/*.cfg"));
+    assert(shell_try_assignment(state, "suffix = glob/*.cfg") ==
+           SHELL_ASSIGNMENT_OK);
+    reset_observations();
+    assert(shell_execute_line(state, "say ~/$suffix", NULL, 0, false));
+    expect_say_arguments(spaced_home_matches,
+                         sizeof(spaced_home_matches) /
+                             sizeof(spaced_home_matches[0]));
+
+    reset_observations();
+    assert(shell_execute_line(state,
+        "say redirected > ~/redirected.txt", NULL, 0, false));
+    mock_file_t *redirected =
+        file_find("/home/developer */redirected.txt");
+    assert(redirected && redirected->length == strlen("redirected\n"));
+
+    reset_observations();
+    assert(shell_execute_line(state, "shoot ~/script.shoot", NULL, 0, false));
+    assert(last_argc == 2U && !strcmp(last_argv[0], "/bin/shoot") &&
+           !strcmp(last_argv[1], "/home/developer */script.shoot"));
+    reset_observations();
+    assert(shell_execute_line(state, "shoot '~/script.shoot'", NULL, 0, false));
+    assert(last_argc == 2U && !strcmp(last_argv[1], "~/script.shoot"));
+
+    reset_observations();
+    assert(run_mock_script(script, strlen(script)) == 0);
+    assert(mark_event_count == 1U &&
+           !strcmp(mark_events[0], "/home/developer */glob/a1.cfg"));
+    assert(last_argc == 2U && !strcmp(last_argv[1], "~/glob/*.cfg"));
+    assert(file_find("/home/developer */script-output.txt"));
+    mock_script_data = NULL;
+    mock_script_length = 0;
+
+    bool exists = false;
+    assert(shell_evaluate_condition(state, "exists ~/glob/a1.cfg", &exists));
+    assert(exists);
+    assert(shell_evaluate_condition(state,
+        "exists '~/glob/a1.cfg'", &exists));
+    assert(!exists);
+
+    mock_identity_result = MG_ERR_ACCESS_DENIED;
+    reset_observations();
+    assert(!shell_execute_line(state, "say ~/glob/a1.cfg", NULL, 0, false));
+    assert(spawn_count == 0U);
+    assert(!shell_execute_line(state,
+        "say no > ~/must-not-exist.txt", NULL, 0, false));
+    assert(spawn_count == 0U &&
+           !file_find("/home/developer */must-not-exist.txt") &&
+           !file_find("/home/developer/~/must-not-exist.txt") &&
+           !file_find("/must-not-exist.txt"));
+    assert(shell_execute_line(state,
+        "say literal > '~/quoted-output.txt'", NULL, 0, false));
+    assert(file_find("/home/developer/~/quoted-output.txt"));
+    mock_identity_result = MG_OK;
+    strcpy(mock_home, "/home/developer");
 }
 
 static void test_assignments_and_conditions(shell_state_t *state)
@@ -1909,6 +2037,7 @@ int main(void)
     test_tokenizer_expansion_and_invalid_input(&state);
     test_assignments_and_conditions(&state);
     test_variable_allocation_failures(&state);
+    test_home_expansion(&state);
     test_pathname_expansion(&state);
     test_large_globs_and_deletion(&state);
     test_external_argv_redirection_and_failure(&state);

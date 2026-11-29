@@ -464,8 +464,11 @@ consumers = r'''
 typedef struct {mg_directory_entry_ex_t entry; usize display_width;} list_entry_t;
 typedef struct {char text[512]; bool directory;} completion_candidate_t;
 typedef struct {const char *name;} shell_command_info_t;
+typedef struct {usize raw_start, raw_end, value_start, value_end; bool leading_quote, home_expand; char quote;} completion_token_t;
 static unsigned reads, closes; static mg_result_t error;
-mg_result_t directory_open(const char *p) { assert(p); return 7; }
+static char opened_path[128];
+static bool is_separator(char value) { return value == ' ' || value == '\t' || value == '>'; }
+mg_result_t directory_open(const char *p) { assert(p && strlen(p) < sizeof(opened_path)); strcpy(opened_path, p); return 7; }
 static mg_result_t handle_close(mg_handle_t h) { assert(h == 7); closes++; return MG_OK; }
 mg_result_t directory_read_batch_ex(mg_handle_t h, mg_directory_entry_ex_t *out, usize n, usize *count) {
  assert(h == 7 && n); assert(reads < 4); unsigned i = reads++;
@@ -488,30 +491,55 @@ static bool append_entry(list_entry_t **e, usize *n, usize *c, const list_entry_
 static usize shell_builtin_count(void) { return 0; }
 static const shell_command_info_t *shell_builtin_at(usize i) { (void)i; return NULL; }
 static bool candidate_add(completion_candidate_t *c, usize *n, const char *s, bool d, const char *p, bool cs)
-{ (void)p;(void)cs; assert(*n < 4); strcpy(c[*n].text, s); c[*n].directory=d; (*n)++; return true; }
-static bool command_expand_home_path_alloc(const char *a, bool b, char **out) { (void)b; *out = strdup(a); return *out != NULL; }
+{ (void)cs; if (strncmp(s, p, strlen(p))) return true; assert(*n < 4); strcpy(c[*n].text, s); c[*n].directory=d; (*n)++; return true; }
+static bool command_expand_home_path_alloc(const char *a, bool b, char **out) {
+ const char *value = b && !strcmp(a, "~/") ? "/home/test/" : a;
+ *out = strdup(value); return *out != NULL;
+}
 '''
 consumers += function((root/'userspace/list/main.c').read_text(), 'collect_directory')
 shoot = (root/'userspace/shoot/completion.c').read_text()
-for name in ('compare_candidates', 'sort_candidates', 'collect_commands', 'append_text', 'collect_paths'):
+for name in ('token_at', 'compare_candidates', 'sort_candidates', 'collect_commands', 'append_text', 'collect_paths'):
     consumers += function(shoot, name)
 consumers += r'''
 #undef printf
 int main(void) {
+ completion_candidate_t candidates[4]; usize count = 0;
+ completion_token_t token;
+ token_at("shoot ~", 7, 7, &token); assert(token.home_expand && !token.leading_quote);
+ token_at("shoot '~'", 9, 9, &token); assert(!token.home_expand && token.leading_quote);
+ token_at("shoot \\~", 8, 8, &token); assert(!token.home_expand && !token.leading_quote);
+ token_at("shoot ~user", 11, 11, &token); assert(token.home_expand);
  for (unsigned i = 0; i < 2; i++) {
   error = i ? MG_ERR_IO : MG_ERR_NAME_TOO_LONG; reads = closes = 0;
   list_entry_t storage[4], *entries = storage; usize count = 0, capacity = 4;
   mg_result_t listed = collect_directory("/", false, false, NULL, 0, &entries, &count, &capacity);
   assert(listed == error);
   assert(count == 1U && closes == 1);
-  completion_candidate_t candidates[4]; count = 0; reads = closes = 0;
+  count = 0; reads = closes = 0;
   assert(collect_commands(candidates, &count, "", false));
   assert(count == (i ? 1U : 2U) && closes == 1);
-  count = 0; reads = closes = 0; assert(collect_paths("", false, candidates, &count, false));
+  count = 0; reads = closes = 0; assert(collect_paths("", false, candidates, &count, false, false));
   assert(count == (i ? 1U : 2U) && closes == 1);
   assert(!strcmp(candidates[0].text, "first"));
   if (!i) assert(!strcmp(candidates[1].text, "later"));
  }
+ error = MG_ERR_NAME_TOO_LONG; reads = closes = 0; count = 0;
+ token_at("shoot ~", 7, 7, &token);
+ assert(collect_paths("~", false, candidates, &count, false, token.home_expand));
+ assert(!strcmp(opened_path, "/home/test/") && count == 2U && closes == 1);
+ assert(!strcmp(candidates[0].text, "~/first"));
+ error = MG_ERR_NAME_TOO_LONG; reads = closes = 0; count = 0;
+ token_at("shoot '~'", 9, 9, &token);
+ assert(collect_paths("~", false, candidates, &count, false, token.home_expand));
+ assert(!strcmp(opened_path, ".") && count == 0U && closes == 1);
+ error = MG_ERR_NAME_TOO_LONG; reads = closes = 0; count = 0;
+ assert(collect_paths("~/first", false, candidates, &count, false, false));
+ assert(!strcmp(opened_path, "~/") && count == 1U && closes == 1);
+ assert(!strcmp(candidates[0].text, "~/first"));
+ error = MG_ERR_NAME_TOO_LONG; reads = closes = 0; count = 0;
+ assert(collect_paths("~user", false, candidates, &count, false, true));
+ assert(!strcmp(opened_path, ".") && count == 0U && closes == 1);
  completion_candidate_t ordered[3] = {0};
  strcpy(ordered[0].text, "zeta"); ordered[0].directory = true;
  strcpy(ordered[1].text, "alpha"); ordered[1].directory = false;

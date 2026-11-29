@@ -6,6 +6,7 @@
 #include <mg/utf8.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../common/path.h"
 
 typedef struct glob_component {
     usize start;
@@ -567,6 +568,67 @@ static mg_result_t expand_one(const char *word, const u8 *flags,
     return MG_OK;
 }
 
+static mg_result_t expand_argument(const shell_command_t *command,
+                                   usize index,
+                                   shell_expanded_arguments_t *output,
+                                   bool *out_home_failure)
+{
+    const char *word = command->arguments[index];
+    const u8 *source_flags = command->argument_glob_flags[index];
+    usize initial_count = output->count;
+
+    if (!command->argument_home_expand[index] || word[0] != '~' ||
+        (word[1] != '\0' && word[1] != '/'))
+        return expand_one(word, source_flags, output);
+
+    char *expanded = NULL;
+    if (!command_expand_home_path_alloc(word, true, &expanded)) {
+        if (out_home_failure) *out_home_failure = true;
+        return MG_ERR_BAD_ARGUMENT;
+    }
+
+    usize source_length = strlen(word);
+    usize expanded_length = strlen(expanded);
+    usize suffix_length = source_length - 1U;
+    if (expanded_length < suffix_length) {
+        free(expanded);
+        if (out_home_failure) *out_home_failure = true;
+        return MG_ERR_BAD_ARGUMENT;
+    }
+    usize home_length = expanded_length - suffix_length;
+    u8 *expanded_flags = (u8 *)calloc(expanded_length + 1U,
+                                      sizeof(*expanded_flags));
+    if (!expanded_flags) {
+        free(expanded);
+        return MG_ERR_NO_MEMORY;
+    }
+    if (suffix_length)
+        memcpy(expanded_flags + home_length, source_flags + 1U,
+               suffix_length);
+
+    mg_result_t result = expand_one(expanded, expanded_flags, output);
+    free(expanded_flags);
+    if (result_is_error(result)) {
+        free(expanded);
+        return result;
+    }
+
+    /* Literal and unmatched-pattern results borrow the input word. Transfer
+     * ownership of the expanded copy to that result; matched paths own their
+     * separate copies and need no retained input buffer. */
+    bool retained = false;
+    for (usize result_index = initial_count;
+         result_index < output->count; result_index++) {
+        if (output->arguments[result_index] == expanded) {
+            output->owned[result_index] = true;
+            retained = true;
+            break;
+        }
+    }
+    if (!retained) free(expanded);
+    return MG_OK;
+}
+
 void shell_expanded_arguments_destroy(shell_expanded_arguments_t *expanded)
 {
     if (!expanded) return;
@@ -579,16 +641,18 @@ void shell_expanded_arguments_destroy(shell_expanded_arguments_t *expanded)
 
 mg_result_t shell_expand_arguments(const shell_command_t *command,
                                   shell_expanded_arguments_t *out,
-                                  const char **out_failed_pattern)
+                                  const char **out_failed_pattern,
+                                  bool *out_home_failure)
 {
     if (out_failed_pattern) *out_failed_pattern = NULL;
+    if (out_home_failure) *out_home_failure = false;
     if (!command || !out) return MG_ERR_BAD_ARGUMENT;
     memset(out, 0, sizeof(*out));
     out->bytes = strlen(command->name) + 1U +
         (strchr(command->name, '/') ? 0U : 5U);
     for (usize index = 0; index < command->argument_count; index++) {
-        mg_result_t result = expand_one(command->arguments[index],
-            command->argument_glob_flags[index], out);
+        mg_result_t result = expand_argument(command, index, out,
+                                             out_home_failure);
         if (result_is_error(result)) {
             if (out_failed_pattern)
                 *out_failed_pattern = command->arguments[index];

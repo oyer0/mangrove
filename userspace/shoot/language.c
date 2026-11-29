@@ -231,7 +231,10 @@ static bool parse_word(const shell_state_t *state, const char **cursor,
         !out_home_expand) return false;
     source = *cursor;
     start = command->storage_length;
-    *out_home_expand = source[0] != '\'';
+    /* Home expansion applies only when the token starts with an unquoted
+     * tilde. A quoted or escaped prefix, even an empty quoted prefix, keeps
+     * later tildes literal. */
+    *out_home_expand = source[0] == '~';
     while (*source) {
         char value = *source;
 
@@ -253,8 +256,6 @@ static bool parse_word(const shell_state_t *state, const char **cursor,
             if (value == '\\') {
                 source++;
                 if (!*source) return false;
-                if (command->storage_length == start)
-                    *out_home_expand = false;
                 if (!append_character(command, *source, false, track_glob))
                     return false;
                 source++;

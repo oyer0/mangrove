@@ -7,7 +7,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../common/path.h"
 #include "language.h"
 
 #define SCRIPT_READ_BUFFER_CAPACITY 128U
@@ -434,12 +433,10 @@ int shell_run_script(const char *path)
 {
     shell_state_t state;
     shell_script_t script = {0};
-    COMMAND_PATH_AUTO char *expanded = NULL;
     bool reported_error = false;
     bool success;
 
-    if (!path || !*path ||
-        !command_expand_home_path_alloc(path, true, &expanded)) {
+    if (!path || !*path) {
         printf("Shoot: cannot read script \"%s\".\n", path ? path : "");
         return 1;
     }
@@ -449,7 +446,7 @@ int shell_run_script(const char *path)
         shell_state_destroy(&state);
         return 1;
     }
-    if (!script_read_file(&script, expanded, &reported_error)) {
+    if (!script_read_file(&script, path, &reported_error)) {
         if (!reported_error)
             printf("Shoot: cannot read script \"%s\".\n", path);
         shell_script_destroy(&script);

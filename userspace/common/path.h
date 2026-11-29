@@ -16,9 +16,9 @@ mg_result_t command_getcwd_alloc(char **out_path);
  * collapsing components. The kernel resolves it against retained CWD identity. */
 bool command_resolve_path(const char *input, char *output, usize capacity);
 
-/* Expands the current user's home directory for a shell path token.  The
- * caller supplies whether the token's leading character was eligible for
- * shell expansion; single-quoted tokens pass false. */
+/* Expands the current user's home directory for a shell path token. The
+ * caller supplies whether the token began with an unquoted leading tilde;
+ * quoted or escaped prefixes pass false. */
 bool command_expand_home_path(const char *input, bool allow_home,
                               char *output, usize capacity);
 bool command_expand_home_path_alloc(const char *input, bool allow_home,

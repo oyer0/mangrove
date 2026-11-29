@@ -10,15 +10,6 @@
 #include <mg/process.h>
 #include "../common/path.h"
 
-static void shell_byte_buffer_release(u8 **buffer)
-{
-    if (buffer && *buffer) {
-        free(*buffer);
-        *buffer = NULL;
-    }
-}
-
-#define SHELL_BYTE_BUFFER_AUTO __attribute__((cleanup(shell_byte_buffer_release)))
 #include "shell.h"
 #include "builtin.h"
 #include "completion.h"
@@ -373,11 +364,10 @@ bool shell_execute_line(shell_state_t *state, const char *line,
     shell_assignment_result_t assignment;
     shell_command_t *command;
     shell_expanded_arguments_t expanded_arguments;
-    COMMAND_PATH_AUTO char *home_glob_path = NULL;
-    SHELL_BYTE_BUFFER_AUTO u8 *home_glob_flags = NULL;
     shell_parse_result_t parse_result;
     const char *failed_pattern = NULL;
     mg_result_t expansion_result;
+    bool home_expansion_failed = false;
 
     if (!state || !line) return false;
     assignment = shell_try_assignment(state, line);
@@ -430,55 +420,18 @@ bool shell_execute_line(shell_state_t *state, const char *line,
             return false;
         }
     }
-    if (!strcmp(command->name, "jump") && command->argument_count == 1U &&
-        command->argument_home_expand[0] && command->arguments[0][0] == '~') {
-        const char *path = command->arguments[0];
-        const u8 *flags = command->argument_glob_flags[0];
-        bool active_pattern = false;
-        for (usize index = 0; path[index]; index++)
-            if (flags[index] && (path[index] == '*' || path[index] == '?' ||
-                                 path[index] == '[')) active_pattern = true;
-        if (active_pattern) {
-            usize source_length = strlen(path);
-            usize expanded_length;
-            if (!command_expand_home_path_alloc(path, true,
-                                                &home_glob_path)) {
-                printf("Could not expand pathname pattern \"%s\": invalid path.\n",
-                       path);
-                shell_command_destroy(command);
-                free(command);
-                return false;
-            }
-            expanded_length = strlen(home_glob_path);
-            if (expanded_length < source_length - 1U) {
-                printf("Could not expand pathname pattern \"%s\": invalid path.\n",
-                       path);
-                shell_command_destroy(command);
-                free(command);
-                return false;
-            }
-            usize home_length = expanded_length - (source_length - 1U);
-            home_glob_flags = (u8 *)calloc(expanded_length, sizeof(*home_glob_flags));
-            if (!home_glob_flags) {
-                printf("Could not expand pathname pattern \"%s\": not enough memory.\n",
-                       path);
-                shell_command_destroy(command);
-                free(command);
-                return false;
-            }
-            memcpy(home_glob_flags + home_length, flags + 1U,
-                   source_length - 1U);
-            command->arguments[0] = home_glob_path;
-            command->argument_glob_flags[0] = home_glob_flags;
-        }
-    }
     expansion_result = shell_expand_arguments(command,
                                               &expanded_arguments,
-                                              &failed_pattern);
+                                              &failed_pattern,
+                                              &home_expansion_failed);
     if (result_is_error(expansion_result)) {
-        printf("Could not expand pathname pattern \"%s\": %s.\n",
-               failed_pattern ? failed_pattern : "",
-               glob_error_text(expansion_result));
+        if (home_expansion_failed)
+            printf("Could not expand home path \"%s\": home directory unavailable or path invalid.\n",
+                   failed_pattern ? failed_pattern : "");
+        else
+            printf("Could not expand pathname pattern \"%s\": %s.\n",
+                   failed_pattern ? failed_pattern : "",
+                   glob_error_text(expansion_result));
         shell_command_destroy(command);
         free(command);
         return false;

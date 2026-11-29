@@ -15,5 +15,6 @@ typedef struct shell_expanded_arguments {
  * result is returned and all allocated names are released. */
 mg_result_t shell_expand_arguments(const shell_command_t *command,
                                   shell_expanded_arguments_t *out,
-                                  const char **out_failed_pattern);
+                                  const char **out_failed_pattern,
+                                  bool *out_home_failure);
 void shell_expanded_arguments_destroy(shell_expanded_arguments_t *expanded);

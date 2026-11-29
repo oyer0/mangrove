@@ -14,11 +14,16 @@ quoting.
 Quoted and unquoted pieces can form one word. Empty quoted words are allowed.
 The parser rejects unterminated quotes, a dangling escape, excess arguments,
 and words that do not fit its bounded command storage. Escaping a leading `~`
-also suppresses path-aware home expansion for that word. It does not perform
-command substitution, field splitting, or general tilde expansion. `~` is
-expanded only by path-aware features that opt into it: `jump`, script
-pathname, output redirection, and the `exists` condition. A single-quoted path
-disables that expansion.
+also suppresses home expansion for that word. An unquoted leading `~` and
+`~/` expand to the current user's home directory in command arguments,
+redirection targets, script path arguments, and `exists` paths. A tilde in a
+quoted or escaped prefix, after another character, or introduced by a variable
+is literal. `~username` is also literal. Expansion uses the current native
+identity's absolute home path; if it cannot be resolved, the operation fails
+instead of substituting the working or root directory. The home prefix is
+expanded before pathname patterns are matched, while wildcard characters in
+the home path stay literal. Variable values are not recursively tilde-expanded.
+Shoot does not perform command substitution or field splitting.
 
 ## Pathname patterns
 

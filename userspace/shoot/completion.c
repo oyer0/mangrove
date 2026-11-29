@@ -20,6 +20,7 @@ typedef struct completion_token {
     usize value_start;
     usize value_end;
     bool leading_quote;
+    bool home_expand;
     char quote;
 } completion_token_t;
 
@@ -98,6 +99,7 @@ static void token_at(const char *line, usize length, usize position,
 
     token->raw_start = start;
     token->raw_end = end;
+    token->home_expand = start < end && line[start] == '~';
     token->leading_quote = start < end &&
         (line[start] == '\'' || line[start] == '"');
     token->quote = token->leading_quote ? line[start] : '\0';
@@ -252,7 +254,7 @@ static bool append_text(char *destination, usize *used, usize capacity,
 
 static bool collect_paths(const char *prefix, bool directories_only,
                           completion_candidate_t *candidates, usize *count,
-                          bool case_sensitive)
+                          bool case_sensitive, bool allow_home)
 {
     char directory_input[SHOOT_LINE_CAPACITY];
     COMMAND_PATH_AUTO char *directory_path = NULL;
@@ -260,6 +262,7 @@ static bool collect_paths(const char *prefix, bool directories_only,
     usize prefix_length;
     usize directory_length = 0;
     usize base_start = 0;
+    bool home_prefix;
     mg_handle_t directory;
     mg_directory_entry_ex_t *batch;
 
@@ -268,7 +271,9 @@ static bool collect_paths(const char *prefix, bool directories_only,
     for (usize index = 0; index < prefix_length; index++)
         if (prefix[index] == '/') slash = prefix + index;
 
-    if (!slash && prefix[0] == '~') {
+    home_prefix = allow_home && prefix[0] == '~' &&
+        (prefix[1] == '\0' || prefix[1] == '/');
+    if (!slash && home_prefix) {
         strcpy(directory_input, "~/");
         directory_length = 2U;
         base_start = 1U;
@@ -284,7 +289,7 @@ static bool collect_paths(const char *prefix, bool directories_only,
         base_start = 0;
     }
     (void)directory_length;
-    if (!command_expand_home_path_alloc(directory_input, true,
+    if (!command_expand_home_path_alloc(directory_input, home_prefix,
                                         &directory_path)) return false;
 
     directory = (mg_handle_t)directory_open(directory_path);
@@ -309,7 +314,7 @@ static bool collect_paths(const char *prefix, bool directories_only,
 
             if (directories_only && !is_directory) continue;
             bool candidate_valid = append_text(candidate, &used,
-                sizeof(candidate), prefix[0] == '~' && !slash ? "~/" : "");
+                sizeof(candidate), home_prefix && !slash ? "~/" : "");
             if (slash) {
                 candidate_valid = candidate_valid &&
                     append_text(candidate, &used, sizeof(candidate), prefix);
@@ -695,7 +700,8 @@ mg_result_t shell_complete_line(mg_line_editor_t *editor, void *context)
         (void)collect_commands(candidates, &count, prefix, case_sensitive);
     else
         (void)collect_paths(prefix, kind == SHELL_COMPLETION_DIRECTORY,
-                             candidates, &count, case_sensitive);
+                             candidates, &count, case_sensitive,
+                             token.home_expand);
     sort_candidates(candidates, count);
 
     if (!count) {
