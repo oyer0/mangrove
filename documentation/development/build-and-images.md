@@ -7,19 +7,20 @@ EFI and MGFS partitions from those outputs.
 
 ## Toolchain split
 
-The UEFI loader uses MinGW-w64 on both supported host platforms:
-`x86_64-w64-mingw32-gcc` and `x86_64-w64-mingw32-ld`, producing a PE32+/COFF
-EFI application.
+The UEFI loader is a PE32+/COFF application built by MinGW-w64 GCC and
+GNU Binutils. Windows uses the compiler and linker from the same MSYS2
+UCRT64 installation.
 
-Mangrove's ELF outputs use the host-appropriate GNU cross tools:
+Pith, loam, and native programs use x86-64 ELF objects and links on every host.
+Linux uses native GCC and GNU Binutils. Windows and macOS use GNU ELF cross
+tools, separate from the MinGW-w64 UEFI tools. The Windows wrapper checks
+ELF64 output and native local-exec TLS before invoking Make.
 
-- Linux: `gcc`, `ld.bfd`, `ar`, and `objcopy`.
-- macOS: `x86_64-elf-gcc`, `x86_64-elf-ld`, `x86_64-elf-ar`, and
-  `x86_64-elf-objcopy`.
-
-In both cases Pith, libc, and userspace are compiled and linked as ELF64.
-Host MGFS tools and host tests use GCC; on macOS the Makefile selects the
-versioned native GNU compiler installed by Homebrew.
+Host utilities and test fixtures run under the host OS and need host GCC.
+On macOS, the Makefile selects the versioned Homebrew GCC. On Windows,
+selected host tests need a native MinGW GCC with working sanitizer
+runtimes. See the [host setup guides](../README.md#development-host-support)
+for compiler selection and dependencies.
 
 The normal build has no Clang, LLVM, `ld.lld`, `lld-link`, `llvm-ar`, or
 `llvm-objcopy` dependency. The MinGW-w64 UEFI commands are checked when the
@@ -28,11 +29,13 @@ missing.
 
 ## Main targets
 
-Run these from the repository root:
+Run these from the repository root. The examples use Linux shell syntax.
+Use `gmake` on macOS and the [PowerShell workflow](windows.md#local-configuration-and-commands)
+on Windows. The table lists GNU Make targets.
 
 | Command | Result |
 | --- | --- |
-| `make -B binaries -j4` | Rebuild the loader, kernel, libc, userspace, services, and host tools. |
+| `make -B binaries -j4` | Rebuild the loader, Pith, loam, native commands, and services. |
 | `make fresh-image` | Recreate the persistent development image from a fresh root. |
 | `make usb-image` | Build a fresh GPT USB image at `$(BUILD_DIR)/Mangrove/MangroveUSB.img` (`build/` by default). |
 | `make BUILD_DIR=build/x250-diagnostic usb-image` | Build into an isolated output tree without replacing the default `build/` artifacts. |
@@ -45,15 +48,12 @@ Run these from the repository root:
 | `make test-terminal` | Run the current host-side terminal UTF-8 tests. |
 | `make test-random` | Run sanitizer-backed host tests for the kernel CSPRNG, syscall validation, and loam wrapper. |
 | `make test-guest-random` | Run the bounded isolated native CSPRNG smoke test with two QEMU vCPUs. |
-| `make test-guest-threads` | Run three isolated two-vCPU KVM worker-lifecycle tests, including SMP execution, synchronization, worker exit, and resource reclamation. |
+| `make test-guest-threads` | Run isolated QEMU worker-lifecycle tests with two and four vCPUs, covering SMP execution, synchronization, worker exit, and resource reclamation. |
 | `make test-guest-mgfs` | Run isolated [native MGFS guest persistence qualification](guest-filesystem.md). |
 | `make -B nettest` | Build the guest network test program. |
 | `make mkmgfs` | Build the MGFS image-creation tool. |
 | `make mgfsck` | Build the MGFS checker. |
-| `make clean` | Remove disposable `build/` output while preserving `.mangrove/`. |
-
-Use the available validation targets above and the guest/runtime network
-commands documented by the current image.
+| `make clean` | Remove `BUILD_DIR` and preserve `.mangrove/`. On Windows, see the [local setup protections](windows.md#local-configuration-and-commands). |
 
 ### Opt-in boot diagnostics
 
@@ -108,8 +108,8 @@ payload can contain an incomplete trace. Footer version 1 remains readable but
 does not contain phase aggregates; newer unsupported footer versions are
 reported as incomplete rather than as absent.
 
-Use the two-boot runner before a physical run to verify the current build and
-the persistence/extraction path under OVMF/KVM:
+On a Linux host, use the two-boot OVMF/KVM runner before a physical run to
+verify the current build and its persistence and extraction path:
 
 ```sh
 python3 tests/guest/guest_boot_diagnostics_test.py \
@@ -272,9 +272,15 @@ existing `about` record.
 storage, a USB keyboard, user-mode networking, and an E1000 device. It passes
 `-smp $(QEMU_SMP)` and defaults to two vCPUs. Use `QEMU_SMP=1` for the
 single-core regression path or `QEMU_SMP=4` for a larger SMP run. The same
-setting is used by `fresh-run`. On Linux the Makefile selects KVM with
-`-cpu host`. On Intel macOS it selects HVF; on Apple Silicon it selects TCG
-with a warning because the guest is x86-64.
+setting is used by `fresh-run`.
+
+The defaults for `make run` and the native guest runners are KVM on Linux,
+WHPX on Windows, HVF on Intel macOS, and TCG on Apple Silicon for the x86-64
+guest. Windows and Intel macOS report a fallback to TCG if the preferred
+accelerator cannot initialize. Linux requires usable KVM by default.
+An explicit accelerator choice must pass its preflight. Select TCG explicitly
+with `QEMU_ACCEL=tcg` for interactive runs, `MTS_ACCEL=tcg` for MTS, the relevant
+`*_ACCEL=tcg` for a focused target, or `--accel tcg` for a direct guest runner.
 
 `make run` boots the persistent `.mangrove/MangroveDev.img`. The current
 `run-usb` target is only an alias for `run`; it does not boot
@@ -282,8 +288,8 @@ with a warning because the guest is x86-64.
 invocation or the physical-media test procedure.
 
 Host fixtures and target compilation do not validate QEMU guest execution.
-Run disposable guest workloads for the selected platform and accelerator;
-Linux/KVM results do not establish macOS/HVF or TCG behavior.
+Run disposable guest workloads for the selected platform and accelerator.
+Evidence applies to the host, accelerator, configuration, and workload used.
 
 Extra QEMU arguments can be supplied with `QEMU_EXTRA_ARGS`, for example to
 add disposable test devices. Select its CPU count with `QEMU_SMP`; for example,
@@ -293,14 +299,12 @@ build.
 
 ## Validation and prerequisites
 
-Check the platform-specific setup guides before building:
-
-- [Linux setup](linux.md)
-- [macOS setup](macos.md)
-
-Useful preflight targets are `make check-image-deps`, `make check-usb-deps`,
-and `make check-qemu-deps`. The last one checks the selected accelerator,
-OVMF, and, on Linux, readable and writable `/dev/kvm`.
+Follow the [development-host setup](../README.md#development-host-support)
+for your platform. Use `make check-image-deps`, `make check-usb-deps`, and
+`make check-qemu-deps` to check the corresponding dependencies. The QEMU
+target checks the executable, advertised accelerator, and OVMF CODE file.
+It also preflights accelerator initialization, including access to
+`/dev/kvm` when KVM is selected.
 
 The authoritative implementation is in `Makefile`,
 `scripts/make_image.sh`, `scripts/update_dev_image.sh`,

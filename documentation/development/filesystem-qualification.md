@@ -281,7 +281,11 @@ on abort. Sanitizer diagnostics remain in `adapter.stderr`; UBSan is fatal.
 
 ## Commands and artifacts
 
-On Linux use GCC and `make`; on macOS use native Homebrew GCC and `gmake`:
+Use the [host setup guides](../README.md#development-host-support) to
+configure GNU Make, host GCC, and the independent filesystem tools. On
+Windows, pass `test-mfqs` to the configured GNU Make environment, or run
+the full host profile with `build-windows.ps1 -Task test`. On macOS use
+Homebrew `gmake`. The direct runner examples below use Linux shell syntax.
 
 ```sh
 ASAN_OPTIONS=detect_leaks=0 make test-mfqs # gmake on macOS
@@ -309,7 +313,8 @@ instead of trusting saved expectations. Negative controls must be requested
 explicitly on replay; historical source requires its historical backend build.
 
 FAT32 requires `mkfs.fat` and `fsck.fat`; exFAT requires regular-file-capable
-`mkfs.exfat` and `fsck.exfat`. Tools are discovered on PATH and /usr/sbin.
+`mkfs.exfat` and `fsck.exfat`. The runner searches `PATH` and `/usr/sbin`. On Windows it also uses the
+repository-local exfatprogs output or `MANGROVE_EXFAT_TOOLS_BIN`.
 Absent dependencies retain explicit per-backend INCOMPLETE results, and
 `test-mfqs` returns failure rather than counting the backend as passed.
 CLI compatibility adapters, where needed for exfat-utils, must be reported;

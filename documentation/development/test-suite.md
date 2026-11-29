@@ -2,60 +2,10 @@
 
 ## Development-host coverage
 
-Linux is fully supported and recommended for development and testing. Windows
-is supported primarily for building, running, and guest OS experimentation;
-its host-test diagnostics differ because native MinGW GCC has no LeakSanitizer
-runtime and CDB `!heap -l` scans process heaps rather than all allocation
-mechanisms. macOS is experimental and not thoroughly tested. Host results are
-reported with their actual platform and diagnostic profile; a pass on one host
-does not imply identical diagnostic coverage on another. See the [Linux
-setup](linux.md), [Windows setup](windows.md), and [macOS
-setup](macos.md) guides for verified capabilities and limits.
-
-`make test-ps2-keyboard` exercises production i8042 setup, translated scancodes,
-IRQ dispatch, common EOI handling and keyboard delivery against host port-I/O
-fixtures, including missing hardware, bounded ACK/RESEND failures, AUX reply
-demultiplexing, concurrent USB reports and 12,000 rapid make/break cycles with
-interleaved AUX packets. It runs with diagnostic counters both off and on and
-is also a prerequisite of `make test-terminal`.
-The [keyboard transport contract](../architecture/terminal.md) describes the
-supported event model and remaining limitations. Its protocol references are
-the IBM *Personal System/2 Hardware Interface Technical Reference*, May 1988,
-Keyboard and Auxiliary Device Controller / Keyboards sections
-([archived vendor reference](https://ftpmirror.your.org/pub/misc/bitsavers/pdf/ibm/pc/ps2/Personal_System_2_Hardware_Interface_Technical_Reference_May88.pdf)),
-and the [ACPI FADT IA-PC boot architecture flags](https://uefi.org/specs/ACPI/6.5/05_ACPI_Software_Programming_Model.html#ia-pc-boot-architecture-flags).
-
-For native command-delivery qualification, build an isolated compact USB image
-and run:
-
-```sh
-make -j4 BUILD_DIR=build/keyboard-guest usb-image
-python3 tests/guest/guest_keyboard_test.py \
-  --image build/keyboard-guest/Mangrove/MangroveUSB.img --accel kvm
-```
-
-This runner boots copies of that image with PS/2 only, USB only (i8042 disabled),
-and both devices. It injects keystrokes, requires return to Shoot's prompt,
-then checks the exact marker and `help`/`list` output files offline after QEMU
-exits. Twenty further rounds type a varying alphabet/digit payload into
-separate files, each checked byte for byte after QEMU stops; `--rounds` sets
-1–100 rounds. It does not treat an idle prompt or echoed command as success. Firmware
-discovery and `OVMF_CODE_SOURCE`/`OVMF_VARS_SOURCE` overrides follow the normal
-guest runners. `--mode` selects one topology. `--output` must be new and retains
-screenshots, command outputs and reports; successful runs remove their copied
-disk and firmware variables. Omitted output uses an owned disposable workspace.
-KVM results do not establish physical keyboard behavior.
-
-`--inject-aux` additionally pauses emulated CPUs after the initial commands,
-uses QEMU's test I/O interface to place an AUX-tagged byte into the i8042 output
-buffer with command D3, and resumes execution. No host code consumes the byte:
-the test requires the guest's IRQ12 receiver to clear OBF before sustained
-typing resumes. It preserves other controller bits and records the before/after
-status. This catches the former unowned-AUX stall through real emulated
-controller/interrupt delivery. It is skipped for the topology without i8042.
-Only isolated virtual hardware is manipulated; the guest kernel contains no
-fault-injection control. `PS2_INPUT_DIAGNOSTICS=1` enables the live footer
-described in the terminal contract.
+See [development-host support](../README.md#development-host-support) for
+setup and support policy. Interpret results using the recorded host,
+accelerator, and diagnostic profile. Windows heap reachability coverage is
+described below.
 
 Host and guest tests are grouped by subsystem under `tests/`: `development/`,
 `kernel/`, `memory/`, `network/`, `storage/`, `terminal/`, `userspace/`, and
@@ -73,9 +23,9 @@ execution; each existing tool retains its own model, assertions and evidence.
 
 On Linux use GNU `make`. On macOS use Homebrew GNU `gmake`. On Windows use
 the [PowerShell entry point](windows.md) or GNU Make with the documented
-local toolchain environment. See [focused tests](tests.md) for host
-dependencies. Guest profiles also need usable QEMU firmware, independent
-filesystem tools and, for the math oracle, compatible MPFR and MPC libraries.
+local toolchain environment. The host math tests need MPFR and MPC. Guest
+profiles need QEMU, compatible OVMF firmware, and independent filesystem
+tools. See [focused tests](tests.md) for fixture coverage.
 
 | Command | Required work | Cost and exclusions |
 | --- | --- | --- |
@@ -87,13 +37,10 @@ filesystem tools and, for the math oracle, compatible MPFR and MPC libraries.
 All aggregate groups run serially, including their QEMU campaigns. A guest
 build uses `-B -j4`, `RTC_UTC_TRUST=1` and existing `binaries fstest fsstress
 fsstress-host mkmgfs mgfsck` targets. Guests explicitly use a UTC RTC. No
-canonical image target is invoked. Linux guest profiles require KVM by default
-and fail with an actionable diagnostic if it is unavailable. Windows defaults
-to WHPX and supported Intel macOS hosts to HVF, with TCG selected when those
-accelerators are unavailable. An explicitly selected backend must pass
-preflight before guest setup.
-Use `MTS_ACCEL` for MTS, the corresponding `*_ACCEL` variable for individual
-Make targets, or `--accel` for direct Python runners.
+canonical image target is invoked. See the [QEMU accelerator policy](build-and-images.md#qemu).
+Use `MTS_ACCEL` to select the backend for MTS.
+
+Linux examples:
 
 ```sh
 ASAN_OPTIONS=detect_leaks=0 make test
@@ -141,6 +88,8 @@ CDB scans apply to marked native test executables launched by the shared host
 process helper. A test that loads a shared library into its Python interpreter
 does not create a separate scan target; the existing password fixture uses
 that form and does not allocate heap storage in its production-code calls.
+
+## Workspaces and artifacts
 
 `MTS_OUTPUT` must name a new directory and explicitly retains the complete
 aggregate evidence. Without it, MTS uses a unique temporary workspace under
@@ -258,21 +207,33 @@ correctness.
 
 | Runner / existing Make target | Comprehensive selection |
 | --- | --- |
-| `guest_mgfs_test.py --power-history-smoke` / `test-guest-shutdown` | Three bounded two-vCPU boots over one disposable MGFS image: active-shell shutdown, QEMU guest-reset request for reboot, then in-guest history readback and clean shutdown. Each stopped image receives independent MGFS checking. This does not establish a same-process firmware reboot or physical power-loss recovery. |
-| `guest_logout_test.py` / `test-guest-logout` | One two-vCPU manual-login workflow exercises repeated `exit`, empty-prompt Ctrl+D, and nonzero shell exit across sessions. It verifies that normal-screen Alt+PageUp can reveal a marker before session exit, that `clear` and Ctrl+L retain the vacated live page in scrollback, and that the oldest retained framebuffer view cannot reveal prior-session output after session reset. It also checks QMP captures contain only a fresh login prompt at each session boundary. The disposable guest is stopped after the visual checks; this mode does not qualify storage durability. The terminal host fixture verifies ring reset state and framebuffer rendering. |
-| `guest_mgfs_test.py --network-ping-smoke` | A disposable two-vCPU Q35 guest verifies DHCP, then uses production `fstest network` to time out an echo to TEST-NET-3 and immediately receive a gateway echo on the same ICMP handle. It also checks 16 more echoes, the `ping` command, DNS, pathless `fetch http://example.com` through Shoot, and stopped-image MGFS integrity with the `make run` e1000 MAC. |
 | `guest_mgfs_test.py` / `test-guest-mgfs` | Two root-MGFS create/second-boot verify/wrong-content campaigns; one additional relative-executable-launch campaign. |
-| `guest_mgfs_test.py --random-smoke` / `test-guest-random` | One disposable two-vCPU boot exercises random readiness, a 2 MiB userspace request, four child-process requests, and independent stopped-image MGFS checking. This is API/runtime evidence, not entropy-source or cryptographic certification. |
-| `guest_mgfs_test.py --thread-smoke` / `test-guest-threads` | Three fresh two-vCPU KVM boots and one four-vCPU boot exercise native Ring 3 workers in one process: simultaneous CPU execution, independent TLS/`errno`, atomics, mutexes and conditions, normal/explicit return, join/detach, repeated stack/TLS reclamation, blocked-worker process exit and worker-fault process termination. Each stopped image receives an independent MGFS check. This qualifies the native lifecycle and synchronization paths, not general loam thread safety or physical hardware. |
-| `guest_scheduler_smp_test.py` / `test-guest-scheduler-smp` | Source-matched normal builds run 1-, 2-, and 4-vCPU KVM controls for no-migration at one CPU, same-thread migration on multicore, and timer preemption with oversubscribed spin-only workers, simultaneous CPU snapshots, and positive busy ticks on every online CPU. The opt-in `SCHEDULER_CONTENTION_GUEST_TEST=1` build additionally measures acquisitions and wait iterations on the global scheduler lock, first-run latency for HIGH/NORMAL/BACKGROUND cohorts, timed BACKGROUND wakeup promotion, worker completion/reaping, and repeated `scheduler_validate_state()` checks while the workload is active. The 2026-11-05 contention workload completed in about 5.5 seconds at each CPU count; NORMAL/BACKGROUND first ran at 4.999/5.498–5.499 seconds, and the wake worker returned after 749 ms. Scheduler-lock contention was 0 acquisitions at 1 vCPU, 8,931 at 2 vCPUs, and 78,035 at 4 vCPUs; multicore overlap samples were 763,635 and 1,613,980. The runner checks embedded Pith/workload hashes, child status, and independent MGFS integrity. Synthetic evidence controls reject missing scheduler, CPU, overlap, priority, wakeup, lifecycle, timeout, or queue-validation evidence. This is bounded QEMU KVM evidence, not a universal fairness bound, exhaustive race proof, or physical-hardware qualification. |
-| `guest_device_smp_test.py` / `test-guest-device-smp` | Source-matched 2- and 4-vCPU KVM storage and e1000 workloads. Storage starts one native VFS/MGFS worker per CPU, writes and guest-reads exact 128 KiB files through the USB-backed root, samples process-wide multicore execution during active storage calls, then independently checks stopped-image file contents and MGFS integrity. Network keeps CPU workers active during an expected ICMP timeout and 16 verified QEMU-gateway replies; native before/after counters must advance and the post-run `/bin/netinfo` snapshot must report the expected packet counts. All runs require exact online/busy CPU masks, useful work, overlap samples, successful Shoot completion, and embedded Pith/fstest identity. Host negative controls reject missing CPUs, overlap, storage completion/readback, timeout distinction, replies or RX progress. Per-run source hashes and JSON are retained under the selected output path. This establishes bounded QEMU KVM concurrency; BOT command serialization remains, guest shutdown is not a power-loss test, and live e1000 removal/physical NIC behavior are outside this qualification. |
-| `guest_slab_test.py` / `test-slab-guest`, `test-hybrid-guest`, and `test-vmm-range-guest` | Focused one-, two-, and four-vCPU KVM boots exercise allocator participation, cross-CPU frees, overlapping reclamation, remote-CR3 invalidation, all-online-CPU TLB acknowledgements, mapped-frame release refusal, and physical frame reuse after acknowledged teardown. Host evidence validators reject missing CPU participation, acknowledgements, or frame-lifetime witnesses; host simulated IPI tests do not replace guest SMP evidence. Each stopped guest image receives an independent MGFS check. |
 | `guest_secondary_test.py` / `test-guest-secondary` | Two complete persistence/authority/read-only/negative-control campaigns per MGFS/FAT32/exFAT. |
 | Same runner / `test-guest-hotplug` | Two MGFS idle campaigns plus wrong-replacement control; two retained-reference campaigns; two CWD/retained-reference campaigns per filesystem. |
 | `guest_safe_test.py` / `test-guest-safe` | Two Reed/Shoot/native safe-file campaigns per filesystem, with read-only, wrong-content and replacement-flush controls. |
-| `guest_safe_test.py --reed-no-conflict` / `test-guest-reed` | One two-vCPU MGFS application run on the production hybrid kernel; USB HID drives Shoot command completion, cursor insertion, long wrapped redirection, history draft restoration, command/path completion, output and Reed-file readback; Shoot launches a per-run Reed script, which exercises edit, undo, a Shift+U redo attempt, save, Save As and terminal restoration before shell exit and independent MGFS checking. The controller advances only on rendered state and fails with the current shell/editor stages after 25 seconds without progress. The integrated run reads saved text through Shoot but does not relaunch Reed on the copy. Native redo is PASS only when the rendered edit is observed; otherwise it is reported INCOMPLETE and the remaining workflow continues. Native stale-save conflict remains outside this mode. |
 | `guest_lifetime_test.py` / direct CLI; replacement subset in `test-guest-safe` | MGFS online data/metadata-read errors, write/flush uncertainty and active-I/O removal feasibility; no-fault data/metadata-read/write/flush controls; replacement staging write/flush, publication, cleanup and missing-fault controls. Active-I/O removal requires QEMU's `simple` backend for the binary trace file and `log` backend for live text events, plus the `bdrv_co_pwritev_part`, `scsi_disk_new_request`, `scsi_disk_dma_command_WRITE`, `usb_msd_cmd_complete`, `usb_msd_cmd_cancel`, and `usb_port_detach` events. The runner observes the target SCSI write and USB detach before completion without relaxing the ordering assertion. See [QEMU tracing setup](qemu-trace.md) and the [QEMU tracing documentation](https://www.qemu.org/docs/master/devel/tracing.html). |
 | `guest_stress_test.py` / `test-guest-stress` | All three filesystems, fixed zero plus generated recorded seed, 96 operations, two-boot persistence/replay, wrong-content controls and six additional MGFS model/status/prefix/incomplete/write/flush controls. |
+
+### Focused guest tests outside MTS
+
+These runners have their own targets or direct commands. The network
+ping/fetch smoke test requires access to a public HTTP site. See the
+[focused test guide](tests.md) and [guest networking procedures](guest-filesystem.md)
+for prerequisites and workload details.
+
+| Runner / existing Make target | Coverage |
+| --- | --- |
+| `guest_mgfs_test.py --power-history-smoke` / `test-guest-shutdown` | Three bounded two-vCPU boots over one disposable MGFS image: active-shell shutdown, QEMU guest-reset request for reboot, then in-guest history readback and clean shutdown. Each stopped image receives independent MGFS checking. This does not establish a same-process firmware reboot or physical power-loss recovery. |
+| `guest_logout_test.py` / `test-guest-logout` | One two-vCPU manual-login workflow exercises repeated `exit`, empty-prompt Ctrl+D, and nonzero shell exit across sessions. It verifies that normal-screen Alt+PageUp can reveal a marker before session exit, that `clear` and Ctrl+L retain the vacated live page in scrollback, and that the oldest retained framebuffer view cannot reveal prior-session output after session reset. It also checks QMP captures contain only a fresh login prompt at each session boundary. The disposable guest is stopped after the visual checks; this mode does not qualify storage durability. The terminal host fixture verifies ring reset state and framebuffer rendering. |
+| `guest_mgfs_test.py --network-ping-smoke` | A disposable two-vCPU Q35 guest verifies DHCP, then uses production `fstest network` to time out an echo to TEST-NET-3 and immediately receive a gateway echo on the same ICMP handle. It also checks 16 more echoes, the `ping` command, DNS, pathless `fetch http://example.com` through Shoot, and stopped-image MGFS integrity with the `make run` e1000 MAC. |
+| `guest_mgfs_test.py --random-smoke` / `test-guest-random` | One disposable two-vCPU boot exercises random readiness, a 2 MiB userspace request, four child-process requests, and independent stopped-image MGFS checking. This is API/runtime evidence, not entropy-source or cryptographic certification. |
+| `guest_mgfs_test.py --thread-smoke` / `test-guest-threads` | Three fresh two-vCPU boots and one four-vCPU boot exercise native Ring 3 workers in one process: simultaneous CPU execution, independent TLS/`errno`, atomics, mutexes and conditions, normal/explicit return, join/detach, repeated stack/TLS reclamation, blocked-worker process exit and worker-fault process termination. Each stopped image receives an independent MGFS check. This qualifies the native lifecycle and synchronization paths, not general loam thread safety or physical hardware. |
+| `guest_scheduler_smp_test.py` / `test-guest-scheduler-smp` | Source-matched normal builds run 1-, 2-, and 4-vCPU KVM controls for no-migration at one CPU, same-thread migration on multicore, and timer preemption with oversubscribed spin-only workers, simultaneous CPU snapshots, and positive busy ticks on every online CPU. The opt-in `SCHEDULER_CONTENTION_GUEST_TEST=1` build additionally measures acquisitions and wait iterations on the global scheduler lock, first-run latency for HIGH/NORMAL/BACKGROUND cohorts, timed BACKGROUND wakeup promotion, worker completion/reaping, and repeated `scheduler_validate_state()` checks while the workload is active. The 2026-11-05 contention workload completed in about 5.5 seconds at each CPU count; NORMAL/BACKGROUND first ran at 4.999/5.498–5.499 seconds, and the wake worker returned after 749 ms. Scheduler-lock contention was 0 acquisitions at 1 vCPU, 8,931 at 2 vCPUs, and 78,035 at 4 vCPUs; multicore overlap samples were 763,635 and 1,613,980. The runner checks embedded Pith/workload hashes, child status, and independent MGFS integrity. Synthetic evidence controls reject missing scheduler, CPU, overlap, priority, wakeup, lifecycle, timeout, or queue-validation evidence. This is bounded QEMU KVM evidence, not a universal fairness bound, exhaustive race proof, or physical-hardware qualification. |
+| `guest_device_smp_test.py` / `test-guest-device-smp` | Source-matched 2- and 4-vCPU KVM storage and e1000 workloads. Storage starts one native VFS/MGFS worker per CPU, writes and guest-reads exact 128 KiB files through the USB-backed root, samples process-wide multicore execution during active storage calls, then independently checks stopped-image file contents and MGFS integrity. Network keeps CPU workers active during an expected ICMP timeout and 16 verified QEMU-gateway replies; native before/after counters must advance and the post-run `/bin/netinfo` snapshot must report the expected packet counts. All runs require exact online/busy CPU masks, useful work, overlap samples, successful Shoot completion, and embedded Pith/fstest identity. Host negative controls reject missing CPUs, overlap, storage completion/readback, timeout distinction, replies or RX progress. Per-run source hashes and JSON are retained under the selected output path. This establishes bounded QEMU KVM concurrency; BOT command serialization remains, guest shutdown is not a power-loss test, and live e1000 removal/physical NIC behavior are outside this qualification. |
+| `guest_slab_test.py` / `test-slab-guest`, `test-hybrid-guest`, and `test-vmm-range-guest` | Focused one-, two-, and four-vCPU KVM boots exercise allocator participation, cross-CPU frees, overlapping reclamation, remote-CR3 invalidation, all-online-CPU TLB acknowledgements, mapped-frame release refusal, and physical frame reuse after acknowledged teardown. Host evidence validators reject missing CPU participation, acknowledgements, or frame-lifetime witnesses; host simulated IPI tests do not replace guest SMP evidence. Each stopped guest image receives an independent MGFS check. |
+| `guest_safe_test.py --reed-no-conflict` / `test-guest-reed` | One two-vCPU MGFS application run on the production hybrid kernel; USB HID drives Shoot command completion, cursor insertion, long wrapped redirection, history draft restoration, command/path completion, output and Reed-file readback; Shoot launches a per-run Reed script, which exercises edit, undo, a Shift+U redo attempt, save, Save As and terminal restoration before shell exit and independent MGFS checking. The controller advances only on rendered state and fails with the current shell/editor stages after 25 seconds without progress. The integrated run reads saved text through Shoot but does not relaunch Reed on the copy. Native redo is PASS only when the rendered edit is observed; otherwise it is reported INCOMPLETE and the remaining workflow continues. Native stale-save conflict remains outside this mode. |
+
+### MTS execution and evidence
 
 Aggregate profiles invoke these existing Python runners directly after one
 shared isolated build, avoiding repeated forced builds. Individual Make targets

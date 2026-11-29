@@ -1,7 +1,7 @@
 # Mangrove
 
 Mangrove is an operating system for x86-64 computers, written primarily in C.
-It has its own UEFI bootloader, Pith kernel, C library, and native userspace.
+It has its own UEFI loader, Pith kernel, loam C library, and native userspace.
 It does not use Linux or another existing kernel. The aim is to build a usable
 desktop operating system.
 
@@ -21,30 +21,26 @@ desktop operating system.
 
 ## Building
 
-The build uses GCC, GNU binutils, and MinGW-w64. Linux uses the host GNU tools
-for ELF targets. macOS uses Homebrew GNU Make (`gmake`) and the
-`x86_64-elf` cross-toolchain. See the [Linux](documentation/development/linux.md)
-and [macOS](documentation/development/macos.md) setup instructions. Windows
-development uses the PowerShell entry point described in
-[Windows development](documentation/development/windows.md).
+Mangrove uses GNU Make, GCC, GNU Binutils, and MinGW-w64. Choose your
+[development-host setup](documentation/README.md#development-host-support)
+before building. Linux is fully supported and recommended. Windows supports
+building, running, and guest experimentation. macOS support is experimental.
+
+On Linux, build and boot the persistent development image with:
 
 ```sh
-make -B -j4 binaries
-make fresh-image
-make usb-image
+make -j4 binaries
 make run
 ```
 
-Use `gmake` instead of `make` on macOS. `make fresh-image` recreates the
-persistent development image; `make usb-image` writes
-`build/Mangrove/MangroveUSB.img`. `make run` boots the development image in
-QEMU with OVMF. The launcher prefers KVM on Linux, WHPX on Windows, and HVF on
-supported Intel Macs, with TCG available as a fallback.
+`make run` updates the development image and boots it in QEMU with OVMF.
+See the [build and image guide](documentation/development/build-and-images.md)
+for image targets and accelerator selection.
 
 ## Testing
 
 Mangrove Test Suite (MTS) runs host tests, MFQS filesystem qualification,
-native guest programs, QEMU runners, and independent media checkers.
+native guest programs, QEMU runners, and independent media checkers. On Linux:
 
 ```sh
 make test

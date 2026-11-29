@@ -1,6 +1,10 @@
-# Pith kernel allocator architecture proposal
+# Pith allocator design and evaluation
 
-**Status:** the ordinary production build now selects hybrid routing with a
+This page preserves the allocator proposal and the measurements used to
+evaluate it. The [kernel memory contract](memory.md) describes the current
+implementation.
+
+The ordinary production build selects hybrid routing with a
 256-byte cutoff. Set `KERNEL_HYBRID_ALLOCATOR=0` for indexed-only comparison
 or recovery; supported hybrid cutoffs remain 256, 288, 320, 352, and 384
 bytes. The cache remains two objects per CPU/class with a two-object refill.

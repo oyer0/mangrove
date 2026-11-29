@@ -58,10 +58,9 @@ GNU Make, MSYS2 GCC and `dosfstools` support repository builds and FAT image
 checks. UCRT64 GCC/binutils provide the native Windows UEFI compiler and
 linker. UCRT64 Python and mtools support image and qualification scripts;
 MPFR and MPC provide the independent math-test oracle libraries. The separate
-MSYS GCC builds the repository-local exfatprogs tools. The comprehensive MTS
-profile also needs native Windows QEMU with WHPX, Simple and log trace
-backends, and the required events; the WinGet package path is checked below. No Linux KVM, Linux
-device tools, cloud service or physical disk is used by this workflow.
+MSYS GCC builds the repository-local exfatprogs tools. The comprehensive
+guest profile also needs QEMU with the Simple and log trace backends and the
+required events. The checks below verify the selected QEMU build.
 
 QEMU's optional local source build needs additional UCRT64 dependencies listed
 in the [trace-capable QEMU procedure](qemu-trace.md#windows-source-build).
@@ -73,9 +72,10 @@ MinGW-w64 GCC/binutils, and a compatible x86-64 ELF GCC/binutils toolchain.
 Ordinary host MTS uses native ASan/UBSan GCC, MPFR/MPC, FAT tools, mtools,
 and local exfatprogs. The supplemental heap profile also needs the Windows
 Debugging Tools command-line CDB and SymChk with matching `ntdll.pdb` symbols.
-Guest qualification adds
-QEMU, bundled OVMF, WHPX, and QEMU's required trace backends/events. The single
-package command above installs the complete set for convenience.
+Guest qualification uses native QEMU, OVMF, and a working accelerator.
+Comprehensive guest qualification also needs the required QEMU trace backends
+and events. Install the ELF compiler, sanitizer compiler, SDK debugger,
+symbols, and local exfatprogs separately from the MSYS2 packages.
 
 Mangrove's UEFI build requires the UCRT64 `x86_64-w64-mingw32-gcc` and GNU
 `ld.exe` from the same UCRT64 binutils package. The compiler targets Windows
@@ -180,11 +180,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File `
 ```
 
 The script downloads source during setup if it is not already cached in
-`build/`. After tool installation and repository setup, builds, image
-creation, host tests, and guest qualification run from the local checkout and
-do not require network access. Keep the GCC archive and verified exfatprogs
-source archive in `build/` if you want to reproduce setup without downloading
-them again.
+`build/`. After tool and symbol setup, builds, images, and MTS can run
+offline. The [focused guest networking tests](guest-filesystem.md) that
+contact public sites require network access. Keep the GCC and verified
+exfatprogs archives in `build/` to reuse them during local setup.
 
 ## Local configuration and commands
 
@@ -299,8 +298,8 @@ Get-Command make, python, python3, mkfs.fat, fsck.fat, mdir, mcopy, mkfs.exfat, 
 The WinGet package normally installs at `$env:ProgramFiles\qemu`; the wrapper
 checks that location and then PATH. Set `QemuBin` in
 `build/windows.local.psd1` or `MANGROVE_QEMU_BIN` if it is elsewhere. The
-trace preflight verifies the six storage/USB trace events and confirms that
-the binary trace-file option works. It starts a diskless `-machine none` QEMU
+trace preflight checks the required storage and USB events, Simple binary
+trace output, and live text logging. It starts a diskless `-machine none` QEMU
 instance. The Windows QEMU package must pass this check; if it does not, the
 [trace-capable QEMU guide](qemu-trace.md) documents the reproducible upstream
 source build for Linux, macOS, and Windows. On Windows, the signed QEMU 11.1.3
@@ -315,9 +314,9 @@ Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All
 ```
 
 Hardware virtualization must also be enabled in firmware. The helper above
-fails with a diagnostic if WHPX is unavailable. Windows defaults to WHPX;
-TCG is an explicit emulation choice with `MTS_ACCEL=tcg`. Linux requires KVM
-and does not silently fall back; macOS uses its documented HVF/TCG path.
+fails if explicitly requested WHPX is unavailable. The normal Windows
+default tries WHPX and reports a fallback to TCG if WHPX cannot initialize.
+See the [shared accelerator policy](build-and-images.md#qemu) for overrides.
 
 ## Build and qualification workflows
 
@@ -352,16 +351,15 @@ checkout volume:
 ```
 
 The standard `guest` command omits `MTS_COMPREHENSIVE=1`. The comprehensive
-matrix requires 64 GiB free for disposable virtual disks and evidence; the
-host profile requires 8 GiB. The guest build and test artifacts remain under
-the selected output path. The direct Make equivalent is `make test-all` from
-MSYS2 UCRT64 with the configured toolchain and QEMU on PATH.
+matrix requires 64 GiB free for disposable virtual disks and evidence.
+Host MTS and the standard guest profile each require 8 GiB. The guest build
+and test artifacts remain under the selected output path. The direct Make
+equivalent is `make test-all` from MSYS2 UCRT64 with the configured toolchain
+and QEMU on PATH.
 
-The imported Windows portability work previously passed all 23 required
-Windows host MTS groups and all 23 comprehensive WHPX guest groups against
-its unchanged source snapshot. That retained result is prior evidence; this
-guide documents reproducible commands and does not claim a new Windows
-qualification run.
+An earlier Windows source snapshot passed the 23-group host profile and
+23 comprehensive WHPX guest groups. That result predates the supplemental
+CDB profile. The supplemental heap-history group remains unverified.
 
 ## OVMF firmware
 
@@ -402,17 +400,10 @@ crash diagnostics and exact exit statuses without Windows error dialogs.
 The policy applies to tests and their children and leaves Windows-wide error
 reporting settings alone.
 
-Windows host memory checks use two profiles. The first uses GCC
-AddressSanitizer and UndefinedBehaviorSanitizer; its controls cover heap, stack
-and global buffer overflows, use-after-free, signed overflow, invalid shifts,
-and division by zero. The second uses GCC UBSan and the Windows Debugging Tools
-command-line debugger CDB to run `!heap -l` after each marked host fixture exits.
-MTS runs every required Windows host group in both profiles. The heap profile
-does not link ASan: its reserved address-space layout prevents `!heap -l` from
-finishing its process-wide scan. The existing ASan profile remains separately
-required and unchanged. Make outputs for the heap profile live under
-`build/windows-host-heap`, so incremental builds cannot reuse ASan-instrumented
-objects or archives.
+The ASan/UBSan controls cover heap, stack, and global buffer overflows,
+use-after-free, signed overflow, invalid shifts, and division by zero.
+The [MTS guide](test-suite.md) describes profile scheduling, separate build
+outputs, and heap-scan requirements.
 
 Microsoft documents [`!heap -l`](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/-heap)
 as a reachability scan for busy blocks in process heaps. Mangrove's Windows host
@@ -489,11 +480,6 @@ covers collector-managed allocations, can treat GCC or Win32 thread-local
 references as unreachable, and does not inspect ordinary `HeapAlloc` blocks.
 Using it would change allocator semantics while still leaving process-heap
 allocations unchecked. It is not a build or test dependency.
-
-The Windows heap profile is a supplementary process-heap reachability check,
-not full LeakSanitizer parity. The tested MinGW GCC has no `liblsan`, and
-`-fsanitize=leak` fails to link. Raw `VirtualAlloc` regions and custom arenas
-remain outside CDB's `!heap -l` scan and require explicit ownership assertions.
 
 The MGFS checker-record regression has a Windows host-media implementation
 using Windows file APIs. It opens only bounded regular disk files, rejects

@@ -1,4 +1,4 @@
-# Command documentation style
+# Command documentation conventions
 
 First-party command help and manuals are user-facing references. Keep their
 content aligned with the installed implementation and `/share/help` records.

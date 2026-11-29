@@ -243,11 +243,9 @@ the comprehensive guest profile after host qualification, use:
 gmake test-guest MTS_COMPREHENSIVE=1 MTS_OUTPUT="$PWD/build/mts-macos-guest-all"
 ```
 
-On Intel Macs, the default QEMU accelerator is HVF; on Apple Silicon it is
-TCG. A requested accelerator that cannot initialize fails preflight. Set
-`MTS_ACCEL=tcg` to choose software emulation explicitly. Keep separate output
-directories for repeated or concurrent runs, and do not reuse a retained
-failure workspace as a new output.
+See the [accelerator policy](build-and-images.md#qemu) for defaults,
+fallbacks, and explicit TCG selection. Use a fresh output directory for
+each run.
 
 ## macOS qualification limits
 

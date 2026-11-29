@@ -1,13 +1,15 @@
 # Native filesystem stress qualification
 
 `fsstress` is an opt-in C17 application with a deterministic workload planner,
-independent byte/namespace model and small native and POSIX adapters. It
+independent byte and namespace model, and native, POSIX, and Win32 adapters. It
 complements [MFQS](filesystem-qualification.md): MFQS runs complete production
 VFS/filesystem units with controlled host dependencies; fsstress runs ordinary
 public native calls from a Ring 3 process in the real guest. Neither replaces
 focused ownership, concurrency, recovery or malformed-media regressions.
 
 ## Build and use
+
+The examples below use Linux shell syntax and disposable host paths.
 
 ```sh
 make fsstress fsstress-host
@@ -18,8 +20,10 @@ build/fsstress/fsstress-host replay /tmp/stress-replay /tmp/stress.trace
 build/fsstress/fsstress-host verify /tmp/stress-work /tmp/stress.trace
 ```
 
-The POSIX profile requires a case-sensitive host filesystem; a differently
-configured volume needs its own declared capability profile.
+On POSIX hosts, the `posix` profile expects a case-sensitive filesystem.
+On Windows, the host command still takes the name `posix` and selects the
+Win32 adapter at build time. Use the [Windows setup](windows.md) and
+disposable absolute drive paths.
 
 The Windows host adapter uses native Win32 file, directory, identity and clock
 APIs. Its host profile declares Windows' default case-insensitive ASCII lookup,

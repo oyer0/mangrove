@@ -5,11 +5,10 @@ host. This guide covers Fedora and Debian/Ubuntu package families. Use an
 x86-64 host for the complete MTS profile: its MPFR math oracle executes x86-64
 host binaries.
 
-After the operating-system packages are installed and the repository is
-available locally, builds and qualification use the checked-out sources and
-local tools. They do not require cloud services or network access. Package
-installation and the initial repository checkout do require access to their
-configured package/repository sources.
+Builds and MTS use the local checkout and installed tools. Initial setup
+needs access to package and repository sources. Focused guest tests that
+contact public sites also need network access. See the
+[guest networking procedures](guest-filesystem.md).
 
 ## Check out the repository
 
@@ -21,9 +20,6 @@ continue from its root:
 git clone https://github.com/oyer0/mangrove.git
 cd mangrove
 ```
-
-After the clone and dependency setup, the build and qualification procedures
-below work offline.
 
 ## Install the ordinary build toolchain
 

@@ -956,7 +956,7 @@ avoids the dense map's reservation-sized BSS cost; lazily published middle
 and leaf tables remain dynamic heap allocations. These build measurements
 and the historical dense and sparse-root artifacts are reported in more
 detail in the
-[allocator proposal](kernel-allocator-proposal.md). Host pthread
+[allocator design and evaluation](kernel-allocator-proposal.md). Host pthread
 tests exercise production slab operations with host backing adapters; guest
 execution is required for Pith behavior. See
 [focused test coverage](../development/tests.md#kernel-heap-and-slab-tests).

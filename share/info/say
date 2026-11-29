@@ -12,7 +12,7 @@ DESCRIPTION
 `say` writes its text operands to standard output, separated by one space. It
 appends a newline unless `-n` or `--no-newline` is selected. With no text
 operands it writes only the optional newline. Backslash translation is off by
-default so ordinary and untrusted text remains literal.
+default. The console displays control bytes literally in this mode.
 
 OPTIONS
 
@@ -58,7 +58,8 @@ NOTES
 Output redirection receives exactly the bytes `say` emits, including ESC bytes
 produced by `-e`; a redirected file is not interpreted by the terminal. A
 terminal-control sequence can move the cursor, erase output, or change screens.
-Do not pass untrusted text through `-e` if it may contain terminal controls.
+Use the default literal output for untrusted text. With `-e`, both
+translated and already present ESC bytes can introduce console controls.
 The no-newline option lets the next prompt or output continue at the current
 cursor position.
 

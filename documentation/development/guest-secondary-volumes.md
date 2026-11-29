@@ -6,9 +6,13 @@ runner, native `fstest`, Shoot, volume IPC clients and normal system services.
 It does not invoke `make run`, open developer images, install test payloads in
 normal release images, or substitute kernel-internal filesystem operations.
 
+This Linux shell example requests TCG explicitly and keeps the build
+under the checkout. See the [host setup guides](../README.md#development-host-support)
+for the Make command and prerequisites on your host.
+
 ```sh
 make test-guest-secondary \
-  GUEST_SECONDARY_BUILD=/tmp/mangrove-secondary-build \
+  GUEST_SECONDARY_BUILD=build/guest-secondary-build \
   GUEST_SECONDARY_OUTPUT="$PWD/build/guest-secondary-acceptance" \
   GUEST_SECONDARY_ACCEL=tcg
 ```

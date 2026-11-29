@@ -5,5 +5,7 @@
     ElfToolPrefix = 'x86_64-elf'
     QemuBin = ''
     SanitizerGcc = ''
+    WindowsCdb = ''
+    WindowsSymbolCache = ''
     ExfatToolsBin = 'build/windows-exfat/bin'
 }

@@ -31,8 +31,9 @@ dependencies; they do not replace filesystem semantics and are not guest boots.
 
 [MTS](test-suite.md) preserves `make test`, `make test-guest`, `make test-all`
 and individual runners. The standard guest profile contains 27 boots. Its
-required host/guest evidence is available independently of the comprehensive
-profile, which is approximately 140 boots and has not run end to end.
+evidence is distinct from the comprehensive profile, which runs approximately
+140 boots. Use the recorded host, source revision, accelerator, and group
+results when citing either profile.
 
 Application, lifetime, fault and stress campaigns have separately completed
 with their native transcripts, child statuses, QMP records, binary hashes,
@@ -69,9 +70,9 @@ or filesystem format change is needed.
 - The native stress profile uses eight files and a 64 KiB per-file model, bounded
   directories and explicit capability exclusions. It does not qualify every
   valid volume, Unicode name, workload size or concurrent process schedule.
-- ASan/UBSan runs disable leak detection. macOS guest, guest SMP, hardware,
-  electrical removal, reboot repair and power-loss durability are unverified.
-  The production poweroff/reboot path now quiesces applications and leaf
-  services and synchronizes mounted filesystems, but these qualification runs
-  do not exercise it. Confirmed secondary unmount and exact cold-boot readback
-  establish narrower guarantees.
+- The filesystem evidence described here does not establish general SMP,
+  physical hardware, electrical removal, reboot repair, or power-loss
+  guarantees. See the [shutdown and reboot history smoke test](guest-filesystem.md#shutdown-and-reboot-history-smoke)
+  for ordered shutdown coverage and [MTS](test-suite.md) for diagnostic profiles.
+  Confirmed secondary unmount and cold-boot readback cover the tested media and
+  operations.

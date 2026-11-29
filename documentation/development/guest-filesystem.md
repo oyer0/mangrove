@@ -5,7 +5,9 @@ QEMU campaigns. It never invokes `make run`, opens `.mangrove/`, or installs
 `fstest` in the normal image manifest. Dependencies are QEMU x86-64, OVMF,
 `mkfs.fat`, mtools, and the normal GNU build tools. The firmware helper checks
 installed package and QEMU locations. `OVMF_CODE_SOURCE` and `OVMF_VARS_SOURCE`
-can override either path. Run from the repository root:
+can override either path. The examples below use Linux shell syntax and
+run from the repository root. See the [build guide](build-and-images.md#qemu)
+for host accelerator defaults.
 
 ```sh
 make test-guest-mgfs \
@@ -51,8 +53,8 @@ and reply length, at least 16 RX/TX counter increments, and a persisted
 and network stack; it does not qualify DHCP, general network interoperability,
 device removal, per-CPU interrupt distribution, or physical-NIC performance.
 
-To exercise the packaged `/bin/ping` command with the normal DHCP configuration
-and QEMU's two-vCPU e1000 device, use a disposable one-boot workflow:
+This Linux/KVM example exercises the packaged `/bin/ping` command with
+the normal DHCP configuration and QEMU's two-vCPU E1000 device:
 
 ```sh
 python3 tests/guest/guest_mgfs_test.py --build-dir build/network-guest \
@@ -87,7 +89,8 @@ site's cross-signed certificate chain. It checks each saved body after QEMU
 has stopped and independently runs `mgfsck` over the resulting root image.
 The output directory must be new. This checks the current remote chains and
 CA snapshot in the QEMU environment; it is not physical-hardware qualification
-or a TLS security certification.
+or a TLS security certification. The public HTTP and HTTPS checks need
+working DNS, network access, and the remote sites.
 
 ## Executed path and evidence
 

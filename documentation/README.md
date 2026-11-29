@@ -5,18 +5,18 @@ procedures. Source code is authoritative for implementation details.
 
 ## Development-host support
 
-Linux is fully supported and recommended for Mangrove source development and
-testing. Windows is supported primarily for building, running, and experimenting
-with Mangrove, including testing inside the guest OS; host toolchain and
-diagnostic differences make it unsuitable as the recommended active source
-development host. macOS is experimental and has not been thoroughly tested.
-Read the host setup guides for verified capabilities and platform-specific
-limits.
+- [Linux development setup](development/linux.md) covers dependencies,
+  builds, KVM, and qualification. Linux is fully supported and recommended
+  for development and testing.
+- [Windows development setup](development/windows.md) covers PowerShell,
+  MSYS2, WHPX, and guest testing. Windows supports building, running, and
+  experimenting with Mangrove. Host toolchain and diagnostic limitations
+  make Linux the recommended choice for active source development.
+- [macOS development setup](development/macos.md) covers Homebrew GNU tools,
+  cross-compilation, and QEMU. macOS support is experimental and has not been
+  thoroughly tested.
 
 ## User guides
-
-- [Windows development setup](development/windows.md): supported build, run,
-  and guest experimentation workflow, including host-test diagnostic limits.
 
 - [Shoot shell](shell/README.md): overview and supported execution model.
   - [Command language](shell/language.md): quoting, variables, blocks, scripts,
@@ -29,8 +29,6 @@ limits.
   current text limits.
 - [Native command reference](userspace/commands.md): installed commands,
   administrative utilities, services, and development-only programs.
-- [Command documentation style](development/command-documentation.md):
-  authoring conventions and structure for quick help and installed manuals.
 - [Application directories](userspace/application-directories.md): per-user
   settings, data, state, and cache path conventions.
 - [Read-only text pager](userspace/text-pager.md): shared full-screen wrapping,
@@ -50,9 +48,6 @@ limits.
   and unsupported-device policy.
 - [Memory layout](architecture/memory.md): kernel regions, bootstrap mappings,
   and process address spaces.
-- [Kernel allocator architecture proposal](architecture/kernel-allocator-proposal.md):
-  a candidate design for small-object allocation; it does not describe the
-  current implementation.
 - [Processes and syscalls](architecture/processes-and-syscalls.md): process,
   handle, executable, CWD, pathname, and checked-I/O contracts.
 - [Cryptographic random bytes](architecture/randomness.md): native CSPRNG API,
@@ -79,11 +74,13 @@ limits.
   atomics, process-local wait/wake, mutexes, condition variables, and limits.
 - [Kernel timekeeping](kernel/timekeeping.md): monotonic and realtime clocks.
 
-## Design proposals
+## Design notes and proposals
 
-- [Interactive text design](design/interactive-text.md): current interaction
-  contracts and proposed keyboard, Unicode, and clipboard extensions; it is
-  not an implementation contract.
+- [Interactive text design](design/interactive-text.md) distinguishes current
+  keyboard, text, and clipboard behavior from proposed extensions.
+- [Pith allocator design and evaluation](architecture/kernel-allocator-proposal.md)
+  records the original proposal and its measurements. See the
+  [memory contract](architecture/memory.md) for current behavior.
 
 ## Storage and filesystems
 
@@ -104,6 +101,15 @@ limits.
   resource limits.
   - [exFAT up-case table provenance](filesystem/exfat/upcase-provenance.md).
 
+## Development
+
+- [Contributing to Mangrove](../CONTRIBUTING.md) covers focused changes,
+  evidence, and commit conventions.
+- [Command documentation conventions](development/command-documentation.md)
+  cover quick help and installed manuals.
+- [GitHub Issues](https://github.com/oyer0/mangrove/issues) tracks confirmed
+  bugs and actionable engineering work.
+
 ## Build and qualification
 
 - [Build and image pipeline](development/build-and-images.md): targets,
@@ -114,16 +120,12 @@ limits.
   X250 inventory, firmware profile, and physical image evidence.
 - [Physical boot-test preparation and recovery](development/physical-test-recovery.md):
   reusable preflight, evidence, and recovery procedure for physical targets.
-- [Linux setup](development/linux.md).
-- [macOS setup](development/macos.md).
 - [Trace-capable QEMU](development/qemu-trace.md): source verification,
   local build configuration, and capability checks for guest qualification.
 - [Mangrove Test Suite](development/test-suite.md): host and guest profiles,
   commands, evidence, and result states.
 - [Focused test coverage](development/tests.md): host regressions and fixture
   boundaries.
-- [GitHub Issues](https://github.com/oyer0/mangrove/issues): canonical tracker
-  for confirmed bugs and actionable unresolved engineering problems.
 - [Filesystem qualification](development/filesystem-qualification.md): MFQS
   model, campaigns, replay, and checker boundaries.
 - [Native filesystem stress tool](development/native-filesystem-stress.md):

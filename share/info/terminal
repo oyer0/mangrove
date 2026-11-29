@@ -128,7 +128,7 @@ with the main screen.
 
 Attention
 
-    BEL (byte 0x07, written `\a`) requests attention. Mangrove has no current
+    BEL (byte 0x07) requests attention. Mangrove has no current
     audio or notification backend, so Pith consumes the request without a
     visible framebuffer effect. No CSI command duplicates BEL.
 

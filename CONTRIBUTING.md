@@ -7,7 +7,10 @@ subsystem guidance relevant to your change.
 
 ## Build and test
 
-For a normal target build and whitespace check:
+Linux is the recommended host for source development and testing. See
+[development-host support](documentation/README.md#development-host-support)
+for setup and coverage on each host. On Linux, build the target binaries and
+check the diff for whitespace errors with:
 
 ```sh
 make -j4 binaries
@@ -23,9 +26,9 @@ targets and their coverage.
 When a change depends on booted-kernel behavior, a driver, or interaction among
 native applications, run an appropriate guest test where practical. For
 example, `make test-guest-reed` exercises a native Reed workflow. Guest tests
-can take substantially longer than host tests. Linux guest tests use KVM by
-default; select TCG explicitly with the target's `*_ACCEL=tcg` option when
-needed. Report which checks you ran and disclose tests that were skipped,
+can take substantially longer than host tests. See the [QEMU accelerator
+policy](documentation/development/build-and-images.md#qemu) when selecting a
+backend. Report which checks you ran and disclose tests that were skipped,
 unavailable, or incomplete. Do not describe unperformed checks as passing.
 
 Keep changes narrowly scoped and consistent with Mangrove's existing

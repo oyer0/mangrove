@@ -34,7 +34,7 @@ device-free QEMU process, creates a Simple trace file, and confirms that the
 log backend records a QMP event as text. It uses TCG only for this capability
 probe and opens no storage device. The guest profile itself still
 uses its platform's normal accelerator policy: Linux requires KVM by default,
-Windows uses WHPX where available, and macOS uses HVF on Intel or TCG for an
+Windows prefers WHPX, and macOS prefers HVF on Intel or uses TCG for an
 x86-64 guest on Apple Silicon.
 
 If the distribution binary fails this check, build an unmodified signed QEMU

@@ -1,8 +1,7 @@
 # Interactive keyboard, text, and clipboard design
 
-This document records the accepted interactive-text architecture, current
-behavior, and proposed extensions. The implementation contract for each
-component remains in its authoritative guide: [terminal](../architecture/terminal.md),
+This design note records decisions and proposed extensions for interactive
+text. Consult the current implementation contracts for each component: [terminal](../architecture/terminal.md),
 [Reed](../editor/README.md), [Shoot](../shell/interactive.md), and
 [IPC/service](../architecture/ipc-services.md). Clipboard and
 internationalization sections distinguish implemented behavior from design

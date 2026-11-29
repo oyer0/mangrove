@@ -8,6 +8,9 @@ Dependencies and Q35/OVMF/xHCI topology are shared with the
 listener binds only loopback. QEMU user networking and the existing guest
 network stack carry test notifications; no external server or DNS is required.
 
+This Linux shell example requests TCG explicitly. See the
+[accelerator policy](build-and-images.md#qemu) for the default on your host.
+
 ```sh
 make test-guest-safe \
   GUEST_SAFE_BUILD="$PWD/build/guest-safe-build" \

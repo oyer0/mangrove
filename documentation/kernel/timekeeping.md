@@ -142,7 +142,8 @@ The native clock syscalls are 61 (monotonic milliseconds), 62 (strict
 validated Mangrove-epoch realtime), 63 (boot identifier), 94 (current-process
 CPU ticks), 102 (realtime status plus timestamp), and 104 (monotonic sample,
 source, and quality). Their fixed-width request/result structures are in
-`include/mg/time.h`; libc converts only at the public C wall-time boundary.
+[`libc/include/mg/time.h`](../../libc/include/mg/time.h). loam converts
+between epochs at the C wall-time boundary.
 
 Filesystem timestamps retain their format-specific meanings. exFAT mutations
 convert the native UTC calendar directly and write a valid zero UTC offset;
