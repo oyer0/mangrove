@@ -135,6 +135,7 @@ typedef struct {
     mg_device_info_t out[4];u32 total;
     mg_result_t result;
 } call_t;
+static _Thread_local call_t stress_call;
 static void *reader(void *pointer)
 {
     call_t *call=pointer;self=&call->thread;
@@ -168,11 +169,11 @@ static host_thread_t start_paused(call_t *call)
 }
 static void *stress(void *unused)
 {
-    (void)unused;call_t call=fresh(0);self=&call.thread;u64 previous=0;
+    (void)unused;call_t *call=&stress_call;*call=fresh(0);self=&call->thread;u64 previous=0;
     for(unsigned i=0;i<128;i++) {
-        assert(device_snapshot_read(MG_DEVICE_FILTER_BLOCKS,0,0,0,call.out,4,&call.total,&call.generation)==1);
-        assert(call.total==1 && call.out[0].disk_number==1 && call.generation>previous);
-        previous=call.generation;
+        assert(device_snapshot_read(MG_DEVICE_FILTER_BLOCKS,0,0,0,call->out,4,&call->total,&call->generation)==1);
+        assert(call->total==1 && call->out[0].disk_number==1 && call->generation>previous);
+        previous=call->generation;
     }
     return NULL;
 }
@@ -252,6 +253,10 @@ int main(void)
 #ifndef SNAPSHOT_LEGACY_CONTROL
     assert(!snapshot_lock.owner && !snapshot_lock.wait_head && !snapshot_lock.wait_tail && !waiting);
 #endif
+#ifdef MANGROVE_HOST_UBSAN_PROFILE
+    puts("device snapshots: complete production discovery and FIFO mutex; UBSan; no probe or gate allocations");
+#else
     puts("device snapshots: complete production discovery and FIFO mutex; ASan/UBSan; no probe or gate allocations");
+#endif
     return 0;
 }

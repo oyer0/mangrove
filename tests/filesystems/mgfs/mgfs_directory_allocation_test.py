@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / 'tests/filesystems/mfqs'))
 sys.path.insert(0, str(ROOT / 'tests/shared'))
 import host_resources as resource
 import artifact_lifecycle as artifacts
+from sanitizer_profile import sanitizer_label
 from runner import build, FORMAT_ARGS
 from images import create
 from mgfs_images import preallocate
@@ -130,7 +131,7 @@ try:
     checker()
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     print(f'Fault outcomes={outcomes}; peak_requested={max_heap}; max_recovery={max_recovery}; ordinary32={int(result['ordinary'])*32}; safe_fixed32={int(result['safe'])*32}')
-    print(f'MGFS directory allocation: {cases} production-path cases; CPU={usage.ru_utime+usage.ru_stime-start_cpu:.3f}s; ASan/UBSan; independent mgfsck before/after; poisoned unused entries remain invisible')
+    print(f'MGFS directory allocation: {cases} production-path cases; CPU={usage.ru_utime+usage.ru_stime-start_cpu:.3f}s; {sanitizer_label()}; independent mgfsck before/after; poisoned unused entries remain invisible')
 except BaseException as error:
     if image.is_file():
         workspace.set_failure_media(image)

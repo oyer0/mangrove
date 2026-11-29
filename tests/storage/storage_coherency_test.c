@@ -178,9 +178,12 @@ static void removal_and_discovery(void)
     assert(partitions[0].parent_id==parent.id);
     assert(block_read(child,0,1,out));teardown();
 }
+static _Thread_local kernel_thread_t worker_thread={
+    .state=THREAD_STATE_RUNNING,.condition=HOST_CONDITION_INITIALIZER
+};
 static void *worker(void *arg)
 {
-    kernel_thread_t thread={.state=THREAD_STATE_RUNNING,.condition=HOST_CONDITION_INITIALIZER};self=&thread;
+    self=&worker_thread;
     block_device_t *child=arg;u8 patch[512],out[512];
     for(unsigned i=0;i<1000;i++) {
         assert(block_io_acquire());memset(patch,(u8)i,512);

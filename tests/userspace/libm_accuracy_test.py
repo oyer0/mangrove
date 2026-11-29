@@ -20,6 +20,17 @@ RNDN = 0
 ACCURACY_MAX = {}
 
 
+def sanitizer_description():
+    if not SANITIZED:
+        return ""
+    name = os.environ.get("MANGROVE_SANITIZER_NAME", "address,undefined")
+    if name == "undefined":
+        return " with UBSan"
+    if name == "address,undefined":
+        return " with ASan/UBSan"
+    return " with " + name
+
+
 class MpfrValue(ctypes.Structure):
     _fields_ = [("precision", ctypes.c_long), ("sign", ctypes.c_int),
                 ("exponent", ctypes.c_long),
@@ -462,7 +473,7 @@ def main():
         raise AssertionError("incomplete atan2 result record was accepted")
 
     print("Mangrove original math MPFR comparison{}: PASS".format(
-        " with ASan/UBSan" if SANITIZED else ""))
+        sanitizer_description()))
     print(f"  records={count} deterministic-seed=0x4d414e47524f5645")
     print("  trunc/floor/ceil/round/sqrt, exponent scaling and exact remainders: PASS")
     print("  float/double/x87-long-double scaling, fmod, remainder and remquo: PASS")

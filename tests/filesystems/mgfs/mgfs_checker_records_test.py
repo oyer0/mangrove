@@ -3,7 +3,7 @@
 """Record identities versus table slots; complete production VFS/MGFS.
 
 Only offline corruption/identity-gap encoding and host dependencies are fixtures.
-The checker is independently compiled with ASan/UBSan as well as the driver.
+The checker is independently compiled with the selected host sanitizer.
 """
 import os
 from pathlib import Path
@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tests/filesystems/mfqs'))
 sys.path.insert(0, str(ROOT / 'tests/shared'))
 import artifact_lifecycle as artifacts
+from sanitizer_profile import sanitizer_label
 from runner import build, FORMAT_ARGS, SANITIZER_FLAGS
 from images import create
 from mgfs_images import seal, U64
@@ -211,8 +212,13 @@ try:
     struct.pack_into('<Q', data, directory_at + 16, 2)
     seal(data, directory_at, (32 + U64(data, directory_at + 8) + 7) & ~7, 24)
     check(data, warning=f'Record {start + 1} is allocated but unreachable')
-    coverage = ('ASan/UBSan; LSan disabled' if SANITIZER_FLAGS else
-                'sanitizers unavailable for this Windows GCC target')
+    coverage = sanitizer_label() if SANITIZER_FLAGS else 'no sanitizer instrumentation'
+    if os.name == 'nt':
+        coverage = ('UBSan; Windows process-heap reachability' if
+                    os.environ.get('MANGROVE_WINDOWS_TEST_PROFILE') == 'heap' else
+                    coverage + '; LSan unavailable')
+    elif os.environ.get('ASAN_OPTIONS', 'detect_leaks=0').find('detect_leaks=1') < 0:
+        coverage += '; LSan disabled'
     print(f'MGFS checker Records: {cases} checks passed; production capacity, '
           'unchanged full-table failures, slot reuse, 64-bit IDs, ownership, '
           f'enumeration and corruption controls; {coverage}')

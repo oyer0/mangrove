@@ -20,6 +20,7 @@ import sys as _test_sys
 _test_sys.path.insert(0, str(_TestPath(__file__).resolve().parents[2] / "shared"))
 import host_resources as resource
 from host_build import dead_strip_flags
+from sanitizer_profile import sanitizer_label
 
 ROOT = Path(__file__).resolve().parents[3]
 THREAD_FLAGS = [] if sys.platform == "win32" else ["-pthread"]
@@ -210,4 +211,4 @@ static int native_label(const char *text) {
     print(run('parent-retire'))
     image.write_bytes(original)
     assert hashlib.sha256(image.read_bytes()).digest() == digest
-    print(f'MGFS label: {cases} production management/registry fault cases passed; CPU={cpu_seconds:.3f}s wall={wall_seconds:.3f}s; ASan/UBSan; independent mgfsck; original unchanged')
+    print(f'MGFS label: {cases} production management/registry fault cases passed; CPU={cpu_seconds:.3f}s wall={wall_seconds:.3f}s; {sanitizer_label()}; independent mgfsck; original unchanged')

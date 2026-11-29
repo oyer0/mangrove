@@ -19,6 +19,17 @@ RNDN = 0
 MAX_ERROR = {}
 
 
+def sanitizer_description():
+    if not SANITIZED:
+        return ""
+    name = os.environ.get("MANGROVE_SANITIZER_NAME", "address,undefined")
+    if name == "undefined":
+        return " with UBSan"
+    if name == "address,undefined":
+        return " with ASan/UBSan"
+    return " with " + name
+
+
 class MpfrValue(ctypes.Structure):
     _fields_ = [("precision", ctypes.c_long), ("sign", ctypes.c_int),
                 ("exponent", ctypes.c_long),
@@ -366,7 +377,7 @@ def main():
                                  f"{coverage[(kind, operation)]}")
 
     print("Mangrove complex math MPC/MPFR comparison{}: PASS".format(
-        " with ASan/UBSan" if SANITIZED else ""))
+        sanitizer_description()))
     print(f"  deterministic-seed=0x636f6d706c65782d records={expected_count}")
     print("  binary32, binary64 and x87 extended complex ABI and components: PASS")
     print("  exp/log/power/roots/trig/hyperbolic/inverses vs MPC: PASS")

@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / 'tests/filesystems/mfqs'))
 sys.path.insert(0, str(ROOT / 'tests/shared'))
 import host_resources as resource
 from runner import build
+from sanitizer_profile import sanitizer_label
 
 CC = sys.argv[1] if len(sys.argv) > 1 else 'gcc'
 ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'}
@@ -231,4 +232,4 @@ with tempfile.TemporaryDirectory(prefix='mangrove-mgfs-admission-') as temp:
             if run('mount-fault',fault,ordinal).startswith('NOFAULT'): break
         else: raise AssertionError('mount fixture exceeded bounded fault coverage')
     run('mount-fault','r',3,True)
-    print(f'MGFS full-production admission/recovery: {cases} cases passed; CPU={cpu:.3f}s wall={wall:.3f}s; ASan/UBSan; disposable mgfsck')
+    print(f'MGFS full-production admission/recovery: {cases} cases passed; CPU={cpu:.3f}s wall={wall:.3f}s; {sanitizer_label()}; disposable mgfsck')

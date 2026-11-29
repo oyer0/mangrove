@@ -14,6 +14,7 @@ from pathlib import Path as _TestPath
 import sys as _test_sys
 _test_sys.path.insert(0, str(_TestPath(__file__).resolve().parents[2] / "shared"))
 from host_build import dead_strip_flags
+from sanitizer_profile import sanitizer_label
 import artifact_lifecycle as artifacts
 
 
@@ -77,7 +78,7 @@ def main():
             result.get('failure_evidence') or work), file=sys.stderr)
         raise
     else:
-        print('Independent images, ASan/UBSan and historical controls PASS; controlled block/heap/scheduler.')
+        print(f'Independent images, {sanitizer_label()} and historical controls PASS; controlled block/heap/scheduler.')
         workspace.finish({'suite': 'vfs-lookup', 'status': 'PASS'}, verified=True)
     return 0
 

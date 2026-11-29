@@ -47,20 +47,19 @@ LAYOUTS = {"mgfs": ("empty", "preallocated-directory"), "fat32": ("empty", "slac
            "exfat": ("empty", "slack", "chained-slack", "short-valid")}
 FORMAT_ARGS = ["--blocks", "3200", "--uuid",
                "11111111-2222-3333-4444-555555555555", "--format-time-ns", "1"]
-if os.name == "nt":
-    # Windows filesystem fixtures require real instrumentation even when
-    # invoked directly, outside Make's capability-based GCC selection.
-    SANITIZER_FLAGS = ["-fsanitize=address,undefined",
-                       "-fno-sanitize-recover=all"]
-    SANITIZER_NAME = "address,undefined"
-else:
-    _default_sanitizer_flags = ["-fsanitize=address,undefined",
-                                "-fno-sanitize-recover=all"]
-    SANITIZER_FLAGS = shlex.split(os.environ.get(
-        "MANGROVE_SANITIZER_FLAGS", " ".join(_default_sanitizer_flags)))
-    SANITIZER_NAME = os.environ.get(
-        "MANGROVE_SANITIZER_NAME",
-        "address,undefined" if SANITIZER_FLAGS else None)
+_windows_heap_profile = (
+    os.name == "nt" and
+    os.environ.get("MANGROVE_WINDOWS_TEST_PROFILE") == "heap")
+_default_sanitizer_flags = [
+    "-fsanitize=undefined" if _windows_heap_profile else "-fsanitize=address,undefined",
+    "-fno-sanitize-recover=all",
+]
+SANITIZER_FLAGS = shlex.split(os.environ.get(
+    "MANGROVE_SANITIZER_FLAGS", " ".join(_default_sanitizer_flags)))
+SANITIZER_NAME = os.environ.get(
+    "MANGROVE_SANITIZER_NAME",
+    ("undefined" if _windows_heap_profile else "address,undefined")
+    if SANITIZER_FLAGS else None)
 
 
 def digest(path):
