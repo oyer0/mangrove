@@ -8,9 +8,11 @@ SYNOPSIS
 
 DESCRIPTION
 
-Show Mangrove system information. Interactive output ends with two rows of
-eight swatches in terminal palette order. Redirected output omits decorative
-swatches.
+Show Mangrove system information. Interactive output places two rows of eight
+contiguous, equal-sized swatches in terminal palette order below the system
+information column. Narrow terminals place the palette below the complete
+logo and information block; terminals narrower than eight cells omit it.
+Redirected output omits decorative swatches.
 
 OPTIONS
 

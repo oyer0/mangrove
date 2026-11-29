@@ -19,10 +19,33 @@ static struct {
     const char *text;
     usize length;
     usize end_offset;
+    u32 row;
+    u32 column;
     mg_terminal_color_t foreground;
     mg_terminal_color_t background;
 } swatches[MG_TERMINAL_COLOR_COUNT];
 static usize swatch_count;
+static u32 output_row;
+static u32 output_column;
+static mg_terminal_size_t terminal_size = {
+    .version = MG_TERMINAL_API_VERSION,
+    .rows = 24U,
+    .columns = 120U,
+};
+
+static void capture_position(const char *text, usize length)
+{
+    for (usize index = 0U; index < length; index++) {
+        if (text[index] == '\n') {
+            output_row++;
+            output_column = 0U;
+        } else if (text[index] == '\r') {
+            output_column = 0U;
+        } else {
+            output_column++;
+        }
+    }
+}
 
 bool command_help_requested(int argc, char **argv)
 {
@@ -54,6 +77,7 @@ mg_result_t terminal_write_semantic(const void *buffer, usize length,
     memcpy(captured + captured_length, buffer, length);
     captured_length += length;
     captured[captured_length] = '\0';
+    capture_position((const char *)buffer, length);
     return (mg_result_t)length;
 }
 
@@ -67,11 +91,14 @@ mg_result_t terminal_write_styled(const void *buffer, usize length,
     swatches[swatch_count].foreground = foreground;
     swatches[swatch_count].background = background;
     swatches[swatch_count].end_offset = captured_length + length;
+    swatches[swatch_count].row = output_row;
+    swatches[swatch_count].column = output_column;
     swatch_count++;
     assert(length < sizeof(captured) - captured_length);
     memcpy(captured + captured_length, buffer, length);
     captured_length += length;
     captured[captured_length] = '\0';
+    capture_position((const char *)buffer, length);
     return (mg_result_t)length;
 }
 
@@ -80,6 +107,13 @@ mg_result_t terminal_get_capabilities(
 {
     if (!out_capabilities) return MG_ERR_BAD_ARGUMENT;
     *out_capabilities = capabilities;
+    return MG_OK;
+}
+
+mg_result_t terminal_get_size(mg_terminal_size_t *out_size)
+{
+    if (!out_size) return MG_ERR_BAD_ARGUMENT;
+    *out_size = terminal_size;
     return MG_OK;
 }
 
@@ -140,25 +174,74 @@ int main(void)
     assert(swatch_count == MG_TERMINAL_COLOR_COUNT);
     assert(captured[swatches[7].end_offset] == '\n');
     assert(captured[swatches[15].end_offset] == '\n');
-    assert(strcmp(swatches[0].text, "[]") == 0);
-    assert(swatches[0].foreground == MG_TERMINAL_COLOR_WHITE);
-    assert(swatches[0].background == MG_TERMINAL_COLOR_BLACK);
-    for (usize index = 1U; index < MG_TERMINAL_COLOR_COUNT; index++) {
+    for (usize index = 0U; index < MG_TERMINAL_COLOR_COUNT; index++) {
         assert(swatches[index].text != NULL);
         assert(strcmp(swatches[index].text, "  ") == 0);
         assert(swatches[index].foreground == (mg_terminal_color_t)index);
         assert(swatches[index].background == (mg_terminal_color_t)index);
+        assert(swatches[index].column == 42U + (index % 8U) * 2U);
+        assert(swatches[index].row == 5U + index / 8U);
     }
+    assert(output_row == ABOUT_LOGO_LINES && output_column == 0U);
 
     /* Redirected output retains the system information without decorative
      * color blocks or terminal-control requests. */
     memset(captured, 0, sizeof(captured));
     captured_length = 0U;
     swatch_count = 0U;
+    output_row = output_column = 0U;
     capabilities.capabilities = 0U;
     assert(about_program_main(1, arguments) == 0);
     assert(swatch_count == 0U);
     assert(strstr(captured, "OS      : ") != NULL);
     assert(strstr(captured, "[]") == NULL);
+
+    /* A narrow interactive terminal stacks the complete palette below the
+     * logo and information block and reduces each swatch to one cell. */
+    memset(captured, 0, sizeof(captured));
+    captured_length = 0U;
+    swatch_count = 0U;
+    output_row = output_column = 0U;
+    capabilities.capabilities = MG_TERMINAL_CAP_INTERACTIVE_OUTPUT;
+    terminal_size.columns = 12U;
+    assert(about_program_main(1, arguments) == 0);
+    assert(swatch_count == MG_TERMINAL_COLOR_COUNT);
+    assert(swatches[0].row >= ABOUT_LOGO_LINES + 1U);
+    assert(swatches[0].column == 0U && swatches[8].column == 0U);
+    for (usize index = 0U; index < MG_TERMINAL_COLOR_COUNT; index++)
+        assert(swatches[index].length == 1U);
+    assert(output_row > swatches[15].row);
+
+    memset(captured, 0, sizeof(captured));
+    captured_length = 0U;
+    swatch_count = 0U;
+    output_row = output_column = 0U;
+    terminal_size.columns = 8U;
+    assert(about_program_main(1, arguments) == 0);
+    assert(swatch_count == MG_TERMINAL_COLOR_COUNT);
+    assert(swatches[7].column == 7U && swatches[15].column == 7U);
+    for (usize index = 0U; index < MG_TERMINAL_COLOR_COUNT; index++)
+        assert(swatches[index].length == 1U);
+
+    memset(captured, 0, sizeof(captured));
+    captured_length = 0U;
+    swatch_count = 0U;
+    output_row = output_column = 0U;
+    terminal_size.columns = 16U;
+    assert(about_program_main(1, arguments) == 0);
+    assert(swatch_count == MG_TERMINAL_COLOR_COUNT);
+    assert(swatches[7].column == 14U && swatches[15].column == 14U);
+    assert(swatches[8].row == swatches[7].row + 1U);
+    for (usize index = 0U; index < MG_TERMINAL_COLOR_COUNT; index++)
+        assert(swatches[index].length == 2U);
+
+    memset(captured, 0, sizeof(captured));
+    captured_length = 0U;
+    swatch_count = 0U;
+    output_row = output_column = 0U;
+    terminal_size.columns = 7U;
+    assert(about_program_main(1, arguments) == 0);
+    assert(swatch_count == 0U);
+    assert(output_row == ABOUT_LOGO_LINES && output_column == 0U);
     return 0;
 }

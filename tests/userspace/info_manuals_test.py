@@ -188,7 +188,9 @@ def main():
 
     about = sections((INFO_DIR / "about").read_text(encoding="utf-8"),
                      INFO_DIR / "about")
-    assert "two rows of" in about["DESCRIPTION"]
+    for behavior in ("two rows of eight", "contiguous", "below the system",
+                     "Narrow terminals place the palette below"):
+        assert behavior in about["DESCRIPTION"]
     assert "Redirected output omits decorative" in about["DESCRIPTION"]
 
     terminal = sections((INFO_DIR / "terminal").read_text(encoding="utf-8"),

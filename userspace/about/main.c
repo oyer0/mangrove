@@ -132,41 +132,65 @@ static bool write_field(const about_field_t *field)
            write_default(": ") && write_default(field->value);
 }
 
-static bool write_color_swatches(void)
+static usize field_width(const about_field_t *field)
+{
+    usize label_width = text_width(field->label);
+    usize padding = label_width < ABOUT_LABEL_WIDTH
+        ? ABOUT_LABEL_WIDTH - label_width : 1U;
+
+    return label_width + padding + 2U + text_width(field->value);
+}
+
+static bool write_color_swatch_row(u32 first_color, usize cell_width)
 {
     static const char color_cells[] = "  ";
+
+    if (first_color > MG_TERMINAL_COLOR_COUNT - 8U ||
+        (cell_width != 1U && cell_width != sizeof(color_cells) - 1U))
+        return false;
+    for (u32 index = first_color; index < first_color + 8U; index++) {
+        mg_terminal_color_t color = (mg_terminal_color_t)index;
+
+        if (terminal_write_styled(color_cells, cell_width, color, color) !=
+            (mg_result_t)cell_width)
+            return false;
+    }
+    return true;
+}
+
+static bool interactive_terminal_size(mg_terminal_size_t *size)
+{
     mg_terminal_capabilities_t capabilities = {0};
 
     /* Decorative swatches are useful only when stdout is rendered by the
      * interactive terminal. Never leak their spacing or controls into files. */
     if (terminal_get_capabilities(&capabilities) != MG_OK ||
         !(capabilities.capabilities & MG_TERMINAL_CAP_INTERACTIVE_OUTPUT))
-        return true;
-
-    for (u32 index = 0U; index < MG_TERMINAL_COLOR_COUNT; index++) {
-        const char *cells = color_cells;
-        usize length = sizeof(color_cells) - 1U;
-        mg_terminal_color_t foreground = (mg_terminal_color_t)index;
-        mg_terminal_color_t background = (mg_terminal_color_t)index;
-
-        if (index == MG_TERMINAL_COLOR_BLACK) {
-            /* The first palette entry matches the console background. Give
-             * it a light outline so the swatch remains visible. */
-            cells = "[]";
-            foreground = MG_TERMINAL_COLOR_WHITE;
-        }
-        if (terminal_write_styled(cells, length, foreground, background) !=
-            (mg_result_t)length)
-            return false;
-        if (index % 8U != 7U && !write_default(" ")) return false;
-        if (index % 8U == 7U && !write_default("\n")) return false;
-    }
-    return true;
+        return false;
+    return terminal_get_size(size) == MG_OK && size->columns != 0U;
 }
 
 static bool write_screen(const about_field_t *fields, u32 field_count)
 {
+    mg_terminal_size_t size = {0};
+    usize swatch_cell_width = 0U;
+    usize widest_field = 0U;
+    bool show_swatches;
+    bool side_by_side;
+
     if (!fields || field_count > ABOUT_LOGO_LINES) return false;
+    show_swatches = interactive_terminal_size(&size) && size.columns >= 8U;
+    if (show_swatches)
+        swatch_cell_width = size.columns >= 16U ? 2U : 1U;
+    for (u32 index = 0U; index < field_count; index++) {
+        usize width = field_width(&fields[index]);
+        if (width > widest_field) widest_field = width;
+    }
+    side_by_side = show_swatches &&
+        size.columns >= ABOUT_COLUMN + 16U &&
+        widest_field <= size.columns - ABOUT_COLUMN &&
+        field_count + 2U < ABOUT_LOGO_LINES;
+
     if (terminal_update_begin() != MG_OK) return false;
     for (u32 line = 0; line < ABOUT_LOGO_LINES; line++) {
         usize logo_width = text_width(about_logo[line]);
@@ -180,14 +204,32 @@ static bool write_screen(const about_field_t *fields, u32 field_count)
             (void)terminal_update_end();
             return false;
         }
+        if (side_by_side && line == field_count + 1U &&
+            !write_color_swatch_row(0U, swatch_cell_width)) {
+            (void)terminal_update_end();
+            return false;
+        }
+        if (side_by_side && line == field_count + 2U &&
+            !write_color_swatch_row(8U, swatch_cell_width)) {
+            (void)terminal_update_end();
+            return false;
+        }
         if (!write_default("\n")) {
             (void)terminal_update_end();
             return false;
         }
     }
-    if (!write_color_swatches()) {
-        (void)terminal_update_end();
-        return false;
+    if (show_swatches && !side_by_side) {
+        /* On narrow terminals, keep the palette after the whole logo and
+         * information block instead of letting it wrap over either column. */
+        if (!write_default("\n") ||
+            !write_color_swatch_row(0U, swatch_cell_width) ||
+            !write_default("\n") ||
+            !write_color_swatch_row(8U, swatch_cell_width) ||
+            !write_default("\n")) {
+            (void)terminal_update_end();
+            return false;
+        }
     }
     return terminal_update_end() == MG_OK;
 }
