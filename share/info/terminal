@@ -135,7 +135,11 @@ Attention
 NOTES
 
 The byte protocol controls output only; keyboard input uses the native
-terminal-event interface. Screen controls obey terminal ownership. Applications
+terminal-event interface. Version 2 reports press, repeat, and release
+records with physical key, source, and modifier snapshot. A reset record
+clears tracked holds for its source, or all holds when its source is zero.
+Release and reset records produce no cooked input. Screen controls obey
+terminal ownership. Applications
 must use literal-output APIs for untrusted text. `say` writes text literally
 unless its `-e` option translates the documented backslash escapes; redirection
 receives bytes without interpreting them. The current framebuffer does not

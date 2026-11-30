@@ -40,7 +40,7 @@ u8 inb(u16 port) { (void)port; return 0; }
 void outb(u16 port, u8 value) { (void)port; (void)value; }
 u64 timer_uptime_ms(void) { return atomic_load_explicit(&fake_time, memory_order_relaxed); }
 bool console_raw_input_active(void) { return atomic_load(&raw_mode); }
-bool console_control_c(void) { atomic_fetch_add(&control_c_calls, 1); return true; }
+bool console_control_c(u32 source, u32 modifiers) { (void)source; (void)modifiers; atomic_fetch_add(&control_c_calls, 1); return true; }
 void console_input(char c) {
     assert(!host_mutex_lock(&output_lock));
     u64 index = atomic_load_explicit(&output_count, memory_order_relaxed);
@@ -48,13 +48,16 @@ void console_input(char c) {
     atomic_store_explicit(&output_count, index + 1U, memory_order_relaxed);
     assert(!host_mutex_unlock(&output_lock));
 }
-void console_input_key_event_flags(u32 k,u32 m,u32 c,u32 f) {
+bool console_publish_key(u32 source,u32 k,u32 m,u32 c,u32 f) {
+    if (!atomic_load(&raw_mode)) return false;
     u64 index = atomic_fetch_add(&raw_event_count, 1);
     if (index < sizeof(raw_events) / sizeof(raw_events[0]))
         raw_events[index] = (terminal_key_event_t){
-            .version=1,.keycode=k,.modifiers=m,.codepoint=c,.flags=f};
+            .version=2,.keycode=k,.modifiers=m,.codepoint=c,.flags=f,.source=source};
+    return true;
 }
-void console_discard_key_repeats(u32 key) {(void)key;}
+void console_discard_key_repeats(u32 source, u32 key) {(void)source; (void)key;}
+void console_reset_key_source(u32 source) {(void)source;}
 
 '''
 post = r'''
@@ -111,9 +114,10 @@ int main(void) {
     usb_keyboard_handler(2, 22, 0x04, key_left, 1);
     usb_keyboard_handler(2, 22, 0, no_keys, 0);
     assert(atomic_load(&control_c_calls) == 2U);
-    assert(atomic_load(&raw_event_count) == 1U);
-    assert(raw_events[0].keycode == 0x50 && raw_events[0].modifiers == 0x04 &&
-           raw_events[0].codepoint == 0);
+    assert(atomic_load(&raw_event_count) == 7U);
+    assert(raw_events[4].keycode == 0x50 && raw_events[4].modifiers == 0x04 &&
+           raw_events[4].codepoint == 0);
+    assert(raw_events[5].keycode == 0x50 && raw_events[5].flags == TERMINAL_KEY_EVENT_RELEASE);
     atomic_store(&raw_mode, false);
 
     /* Rapid deliberate taps of the same key remain two distinct ordinary

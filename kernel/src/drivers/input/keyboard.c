@@ -125,6 +125,7 @@ typedef struct {
     bool active;
     u64 generation;
     u8 previous_keys[6];
+    u8 modifiers;
     /* Atomic zero/nonzero hint lets the timer skip idle source locks; the
      * remaining repeat state is read only while state_lock is held. */
     u8 repeat_key;
@@ -143,6 +144,7 @@ static void usb_keyboard_sources_init(void)
         spinlock_init(&source->state_lock);
         source->active = false;
         source->generation = 0;
+        source->modifiers = 0;
         __builtin_memset(source->previous_keys, 0,
                          sizeof(source->previous_keys));
         __atomic_store_n(&source->repeat_key, 0, __ATOMIC_RELAXED);
@@ -177,24 +179,11 @@ static char hid_to_ascii_with_locks(u8 key, bool is_shift)
     return hid_to_ascii(key, uppercase);
 }
 
-static bool emit_raw_key(u8 key, u8 modifiers, bool is_shift, bool repeat)
+static bool emit_raw_key(u32 source, u8 key, u8 modifiers, u32 flags)
 {
-    char character;
-    u32 flags = repeat ? TERMINAL_KEY_EVENT_REPEAT : 0;
-
-    /* USB HID 0x29 is Escape and is intentionally absent from the normal
-     * printable key tables.  Raw terminal clients receive it as its native
-     * single-key value. */
-    if (key == 0x29U) {
-        console_input_key_event_flags(key, modifiers, 0x1BU, flags);
-        return true;
-    }
-    character = hid_to_ascii_with_locks(key, is_shift);
-    /* Raw consumers need the physical key identity even for non-printable
-     * keys such as arrows, paging keys, and delete. */
-    console_input_key_event_flags(key, modifiers,
-                                  character ? (u32)(u8)character : 0, flags);
-    return true;
+    u32 character = key == 0x29U ? 0x1BU :
+        (u8)hid_to_ascii_with_locks(key, (modifiers & 0x22U) != 0);
+    return console_publish_key(source, key, modifiers, character, flags);
 }
 
 static editor_action_t key_to_editor_action(u8 key, bool control,
@@ -276,19 +265,29 @@ static bool modifier_alt(u8 modifiers)
     return (modifiers & 0x04) || (modifiers & 0x40);
 }
 
+static bool ctrl_c_chord(u8 key, u8 modifiers)
+{
+    return key == 0x06U && modifier_control(modifiers) &&
+           !modifier_shift(modifiers) && !modifier_alt(modifiers) &&
+           !(modifiers & 0x88U);
+}
+
 /* Both transports publish through the same console queues and keymap. No
  * device I/O or waiting is allowed here: PS/2 calls from IRQ1. */
-static bool emit_key_press(u8 key, u8 modifiers, bool repeat)
+static bool emit_key_press(u32 source, u8 key, u8 modifiers, u32 flags)
 {
     bool control = modifier_control(modifiers);
     bool shift = modifier_shift(modifiers);
     bool alt = modifier_alt(modifiers);
-    if (key == 0x06U && control && !shift && !alt && !(modifiers & 0x88U)) {
-        if (!repeat) (void)console_control_c();
+    if (ctrl_c_chord(key, modifiers)) {
+        if (!(flags & TERMINAL_KEY_EVENT_REPEAT))
+            (void)console_control_c(source, modifiers);
+        else
+            (void)console_publish_key(source, key, modifiers, 0,
+                                     flags | TERMINAL_KEY_EVENT_PASSIVE);
         return false;
     }
-    if (console_raw_input_active())
-        return emit_raw_key(key, modifiers, shift, repeat);
+    if (emit_raw_key(source, key, modifiers, flags)) return true;
     if (emit_editor_action(key_to_editor_action(key, control, shift, alt)))
         return true;
     if (control || alt) return false;
@@ -297,20 +296,28 @@ static bool emit_key_press(u8 key, u8 modifiers, bool repeat)
     return c != 0;
 }
 
-void keyboard_input_key(u8 key, u8 modifiers, bool repeat)
+void keyboard_input_key(u32 source, u8 key, u8 modifiers, u32 flags)
 {
     u8 lock = hid_lock_for_key(key);
-    if (lock) {
-        if (!repeat) {
-            keyboard_toggle_lock_state(lock);
-            keyboard_sync_leds();
+    bool modifier = key >= 0xe0U && key <= 0xe7U;
+    if (flags & TERMINAL_KEY_EVENT_RELEASE) {
+        console_discard_key_repeats(source, key);
+        (void)console_publish_key(source, key, modifiers, 0, flags);
+    } else if (lock || modifier) {
+        if (!(flags & TERMINAL_KEY_EVENT_REPEAT)) {
+            if (lock) {
+                keyboard_toggle_lock_state(lock);
+                keyboard_sync_leds();
+            }
+            (void)console_publish_key(source, key, modifiers, 0,
+                                     TERMINAL_KEY_EVENT_PASSIVE);
         }
-        return;
+    } else {
+        (void)emit_key_press(source, key, modifiers, flags);
     }
-    (void)emit_key_press(key, modifiers, repeat);
 }
 
-static void begin_repeat(usb_keyboard_source_t *source, u8 key,
+static void begin_repeat(usb_keyboard_source_t *source, u8 slot, u8 key,
                          u8 modifiers)
 {
     u8 previous_key = __atomic_load_n(&source->repeat_key,
@@ -321,7 +328,7 @@ static void begin_repeat(usb_keyboard_source_t *source, u8 key,
      * that direction may otherwise be delivered after the new key is
      * released. Initial keypress events are not repeats and remain ordered. */
     if (previous_key != 0 && previous_key != key)
-        console_discard_key_repeats(previous_key);
+        console_discard_key_repeats(slot, previous_key);
     source->repeat_modifiers = modifiers;
     source->repeat_action = key_to_editor_action(
         key, modifier_control(modifiers), modifier_shift(modifiers),
@@ -330,12 +337,12 @@ static void begin_repeat(usb_keyboard_source_t *source, u8 key,
     __atomic_store_n(&source->repeat_key, key, __ATOMIC_RELEASE);
 }
 
-static void stop_repeat(usb_keyboard_source_t *source)
+static void stop_repeat(usb_keyboard_source_t *source, u8 slot)
 {
     u8 repeat_key = __atomic_load_n(&source->repeat_key, __ATOMIC_RELAXED);
 
     __atomic_store_n(&source->repeat_key, 0, __ATOMIC_RELEASE);
-    if (repeat_key) console_discard_key_repeats(repeat_key);
+    if (repeat_key) console_discard_key_repeats(slot, repeat_key);
     source->repeat_modifiers = 0;
     source->repeat_action = EDITOR_ACTION_NONE;
     source->next_repeat_time = 0;
@@ -343,7 +350,7 @@ static void stop_repeat(usb_keyboard_source_t *source)
 
 static bool key_can_repeat(u8 key, u8 modifiers)
 {
-    if (hid_lock_for_key(key) != 0)
+    if (key < 4U || key >= 128U || hid_lock_for_key(key) != 0)
         return false;
     if (console_raw_input_active()) return true;
     if (key_to_editor_action(key, modifier_control(modifiers),
@@ -381,10 +388,15 @@ void keyboard_update(void)
 
         input_trace_record(INPUT_TRACE_REPEAT, repeat_key,
                            source->repeat_action, slot);
-        if (console_raw_input_active()) {
-            (void)emit_raw_key(repeat_key, source->repeat_modifiers,
-                               modifier_shift(source->repeat_modifiers), true);
-        } else if (source->repeat_action != EDITOR_ACTION_NONE) {
+        u8 mods = source->repeat_modifiers;
+        if (ctrl_c_chord(repeat_key, mods)) {
+            (void)console_publish_key(slot, repeat_key, mods, 0,
+                TERMINAL_KEY_EVENT_REPEAT | TERMINAL_KEY_EVENT_PASSIVE);
+            goto repeated;
+        }
+        if (emit_raw_key(slot, repeat_key, mods, TERMINAL_KEY_EVENT_REPEAT))
+            goto repeated;
+        if (source->repeat_action != EDITOR_ACTION_NONE) {
             /* An editor action is only repeatable while the modifiers that
              * defined it are still present. Do not turn Alt+l into literal l
              * input when Alt is released mid-hold. */
@@ -404,28 +416,71 @@ void keyboard_update(void)
                 if (c) console_input(c);
             }
         }
+    repeated:
         source->next_repeat_time = now + KEY_REPEAT_RATE_MS;
         spin_unlock_irqrestore(&source->state_lock, flags);
     }
 }
 
+static bool contains_key(const u8 *keys, u8 count, u8 key)
+{
+    for (u8 i = 0; i < count; i++)
+        if (keys[i] == key) return true;
+    return false;
+}
+
+/* HID reports are snapshots. Order ordinary breaks before modifier changes,
+ * and ordinary makes after them. Each modifier record has its post-state. */
+static void usb_key_transitions(usb_keyboard_source_t *source, u8 slot,
+                                u8 modifiers, const u8 *keys, u8 count)
+{
+    for (u8 i = 0; i < 6U; i++) {
+        u8 key = source->previous_keys[i];
+        if (key && !contains_key(keys, count, key))
+            keyboard_input_key(slot, key, source->modifiers,
+                               TERMINAL_KEY_EVENT_RELEASE);
+    }
+    for (u8 bit = 0; bit < 8U; bit++) {
+        u8 mask = 1U << bit;
+        if (!((source->modifiers ^ modifiers) & mask)) continue;
+        source->modifiers ^= mask;
+        keyboard_input_key(slot, 0xe0U + bit, source->modifiers,
+                           modifiers & mask ? 0 : TERMINAL_KEY_EVENT_RELEASE);
+    }
+}
+
+static void usb_keyboard_clear(usb_keyboard_source_t *source, u8 slot)
+{
+    stop_repeat(source, slot);
+    usb_key_transitions(source, slot, 0, source->previous_keys, 0);
+    __builtin_memset(source->previous_keys, 0, sizeof(source->previous_keys));
+}
+
 void usb_keyboard_remove(u8 slot_id, u64 device_generation)
 {
-    usb_keyboard_source_t *source;
+    if (!slot_id || !device_generation) return;
+    usb_keyboard_source_t *source = &usb_keyboard_sources[slot_id];
+    u64 flags = spin_lock_irqsave(&source->state_lock);
+    if (device_generation >= source->generation) {
+        if (source->active) usb_keyboard_clear(source, slot_id);
+        source->active = false;
+        source->generation = device_generation;
+    }
+    spin_unlock_irqrestore(&source->state_lock, flags);
+}
 
-    if (slot_id == 0 || device_generation == 0)
-        return;
-    source = &usb_keyboard_sources[slot_id];
+/* A transport error can be followed by valid input from this instance.
+ * Keep it active but invalidate the previous report and pending repeats. */
+void usb_keyboard_reset(u8 slot_id, u64 device_generation)
+{
+    if (!slot_id || !device_generation) return;
+    usb_keyboard_source_t *source = &usb_keyboard_sources[slot_id];
     u64 flags = spin_lock_irqsave(&source->state_lock);
     if (source->active && source->generation == device_generation) {
-        stop_repeat(source);
-        source->active = false;
-        source->generation = 0;
-        __builtin_memset(source->previous_keys, 0,
-                         sizeof(source->previous_keys));
-        source->repeat_modifiers = 0;
-        source->repeat_action = EDITOR_ACTION_NONE;
-        source->next_repeat_time = 0;
+        stop_repeat(source, slot_id);
+        source->modifiers = 0;
+        __builtin_memset(source->previous_keys, 0, sizeof(source->previous_keys));
+        console_reset_key_source(slot_id);
     }
     spin_unlock_irqrestore(&source->state_lock, flags);
 }
@@ -435,33 +490,45 @@ void usb_keyboard_handler(u8 slot_id, u64 device_generation,
 {
     u8 newly_pressed_key = 0;
     bool sync_leds = false;
-    usb_keyboard_source_t *source;
-    u64 flags;
+    u8 keys[6] = {0};
+    u8 key_count = 0;
+    bool lost = false;
 
-    if (slot_id == 0 || device_generation == 0 || !key_codes)
-        return;
-    if (count > 6)
-        count = 6;
-
-    source = &usb_keyboard_sources[slot_id];
-    flags = spin_lock_irqsave(&source->state_lock);
-    if (!source->active || source->generation != device_generation) {
-        source->generation = 0;
-        __builtin_memset(source->previous_keys, 0,
-                         sizeof(source->previous_keys));
-        __atomic_store_n(&source->repeat_key, 0, __ATOMIC_RELEASE);
-        source->repeat_modifiers = 0;
-        source->repeat_action = EDITOR_ACTION_NONE;
-        source->next_repeat_time = 0;
-        source->active = true;
-        source->generation = device_generation;
+    if (!slot_id || !device_generation || !key_codes) return;
+    for (u8 i = 0; i < count && i < 6U; i++) {
+        u8 key = key_codes[i];
+        if (key && key < 4U) lost = true;
+        else if (key >= 4U && (key < 0xe0U || key > 0xe7U) &&
+                 !contains_key(keys, key_count, key))
+            keys[key_count++] = key;
     }
+    usb_keyboard_source_t *source = &usb_keyboard_sources[slot_id];
+    u64 flags = spin_lock_irqsave(&source->state_lock);
+    if (device_generation < source->generation ||
+        (device_generation == source->generation && !source->active)) {
+        spin_unlock_irqrestore(&source->state_lock, flags);
+        return;
+    }
+    if (source->active && source->generation != device_generation)
+        usb_keyboard_clear(source, slot_id);
+    source->active = true;
+    source->generation = device_generation;
+
+    if (lost) {
+        stop_repeat(source, slot_id);
+        source->modifiers = 0;
+        __builtin_memset(source->previous_keys, 0, sizeof(source->previous_keys));
+        console_reset_key_source(slot_id);
+        spin_unlock_irqrestore(&source->state_lock, flags);
+        return;
+    }
+    usb_key_transitions(source, slot_id, modifier_mask, keys, key_count);
 
 #if INPUT_TRACE_DIAGNOSTICS
     u32 navigation_mask = 0;
     u8 trace_key = __atomic_load_n(&source->repeat_key, __ATOMIC_RELAXED);
-    for (u32 index = 0; index < count; index++) {
-        u8 key = key_codes[index];
+    for (u32 index = 0; index < key_count; index++) {
+        u8 key = keys[index];
         if (key == 0x0B || key == 0x0D || key == 0x0E || key == 0x0F) {
             navigation_mask |= 1U << (key - 0x0B);
             trace_key = key;
@@ -470,66 +537,43 @@ void usb_keyboard_handler(u8 slot_id, u64 device_generation,
     input_trace_record(INPUT_TRACE_REPORT, trace_key, navigation_mask,
                        modifier_mask | ((u32)slot_id << 8));
 #endif
-    for (u32 i = 0; i < count; i++) {
-        u8 key = key_codes[i];
-        bool is_new = true;
-
-        /* Verify this key wasn't already held down in the previous report
-         * from this same physical device instance. */
-        for (u32 j = 0; j < 6; j++) {
-            if (source->previous_keys[j] == key) {
-                is_new = false;
-                break;
-            }
-        }
-
-        if (is_new && key < 128) {
-            if (hid_lock_for_key(key) != 0) {
-                /* HID reports retain held keys, so this branch is reached
-                 * only for the make transition and never for repeat/release. */
-                keyboard_toggle_lock_state(hid_lock_for_key(key));
-                sync_leds = true;
-                continue;
-            }
-            if (emit_key_press(key, modifier_mask, false))
-                newly_pressed_key = key;
+    for (u8 i = 0; i < key_count; i++) {
+        u8 key = keys[i];
+        if (contains_key(source->previous_keys, 6, key)) continue;
+        u8 lock = hid_lock_for_key(key);
+        if (lock) {
+            keyboard_toggle_lock_state(lock);
+            sync_leds = true;
+            (void)console_publish_key(slot_id, key, modifier_mask, 0,
+                                     TERMINAL_KEY_EVENT_PASSIVE);
+        } else if (key >= 128U) {
+            (void)console_publish_key(slot_id, key, modifier_mask, 0,
+                                     TERMINAL_KEY_EVENT_PASSIVE);
+        } else if (emit_key_press(slot_id, key, modifier_mask, 0)) {
+            newly_pressed_key = key;
         }
     }
 
-    if (newly_pressed_key != 0) {
-        begin_repeat(source, newly_pressed_key, modifier_mask);
-    } else if (__atomic_load_n(&source->repeat_key, __ATOMIC_RELAXED) != 0) {
-        u8 current_repeat = __atomic_load_n(&source->repeat_key,
-                                             __ATOMIC_RELAXED);
-        bool still_held = false;
-        for (u32 i = 0; i < count; i++) {
-            if (key_codes[i] == current_repeat) {
-                still_held = true;
-                break;
-            }
-        }
-
-        if (still_held) {
+    if (newly_pressed_key) {
+        begin_repeat(source, slot_id, newly_pressed_key, modifier_mask);
+    } else {
+        u8 repeat = __atomic_load_n(&source->repeat_key, __ATOMIC_RELAXED);
+        if (repeat && contains_key(keys, key_count, repeat)) {
             source->repeat_modifiers = modifier_mask;
-        } else if (count > 0) {
-            bool replacement = false;
-
-            for (u32 i = count; i > 0; i--) {
-                u8 candidate = key_codes[i - 1];
-                if (key_can_repeat(candidate, modifier_mask)) {
-                    begin_repeat(source, candidate, modifier_mask);
-                    replacement = true;
+        } else if (repeat) {
+            u8 replacement = 0;
+            for (u8 i = key_count; i > 0; i--) {
+                if (key_can_repeat(keys[i - 1U], modifier_mask)) {
+                    replacement = keys[i - 1U];
                     break;
                 }
             }
-            if (!replacement) stop_repeat(source);
-        } else {
-            stop_repeat(source);
+            if (replacement) begin_repeat(source, slot_id, replacement, modifier_mask);
+            else stop_repeat(source, slot_id);
         }
     }
 
-    for (u32 i = 0; i < 6; i++)
-        source->previous_keys[i] = (i < count) ? key_codes[i] : 0;
+    __builtin_memcpy(source->previous_keys, keys, sizeof(keys));
     spin_unlock_irqrestore(&source->state_lock, flags);
     if (sync_leds) keyboard_sync_leds();
 }

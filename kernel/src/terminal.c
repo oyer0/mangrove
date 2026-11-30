@@ -3189,7 +3189,7 @@ static bool terminal_apply_scrollback_key_locked(
 }
 
 static i64 terminal_read_key_event_with_scrollback(
-    u64 process_id, u32 timeout_ms, terminal_key_event_t *event)
+    u64 process_id, u32 timeout_ms, terminal_key_event_t *event, bool legacy)
 {
     u64 deadline = 0U;
     u32 wait_ms = timeout_ms;
@@ -3230,11 +3230,14 @@ static i64 terminal_read_key_event_with_scrollback(
 
         /* Alternate-screen owners receive every event unchanged. On the main
          * screen, navigation is terminal-owned and consumed in queue order. */
-        if (!terminal.alternate_active) {
+        bool actionable = (event->flags & ~(TERMINAL_KEY_EVENT_REPEAT |
+                                    TERMINAL_KEY_EVENT_COOKED_BYTE)) == 0;
+        if (!terminal.alternate_active && actionable) {
             consumed = terminal_apply_scrollback_key_locked(event);
-            if (!consumed && !terminal_view_is_live_locked())
-                terminal_scrollback_live_locked();
+            if (consumed) event->flags |= TERMINAL_KEY_EVENT_PASSIVE;
+            else if (!terminal_view_is_live_locked()) terminal_scrollback_live_locked();
         }
+        consumed = legacy && (consumed || !actionable);
         spin_unlock_irqrestore(&terminal_lock, saved_flags);
         if (!consumed) return MG_OK;
 
@@ -3257,7 +3260,7 @@ i64 terminal_read_key_for_process(u64 process_id, u32 timeout_ms, u32 *key)
 
     if (!key) return MG_ERR_BAD_ARGUMENT;
     value = terminal_read_key_event_with_scrollback(process_id, timeout_ms,
-                                                    &event);
+                                                    &event, true);
     if (value < 0) return value;
     *key = event.codepoint ? event.codepoint : event.keycode;
     return MG_OK;
@@ -3267,7 +3270,23 @@ i64 terminal_read_key_event_for_process(u64 process_id, u32 timeout_ms,
                                         terminal_key_event_t *event)
 {
     return terminal_read_key_event_with_scrollback(process_id, timeout_ms,
-                                                   event);
+                                                   event, false);
+}
+
+i64 terminal_read_key_event_legacy_for_process(u64 process_id, u32 timeout_ms,
+                                               terminal_key_event_t *event)
+{
+    i64 result = terminal_read_key_event_with_scrollback(process_id, timeout_ms,
+                                                        event, true);
+    const u32 control_mask = TERMINAL_KEY_MODIFIER_LEFT_CTRL |
+                             TERMINAL_KEY_MODIFIER_RIGHT_CTRL;
+
+    /* The v1 prompt notification encoded Ctrl+C with the left-Control bit. */
+    if (result == MG_OK && event->keycode == 0x06U && event->codepoint == 'c' &&
+        event->flags == 0 && (event->modifiers & control_mask) != 0 &&
+        (event->modifiers & ~control_mask) == 0)
+        event->modifiers = TERMINAL_KEY_MODIFIER_LEFT_CTRL;
+    return result;
 }
 
 bool terminal_begin_batch_for_process(u64 process_id)

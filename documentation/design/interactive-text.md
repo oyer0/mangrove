@@ -46,7 +46,7 @@ USB HID and the optional native i8042 keyboard feed the same input path. The
 kernel applies a US-style map, modifiers, and repeat. Cooked console readers
 receive UTF-8 bytes and retain legacy semantic editor-action packets for
 compatibility. The opt-in terminal event mode carries key identity, modifiers,
-text code point, and repeat state, but no separate release event. A process
+text code point, and distinct press, repeat, and release transitions. A process
 may claim events on the normal screen; on the alternate screen, only its owner
 may claim them. On the normal screen, previously queued cooked bytes are delivered first as
 tagged events; alternate-screen raw clients keep an event-only queue. On
@@ -69,8 +69,8 @@ clipboard. Its implemented protocol and resource contract is in
 
 Shoot handles Ctrl+C cancellation, Ctrl+D EOF/deletion, and Ctrl+L clear only
 while it owns its event-mode line read. Login input uses a direct cooked byte
-reader. Other raw keyboard use found in current applications is Tmon's
-`q`/Escape exit. Kernel keymaps should not acquire more application commands;
+reader. The fullscreen text pagers also use events. Tmon uses the single-key read
+for its `q`/Escape exit. Kernel keymaps should not acquire more application commands;
 doing so would make one input policy affect the shell, login, and future
 applications alike.
 
@@ -87,24 +87,19 @@ and [terminal contract](../architecture/terminal.md) describe these limits.
 
 ### Event and modifier boundary
 
-The application-facing contract should distinguish physical key identity and
-modifiers from committed text. Key events should preserve press/repeat/release
-state and ordering; a text commit may contain UTF-8 rather than assuming one
-key produces one character. Composition/preedit events can be added by the
-future input-method layer. An opt-in event path should be available to the
-foreground interactive owner on both the normal screen and alternate screen;
-current raw input's alternate-screen restriction is not sufficient for
-Shoot-specific commands. Simple byte-oriented programs should retain a cooked
-input path. Whether the kernel transports these events directly or a userspace
-input service performs layout translation remains undecided.
+Applications can distinguish physical key transitions from the existing
+US-keymap text hint. Version 2 reports the source and ordered press, repeat,
+and release records on the existing owned input path. Loss records delimit
+held-key state after transport errors or queue overflow. See the
+[native key-event contract](../architecture/terminal.md#native-key-events)
+for ordering, ownership, and version-1 compatibility. Composition, multiple
+text scalars per commit, and selectable layouts remain separate design work.
 
-Shoot and Reed translate the current key events in userspace. Shoot uses Ctrl+C,
-Ctrl+D, and Ctrl+L for line cancellation, EOF, and terminal clear. Reed uses
-Ctrl+Home/End for document boundaries. These bindings are application-local;
-direct cooked readers such as login do not receive editor action packets. Alt
-is the primary application-command modifier where Reed uses a chord. The
-current USB HID and translated i8042 paths use the US-style layout and do not
-provide key-release events or selectable layouts.
+Shoot and Reed translate actionable key events in userspace. Shoot uses
+Ctrl+C, Ctrl+D, and Ctrl+L for cancellation, EOF, and terminal clear. Reed uses
+Ctrl+Home/End for document boundaries. Alt remains the primary modifier for
+application commands. Releases, modifier-only transitions, and resets carry
+state without invoking editing actions.
 
 ### Reed navigation
 

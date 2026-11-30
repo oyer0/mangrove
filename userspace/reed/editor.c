@@ -1612,6 +1612,15 @@ static bool insert_newline(reed_editor_t *editor, bool above)
     return true;
 }
 
+static mg_result_t reed_read_action(mg_terminal_key_event_t *event)
+{
+    mg_result_t result;
+    do {
+        result = terminal_read_key_event(MG_TERMINAL_WAIT_FOREVER, event);
+    } while (result == MG_OK && !mg_terminal_key_event_actionable(event));
+    return result;
+}
+
 static char prompt_choice(reed_editor_t *editor)
 {
     mg_terminal_key_event_t event;
@@ -1621,7 +1630,7 @@ static char prompt_choice(reed_editor_t *editor)
     reset_input(editor);
     for (;;) {
         if (!editor_render(editor)) return 'c';
-        if (terminal_read_key_event(MG_TERMINAL_WAIT_FOREVER, &event) != MG_OK)
+        if (reed_read_action(&event) != MG_OK)
             return 'c';
         if (event.keycode == HID_KEY_ESCAPE) break;
         if (!has_alt(event.modifiers) && !has_control(event.modifiers) &&
@@ -1648,7 +1657,7 @@ static char prompt_conflict_choice(reed_editor_t *editor, bool can_overwrite)
     editor->prompt = REED_PROMPT_CONFLICT;
     reset_input(editor);
     if (editor_render(editor) &&
-        terminal_read_key_event(MG_TERMINAL_WAIT_FOREVER, &event) == MG_OK &&
+        reed_read_action(&event) == MG_OK &&
         event.keycode != HID_KEY_ESCAPE && event.keycode != HID_KEY_ENTER &&
         !has_alt(event.modifiers) && !has_control(event.modifiers)) {
         char key = (char)event.codepoint;
@@ -1674,7 +1683,7 @@ static bool prompt_save_path(reed_editor_t *editor, char **out_path)
         usize encoded_length;
 
         if (!editor_render(editor) ||
-            terminal_read_key_event(MG_TERMINAL_WAIT_FOREVER, &event) != MG_OK)
+            reed_read_action(&event) != MG_OK)
             break;
         if (event.keycode == HID_KEY_ESCAPE) break;
         if (event.keycode == HID_KEY_ENTER || event.codepoint == '\n') {
@@ -2843,7 +2852,7 @@ int reed_run(const char *pathname)
             exit_status = 1;
             break;
         }
-        result = terminal_read_key_event(MG_TERMINAL_WAIT_FOREVER, &event);
+        result = reed_read_action(&event);
         if (result != MG_OK) {
             if (result == MG_ERR_INTERRUPTED) {
                 handle_input_interrupt(editor);
@@ -2852,7 +2861,7 @@ int reed_run(const char *pathname)
             exit_status = 1;
             break;
         }
-        if (event.version != MG_TERMINAL_API_VERSION ||
+        if (event.version != MG_TERMINAL_KEY_EVENT_VERSION ||
             (event.flags & ~MG_TERMINAL_KEY_EVENT_REPEAT) != 0) {
             set_status(editor, "Invalid keyboard event.");
             continue;

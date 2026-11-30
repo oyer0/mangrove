@@ -912,9 +912,8 @@ mg_result_t text_pager_run(const char *title, const char *path,
             failed = true;
             break;
         }
-        if (event.version != MG_TERMINAL_API_VERSION ||
-            event.flags & ~(MG_TERMINAL_KEY_EVENT_REPEAT |
-                            MG_TERMINAL_KEY_EVENT_COOKED_BYTE)) continue;
+        if (event.version != MG_TERMINAL_KEY_EVENT_VERSION ||
+            !mg_terminal_key_event_actionable(&event)) continue;
         if (pager_handle_event(&runtime, &event)) {
             result = MG_OK;
             break;

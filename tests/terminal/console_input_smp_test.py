@@ -163,6 +163,26 @@ static void *read_raw_forever(void *opaque) {
     return NULL;
 }
 
+static i64 read_action(u32 ms, terminal_key_event_t *event) {
+    i64 result;
+    do {
+        result = console_read_key_event(ms, event);
+    } while (result == MG_OK &&
+             (event->flags & ~(TERMINAL_KEY_EVENT_REPEAT |
+                               TERMINAL_KEY_EVENT_COOKED_BYTE)));
+    return result;
+}
+
+static void expect_key(u32 source, u32 key, u32 modifiers, u32 flags) {
+    terminal_key_event_t event;
+    assert(console_read_key_event(0, &event) == MG_OK);
+    assert(event.version == TERMINAL_KEY_EVENT_VERSION &&
+           event.source == source && event.keycode == key &&
+           event.modifiers == modifiers && event.flags == flags);
+    if (flags & (TERMINAL_KEY_EVENT_RELEASE | TERMINAL_KEY_EVENT_RESET))
+        assert(event.codepoint == 0);
+}
+
 int main(void) {
     console_init();
     kernel_thread_t main_thread = {.state = THREAD_STATE_RUNNING};
@@ -215,19 +235,19 @@ int main(void) {
     /* Raw queue capacity, repeat de-duplication, release discard, and mode
      * shutdown all share the same protected state and wake contract. */
     assert(console_set_raw_input(true, &main_thread));
-    for (u32 i = 1; i <= 64; i++) console_input_key_event_flags(i, 0, i, 0);
-    console_input_key_event_flags(100, 0, 100, 0);
+    for (u32 i = 1; i <= 64; i++) console_publish_key(99, i, 0, i, 0);
+    console_publish_key(99, 100, 0, 100, 0);
     terminal_key_event_t event;
     for (u32 i = 1; i <= 64; i++) {
-        assert(console_read_key_event(0, &event) == MG_OK);
+        assert(read_action(0, &event) == MG_OK);
         assert(event.keycode == i && event.codepoint == i);
     }
-    assert(console_read_key_event(0, &event) == MG_ERR_WOULD_BLOCK);
-    console_input_key_event_flags(44, 0, 'x', TERMINAL_KEY_EVENT_REPEAT);
-    console_input_key_event_flags(44, 0, 'x', TERMINAL_KEY_EVENT_REPEAT);
-    console_input_key_event_flags(45, 0, 'y', 0);
-    console_discard_key_repeats(44);
-    assert(console_read_key_event(0, &event) == MG_OK && event.keycode == 45);
+    assert(read_action(0, &event) == MG_ERR_WOULD_BLOCK);
+    console_publish_key(99, 44, 0, 'x', TERMINAL_KEY_EVENT_REPEAT);
+    console_publish_key(99, 44, 0, 'x', TERMINAL_KEY_EVENT_REPEAT);
+    console_publish_key(99, 45, 0, 'y', 0);
+    console_discard_key_repeats(99, 44);
+    assert(read_action(0, &event) == MG_OK && event.keycode == 45);
 
     reader_t raw; init_reader(&raw);
     assert(console_set_raw_input(false, NULL));
@@ -249,47 +269,47 @@ int main(void) {
     const u8 key_j[1] = {0x0d};
     const u8 no_keys[1] = {0};
     usb_keyboard_handler(1, 11, 0, key_h, 1);
-    assert(console_read_key_event(0, &event) == MG_OK);
+    assert(read_action(0, &event) == MG_OK);
     assert(event.keycode == 0x0b && event.flags == 0);
     atomic_store(&repeat_test_time, 400);
     keyboard_update();
     usb_keyboard_handler(1, 11, 0, keys_hj, 2);
     usb_keyboard_handler(1, 11, 0, key_j, 1);
     usb_keyboard_handler(1, 11, 0, no_keys, 0);
-    assert(console_read_key_event(0, &event) == MG_OK);
+    assert(read_action(0, &event) == MG_OK);
     assert(event.keycode == 0x0d && event.flags == 0);
-    assert(console_read_key_event(0, &event) == MG_ERR_WOULD_BLOCK);
+    assert(read_action(0, &event) == MG_ERR_WOULD_BLOCK);
     atomic_store(&repeat_test_time, 10000);
     keyboard_update();
-    assert(console_read_key_event(0, &event) == MG_ERR_WOULD_BLOCK);
+    assert(read_action(0, &event) == MG_ERR_WOULD_BLOCK);
 
     /* Queue pressure must not make release discard ordinary keypresses or
      * leave a repeat behind after the held key is released. */
     assert(console_set_raw_input(false, NULL));
     assert(console_set_raw_input(true, &main_thread));
     for (u32 i = 0; i < 63; i++)
-        console_input_key_event_flags(100 + i, 0, 100 + i, 0);
+        console_publish_key(99, 100 + i, 0, 100 + i, 0);
     const u8 key_k[1] = {0x0e};
     usb_keyboard_handler(1, 11, 0, key_k, 1);
     for (u32 i = 0; i < 63; i++) {
-        assert(console_read_key_event(0, &event) == MG_OK);
+        assert(read_action(0, &event) == MG_OK);
         assert(event.keycode == 100 + i && event.flags == 0);
     }
-    assert(console_read_key_event(0, &event) == MG_OK);
+    assert(read_action(0, &event) == MG_OK);
     assert(event.keycode == 0x0e && event.flags == 0);
     atomic_store(&repeat_test_time, 10400);
     keyboard_update();
     for (u32 i = 0; i < 63; i++)
-        console_input_key_event_flags(200 + i, 0, 200 + i, 0);
+        console_publish_key(99, 200 + i, 0, 200 + i, 0);
     usb_keyboard_handler(1, 11, 0, no_keys, 0);
     for (u32 i = 0; i < 63; i++) {
-        assert(console_read_key_event(0, &event) == MG_OK);
+        assert(read_action(0, &event) == MG_OK);
         assert(event.keycode == 200 + i && event.flags == 0);
     }
-    assert(console_read_key_event(0, &event) == MG_ERR_WOULD_BLOCK);
+    assert(read_action(0, &event) == MG_ERR_WOULD_BLOCK);
     atomic_store(&repeat_test_time, 20000);
     keyboard_update();
-    assert(console_read_key_event(0, &event) == MG_ERR_WOULD_BLOCK);
+    assert(read_action(0, &event) == MG_ERR_WOULD_BLOCK);
 
     /* Two quick presses of the same physical key are independent initial
      * events. Release cleanup may discard typematic events, never these. */
@@ -298,10 +318,10 @@ int main(void) {
     usb_keyboard_handler(2, 22, 0, key_h, 1);
     usb_keyboard_handler(2, 22, 0, no_keys, 0);
     for (u32 i = 0; i < 2; i++) {
-        assert(console_read_key_event(0, &event) == MG_OK);
+        assert(read_action(0, &event) == MG_OK);
         assert(event.keycode == 0x0b && event.flags == 0);
     }
-    assert(console_read_key_event(0, &event) == MG_ERR_WOULD_BLOCK);
+    assert(read_action(0, &event) == MG_ERR_WOULD_BLOCK);
 
     /* A Shoot line editor may claim key identities while cooked type-ahead
      * bytes are already queued. Those bytes remain first and are returned as
@@ -310,14 +330,14 @@ int main(void) {
     console_set_raw_input(false, NULL);
     console_input('a');
     assert(console_set_raw_input_with_cooked_bytes(true, &main_thread));
-    console_input_key_event_flags(0x06, 0x01, 'c', 0);
-    assert(console_read_key_event(0, &event) == MG_OK);
+    console_publish_key(99, 0x06, 0x01, 'c', 0);
+    assert(read_action(0, &event) == MG_OK);
     assert(event.flags == TERMINAL_KEY_EVENT_COOKED_BYTE &&
            event.codepoint == 'a');
-    assert(console_read_key_event(0, &event) == MG_OK);
+    assert(read_action(0, &event) == MG_OK);
     assert(event.keycode == 0x06 && event.modifiers == 0x01 &&
            event.codepoint == 'c');
-    console_input_key_event_flags(0x1c, 0, 'z', 0);
+    console_publish_key(99, 0x1c, 0, 'z', 0);
     assert(console_set_raw_input_preserving_text(false, NULL));
     assert(console_read_bytes_checked(&recovered, 1) == 1 && recovered == 'z');
 
@@ -325,7 +345,7 @@ int main(void) {
      * the normal-screen editor. A later reader still gets new input. */
     console_input('x');
     assert(console_set_raw_input_with_cooked_bytes(true, &main_thread));
-    console_input_key_event_flags(0x1c, 0, 'y', 0);
+    console_publish_key(99, 0x1c, 0, 'y', 0);
     assert(console_set_raw_input_preserving_text(false, NULL));
     assert(input_count == 2U);
     console_discard_cooked_input();
@@ -337,10 +357,10 @@ int main(void) {
      * stale cooked type-ahead must remain available to cooked readers. */
     console_input('b');
     assert(console_set_raw_input(true, &main_thread));
-    console_input_key_event_flags(0x1c, 0, 'q', 0);
-    assert(console_read_key_event(0, &event) == MG_OK &&
+    console_publish_key(99, 0x1c, 0, 'q', 0);
+    assert(read_action(0, &event) == MG_OK &&
            event.keycode == 0x1c && event.codepoint == 'q');
-    assert(console_read_key_event(0, &event) == MG_ERR_WOULD_BLOCK);
+    assert(read_action(0, &event) == MG_ERR_WOULD_BLOCK);
     assert(console_set_raw_input(false, NULL));
     assert(console_read_bytes_checked(&recovered, 1) == 1 && recovered == 'b');
 
@@ -352,7 +372,7 @@ int main(void) {
     };
     current = &shutdown_thread;
     assert(console_read_bytes_checked(&recovered, 1) == MG_ERR_SHUTDOWN);
-    assert(console_read_key_event(0, &event) == MG_ERR_SHUTDOWN);
+    assert(read_action(0, &event) == MG_ERR_SHUTDOWN);
     process_t interrupted_process = {0};
     kernel_thread_t interrupted_thread = {
         .state = THREAD_STATE_RUNNING, .process = &interrupted_process
@@ -373,7 +393,7 @@ int main(void) {
     const u8 key_c[1] = {0x06};
     usb_keyboard_handler(3, 33, 1, key_c, 1);
     assert(foreground_interrupt_calls == 0U);
-    assert(console_read_key_event(0, &event) == MG_OK);
+    assert(read_action(0, &event) == MG_OK);
     assert(event.keycode == 0x06 && event.modifiers == 1U &&
            event.codepoint == 'c');
     usb_keyboard_handler(3, 33, 0, no_keys, 0);
@@ -388,7 +408,7 @@ int main(void) {
     current = &foreground_thread;
     usb_keyboard_handler(3, 33, 1, key_c, 1);
     assert(foreground_interrupt_calls == 0U);
-    assert(console_read_key_event(0, &event) == MG_OK);
+    assert(read_action(0, &event) == MG_OK);
     assert(event.keycode == 0x06 && event.modifiers == 1U &&
            event.codepoint == 'c');
     usb_keyboard_handler(3, 33, 0, no_keys, 0);
@@ -398,7 +418,7 @@ int main(void) {
     usb_keyboard_handler(3, 33, 1, key_c, 1);
     assert(foreground_interrupt_calls == 1U);
     current = &foreground_thread;
-    assert(console_read_key_event(0, &event) == MG_ERR_WOULD_BLOCK);
+    assert(read_action(0, &event) == MG_ERR_WOULD_BLOCK);
     current = &main_thread;
     usb_keyboard_handler(3, 33, 0, no_keys, 0);
     assert(console_set_raw_input(false, NULL));
@@ -409,6 +429,62 @@ int main(void) {
     console_input('Q');
     assert(console_read_bytes_checked(&recovered, 1) == 1 && recovered == 'Q');
     current = &main_thread;
+
+    /* Source-tagged transitions with two keyboards holding the same usage. */
+    assert(console_set_raw_input(true, &main_thread));
+    usb_keyboard_handler(10, 100, 2, key_h, 1);
+    usb_keyboard_handler(11, 110, 0, key_h, 1);
+    expect_key(10, 0xe1, 2, TERMINAL_KEY_EVENT_PASSIVE);
+    expect_key(10, 0x0b, 2, 0);
+    expect_key(11, 0x0b, 0, 0);
+    atomic_store(&repeat_test_time, 20400);
+    keyboard_update();
+    usb_keyboard_remove(10, 100);
+    expect_key(11, 0x0b, 0, TERMINAL_KEY_EVENT_REPEAT);
+    expect_key(10, 0x0b, 2, TERMINAL_KEY_EVENT_RELEASE);
+    expect_key(10, 0xe1, 0, TERMINAL_KEY_EVENT_RELEASE);
+    usb_keyboard_handler(11, 110, 0, no_keys, 0);
+    expect_key(11, 0x0b, 0, TERMINAL_KEY_EVENT_RELEASE);
+    assert(console_read_key_event(0, &event) == MG_ERR_WOULD_BLOCK);
+
+    usb_keyboard_handler(10, 100, 2, key_h, 1); /* Late retired report. */
+    assert(console_read_key_event(0, &event) == MG_ERR_WOULD_BLOCK);
+    usb_keyboard_handler(10, 101, 0, keys_hj, 2);
+    expect_key(10, 0x0b, 0, 0);
+    expect_key(10, 0x0d, 0, 0);
+    const u8 rollover[] = {1};
+    usb_keyboard_handler(10, 101, 0, rollover, 1);
+    expect_key(10, 0, 0, TERMINAL_KEY_EVENT_RESET);
+    usb_keyboard_handler(10, 101, 0, key_j, 1);
+    expect_key(10, 0x0d, 0, 0);
+    usb_keyboard_reset(10, 101);
+    expect_key(10, 0, 0, TERMINAL_KEY_EVENT_RESET);
+    usb_keyboard_handler(10, 101, 0, key_j, 1);
+    expect_key(10, 0x0d, 0, 0);
+
+    /* A release lost at saturation is observable before any newer input. */
+    for (u32 i = 0; i < 64; i++)
+        console_publish_key(99, 0x04, 0, 'a', 0);
+    usb_keyboard_handler(10, 101, 0, no_keys, 0);
+    expect_key(99, 0x04, 0, 0);
+    console_publish_key(99, 0x05, 0, 'b', 0); /* While reset is pending. */
+    for (u32 i = 1; i < 64; i++)
+        expect_key(99, 0x04, 0, 0);
+    expect_key(0, 0, 0, TERMINAL_KEY_EVENT_RESET);
+    assert(console_read_key_event(0, &event) == MG_ERR_WOULD_BLOCK);
+
+    /* A new input owner inherits neither queue contents nor reset records. */
+    usb_keyboard_handler(10, 101, 0x10, key_c, 1);
+    expect_key(10, 0xe4, 0x10, TERMINAL_KEY_EVENT_PASSIVE);
+    expect_key(10, 0x06, 0x10, TERMINAL_KEY_EVENT_PASSIVE);
+    assert(console_set_raw_input(false, NULL));
+    assert(console_set_raw_input_with_cooked_bytes(true, &foreground_thread));
+    current = &foreground_thread;
+    assert(console_read_key_event(0, &event) == MG_ERR_WOULD_BLOCK);
+    usb_keyboard_handler(10, 101, 0, no_keys, 0);
+    expect_key(10, 0x06, 0x10, TERMINAL_KEY_EVENT_RELEASE);
+    expect_key(10, 0xe4, 0, TERMINAL_KEY_EVENT_RELEASE);
+    assert(console_set_raw_input_preserving_text(false, NULL));
 
     host_condition_destroy(&main_thread.condition);
     puts("console input: SMP queue/wakeup, saturation, raw ownership, and keyboard repeat cancellation passed");
@@ -423,7 +499,7 @@ with tempfile.TemporaryDirectory(prefix='mangrove-console-input-') as directory:
 #include <terminal.h>
 struct kernel_thread;
 void console_init(void); void console_input(char); void console_input_key(u32);
-void console_input_key_event_flags(u32,u32,u32,u32); void console_discard_key_repeats(u32);
+bool console_publish_key(u32,u32,u32,u32,u32); void console_discard_key_repeats(u32,u32);
 bool console_raw_input_active(void); bool console_set_raw_input(bool,struct kernel_thread *);
 bool console_set_raw_input_with_cooked_bytes(bool,struct kernel_thread *);
 i64 console_read_key_event(u32,terminal_key_event_t *);
@@ -431,7 +507,11 @@ i64 console_read_bytes_checked(void *,u64); void console_cancel_waiter(struct ke
 ''')
     (temp / 'terminal.h').write_text(r'''#pragma once
 #include <types.h>
-typedef struct PACKED {u32 version,keycode,modifiers,codepoint,flags;} terminal_key_event_t;
+typedef struct PACKED {u32 version,keycode,modifiers,codepoint,flags,source;} terminal_key_event_t;
+#define TERMINAL_KEY_EVENT_VERSION 2U
+#define TERMINAL_KEY_EVENT_RELEASE 4U
+#define TERMINAL_KEY_EVENT_RESET 8U
+#define TERMINAL_KEY_EVENT_PASSIVE 16U
 #define TERMINAL_KEY_EVENT_REPEAT 1U
 #define TERMINAL_KEY_EVENT_COOKED_BYTE 2U
 #define TERMINAL_KEY_MODIFIER_LEFT_CTRL 1U

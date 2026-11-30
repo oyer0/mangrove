@@ -41,10 +41,10 @@ static u8 pause_index;
 static u8 modifiers;
 static bool held[256];
 
-static void publish_key(u8 key, u8 mods, bool repeat)
+static void publish_key(u8 key, u8 mods, u32 flags)
 {
-    INPUT_DIAG_INC(decoded);
-    keyboard_input_key(key, mods, repeat);
+    if (!(flags & TERMINAL_KEY_EVENT_RELEASE)) INPUT_DIAG_INC(decoded);
+    keyboard_input_key(TERMINAL_KEY_SOURCE_PS2, key, mods, flags);
 }
 
 /* IBM translated (Set 1) positions -> Mangrove's canonical HID identities.
@@ -99,6 +99,14 @@ static u8 extended_key(u8 code)
     }
 }
 
+static void reset_decoder(void)
+{
+    extended = false;
+    pause_index = modifiers = 0;
+    __builtin_memset(held, 0, sizeof(held));
+    console_reset_key_source(TERMINAL_KEY_SOURCE_PS2);
+}
+
 static void decode_byte(u8 byte)
 {
     /* Pause has no break, and embeds fake Ctrl/NumLock bytes. Match its whole
@@ -108,11 +116,12 @@ static void decode_byte(u8 byte)
         if (byte == pause_tail[pause_index - 1U]) {
             if (++pause_index == sizeof(pause_tail) + 1U) {
                 pause_index = 0;
-                publish_key(0x48, modifiers, false);
+                publish_key(0x48, modifiers, 0);
+                publish_key(0x48, modifiers, TERMINAL_KEY_EVENT_RELEASE);
             }
             return;
         }
-        pause_index = 0; /* resynchronize on a malformed sequence */
+        reset_decoder(); /* A malformed multibyte sequence can lose a break. */
     }
     if (byte == 0xE1U) { extended = false; pause_index = 1; return; }
     if (byte == 0xE0U) { extended = true; return; }
@@ -122,18 +131,15 @@ static void decode_byte(u8 byte)
     extended = false;
     if (!key) return;
     bool repeat = held[key];
+    if (release && !repeat) return;
     held[key] = !release;
     if (key >= 0xE0U && key <= 0xE7U) {
         u8 mask = 1U << (key - 0xE0U);
         if (release) modifiers &= ~mask;
         else modifiers |= mask;
-        return;
     }
-    if (release) {
-        console_discard_key_repeats(key);
-        return;
-    }
-    publish_key(key, modifiers, repeat);
+    publish_key(key, modifiers, release ? TERMINAL_KEY_EVENT_RELEASE :
+                repeat ? TERMINAL_KEY_EVENT_REPEAT : 0);
 }
 
 static void keyboard_irq(struct cpu_registers *regs)
@@ -161,9 +167,7 @@ static void keyboard_irq(struct cpu_registers *regs)
         INPUT_DIAG_INC(kbd_bytes); INPUT_DIAG_SET(last_kbd, byte);
         if (status & KBC_ERROR) {
             INPUT_DIAG_INC(errors);
-            extended = false;
-            pause_index = modifiers = 0;
-            __builtin_memset(held, 0, sizeof(held));
+            reset_decoder();
             continue;
         }
         /* No runtime commands are outstanding. Protocol/error bytes must
@@ -171,8 +175,8 @@ static void keyboard_irq(struct cpu_registers *regs)
         if (byte == KBD_ACK || byte == KBD_RESEND || byte == 0x00U ||
             byte == 0xFFU) {
             INPUT_DIAG_INC(protocol);
-            extended = false;
-            pause_index = 0;
+            if (byte == 0x00U || byte == 0xFFU) reset_decoder();
+            else if (extended || pause_index) reset_decoder();
             continue;
         }
         decode_byte(byte);

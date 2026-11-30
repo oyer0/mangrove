@@ -21,10 +21,9 @@ void keyboard_update(void);
 keyboard_lock_state_t keyboard_get_lock_state(void);
 void keyboard_register_led_sink(keyboard_led_sink_t sink);
 
-/* Canonical key make/repeat from a native transport. HID usage identities and
- * modifier bits match the existing terminal ABI. Releases belong to the
- * transport's held-key state; the terminal ABI has no release event. */
-void keyboard_input_key(u8 key, u8 modifiers, bool repeat);
+/* Canonical HID usage and modifier snapshot from a native transport. Flags
+ * use the terminal key-event transition bits (zero for press). */
+void keyboard_input_key(u32 source, u8 key, u8 modifiers, u32 flags);
 
 /* xHCI identifies a keyboard report by the slot and boot-local device
  * instance that produced it.  Keep pressed/repeat state bound to that source:
@@ -32,3 +31,4 @@ void keyboard_input_key(u8 key, u8 modifiers, bool repeat);
 void usb_keyboard_handler(u8 slot_id, u64 device_generation,
                           u8 modifier_mask, const u8 *key_codes, u8 count);
 void usb_keyboard_remove(u8 slot_id, u64 device_generation);
+void usb_keyboard_reset(u8 slot_id, u64 device_generation);

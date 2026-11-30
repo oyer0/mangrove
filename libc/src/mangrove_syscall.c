@@ -895,7 +895,7 @@ mg_result_t terminal_read_key_event(u32 timeout_ms,
                                     mg_terminal_key_event_t *out_event)
 {
     mg_terminal_key_request_t request = {
-        MG_TERMINAL_API_VERSION, timeout_ms
+        MG_TERMINAL_KEY_EVENT_VERSION, timeout_ms
     };
     mg_terminal_key_event_t result;
     mg_result_t status;

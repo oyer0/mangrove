@@ -2529,28 +2529,37 @@ static void syscall_dispatch_inner(syscall_frame_t *frame)
                 case MG_TERMINAL_OP_READ_KEY_EVENT: {
                     mg_terminal_key_request_t request;
                     terminal_key_event_t event;
+                    /* Version 1 ends before the source field. */
+                    const usize legacy_size = __builtin_offsetof(terminal_key_event_t, source);
+                    usize event_size;
                     if (!frame->rsi || !frame->rdx ||
                         !syscall_user_buffer_valid(
                             (const void *)(uintptr_t)frame->rsi,
-                            sizeof(request)) ||
-                        !syscall_user_buffer_writable(
-                            (void *)(uintptr_t)frame->rdx, sizeof(event))) {
+                            sizeof(request))) {
                         result = MG_ERR_BAD_ARGUMENT;
                         break;
                     }
                     memcpy(&request, (const void *)(uintptr_t)frame->rsi,
                            sizeof(request));
-                    if (request.version != MG_TERMINAL_API_VERSION) {
+                    bool legacy = request.version == MG_TERMINAL_API_VERSION;
+                    event_size = legacy ? legacy_size : sizeof(event);
+                    if ((!legacy && request.version != TERMINAL_KEY_EVENT_VERSION) ||
+                        !syscall_user_buffer_writable((void *)(uintptr_t)frame->rdx,
+                                                      event_size)) {
                         result = MG_ERR_BAD_ARGUMENT;
                         break;
                     }
                     scheduler_syscall_enter();
-                    result = terminal_read_key_event_for_process(
-                        process->pid, request.timeout_ms, &event);
+                    result = legacy ?
+                        terminal_read_key_event_legacy_for_process(
+                            process->pid, request.timeout_ms, &event) :
+                        terminal_read_key_event_for_process(
+                            process->pid, request.timeout_ms, &event);
                     scheduler_syscall_leave();
-                    if (result == MG_OK)
-                        memcpy((void *)(uintptr_t)frame->rdx, &event,
-                               sizeof(event));
+                    if (result == MG_OK) {
+                        event.version = request.version;
+                        memcpy((void *)(uintptr_t)frame->rdx, &event, event_size);
+                    }
 #if PS2_INPUT_DIAGNOSTICS
                     if (result == MG_OK && process_is_session_shell(process))
                         INPUT_DIAG_INC(shoot_get);

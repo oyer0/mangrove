@@ -32,8 +32,10 @@ static mg_result_t read_editor_byte(mg_line_editor_t *editor, char *out)
 
     if (!editor || !out) return MG_ERR_BAD_ARGUMENT;
     if (!editor->key_event_input) return read_byte(out);
-    result = terminal_read_key_event(MG_TERMINAL_WAIT_FOREVER, &event);
-    if (result < 0) return result;
+    do {
+        result = terminal_read_key_event(MG_TERMINAL_WAIT_FOREVER, &event);
+        if (result < 0) return result;
+    } while (!mg_terminal_key_event_actionable(&event));
     if (event.flags & MG_TERMINAL_KEY_EVENT_COOKED_BYTE) {
         *out = (char)(u8)event.codepoint;
         return MG_OK;
@@ -1028,6 +1030,7 @@ static mg_result_t line_editor_read_line_inner(mg_line_editor_t *editor)
                 if (result < 0) return result;
             }
 
+            if (!mg_terminal_key_event_actionable(&event)) continue;
             result = line_editor_clear_temporary_display(editor);
             if (result < 0) return result;
             if (event.flags & MG_TERMINAL_KEY_EVENT_COOKED_BYTE) {

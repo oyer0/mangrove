@@ -16,8 +16,17 @@ typedef struct PACKED {
     u32 modifiers;
     u32 codepoint;
     u32 flags;
+    u32 source;
 } terminal_key_event_t;
 
+#define TERMINAL_KEY_EVENT_VERSION 2U
+#define TERMINAL_KEY_SOURCE_PS2 256U
+/* With neither transition bit set, a physical event is a press. */
+#define TERMINAL_KEY_EVENT_RELEASE (1U << 2)
+/* Clear held state for source, or all sources when source is zero. */
+#define TERMINAL_KEY_EVENT_RESET (1U << 3)
+/* Physical event that does not invoke an application editing action. */
+#define TERMINAL_KEY_EVENT_PASSIVE (1U << 4)
 #define TERMINAL_KEY_EVENT_REPEAT (1U << 0)
 /* A byte that was queued before a process claimed key-event input. */
 #define TERMINAL_KEY_EVENT_COOKED_BYTE (1U << 1)
@@ -112,6 +121,8 @@ bool terminal_overlay_clear_for_process(u64 process_id);
 bool terminal_prepare_input_line_for_process(u64 process_id);
 i64 terminal_set_raw_input_for_process(u64 process_id, bool enabled);
 i64 terminal_read_key_for_process(u64 process_id, u32 timeout_ms, u32 *key);
+i64 terminal_read_key_event_legacy_for_process(u64 process_id, u32 timeout_ms,
+                                               terminal_key_event_t *event);
 i64 terminal_read_key_event_for_process(u64 process_id, u32 timeout_ms,
                                         terminal_key_event_t *event);
 bool terminal_begin_batch_for_process(u64 process_id);

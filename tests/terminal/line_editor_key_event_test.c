@@ -36,7 +36,7 @@ static void push_event(u32 keycode, u32 modifiers, u32 codepoint)
 {
     assert(event_count < EVENT_CAPACITY);
     events[event_count++] = (mg_terminal_key_event_t) {
-        .version = MG_TERMINAL_API_VERSION,
+        .version = MG_TERMINAL_KEY_EVENT_VERSION,
         .keycode = keycode,
         .modifiers = modifiers,
         .codepoint = codepoint,
@@ -523,6 +523,26 @@ static void test_queued_cooked_text_precedes_key_events(void)
     assert(!strcmp(buffer, "typed"));
 }
 
+static void test_state_events_do_not_edit(void)
+{
+    char buffer[64];
+    mg_line_editor_t editor;
+
+    reset_events();
+    reset_output();
+    init_editor(&editor, buffer, sizeof(buffer), "s> ");
+    push_text("kept");
+    push_event(MG_TERMINAL_KEY_BACKSPACE, 0, 0);
+    events[event_count - 1U].flags = MG_TERMINAL_KEY_EVENT_RELEASE;
+    push_event(0x06U, MG_TERMINAL_MODIFIER_RIGHT_CTRL, 0);
+    events[event_count - 1U].flags = MG_TERMINAL_KEY_EVENT_PASSIVE;
+    push_event(0, 0, 0);
+    events[event_count - 1U].flags = MG_TERMINAL_KEY_EVENT_RESET;
+    push_event(MG_TERMINAL_KEY_ENTER, 0, '\n');
+    assert(line_editor_read_line(&editor) == 4);
+    assert(!strcmp(buffer, "kept"));
+}
+
 int main(void)
 {
     test_character_keys_and_nonmodal_editing();
@@ -532,5 +552,6 @@ int main(void)
     test_obsolete_alt_aliases_are_ignored();
     test_utf8_and_wrapped_extent();
     test_queued_cooked_text_precedes_key_events();
+    test_state_events_do_not_edit();
     return 0;
 }

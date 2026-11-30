@@ -125,11 +125,27 @@ typedef struct PACKED {
     u32 modifiers;
     u32 codepoint;
     u32 flags;
+    u32 source;
 } mg_terminal_key_event_t;
 
+#define MG_TERMINAL_KEY_EVENT_VERSION 2U
+#define MG_TERMINAL_KEY_SOURCE_PS2 256U
+/* With neither transition bit set, a physical event is a press. */
+#define MG_TERMINAL_KEY_EVENT_RELEASE (1U << 2)
+/* Clear held state for source, or all sources when source is zero. */
+#define MG_TERMINAL_KEY_EVENT_RESET (1U << 3)
+/* Physical event that does not invoke an application editing action. */
+#define MG_TERMINAL_KEY_EVENT_PASSIVE (1U << 4)
 #define MG_TERMINAL_KEY_EVENT_REPEAT (1U << 0)
 /* A byte that was queued before a process claimed key-event input. */
 #define MG_TERMINAL_KEY_EVENT_COOKED_BYTE (1U << 1)
+
+static inline bool mg_terminal_key_event_actionable(
+    const mg_terminal_key_event_t *event)
+{
+    return (event->flags & ~(MG_TERMINAL_KEY_EVENT_REPEAT |
+                            MG_TERMINAL_KEY_EVENT_COOKED_BYTE)) == 0;
+}
 
 /* USB HID usage identities carried by the versioned key-event interface. */
 #define MG_TERMINAL_KEY_ENTER     0x28U

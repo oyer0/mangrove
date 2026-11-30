@@ -118,19 +118,34 @@ void outb(u16 port, u8 byte)
 static bool raw = true;
 static host_mutex_t events_lock = HOST_MUTEX_INITIALIZER;
 static terminal_key_event_t events[32768];
-static unsigned event_count, discard_count, interrupts, cooked_count;
+static terminal_key_event_t transitions[32768];
+static unsigned event_count, transition_count, discard_count, interrupts, cooked_count;
 static char cooked[8192];
 bool console_raw_input_active(void) { return raw; }
-bool console_control_c(void) { interrupts++; return true; }
-void console_discard_key_repeats(u32 key) { assert(key); discard_count++; }
+bool console_control_c(u32 source, u32 modifiers) {
+    assert(source == TERMINAL_KEY_SOURCE_PS2 && modifiers == 1U);
+    interrupts++; return true;
+}
+void console_discard_key_repeats(u32 source, u32 key) { assert(source && key); discard_count++; }
 void console_input(char c) { assert(cooked_count < sizeof(cooked)); cooked[cooked_count++]=c; }
-void console_input_key_event_flags(u32 key, u32 mods, u32 cp, u32 flags)
+bool console_publish_key(u32 source, u32 key, u32 mods, u32 cp, u32 flags)
 {
+    if (!raw) return false;
+    terminal_key_event_t event = {
+        .source=source,.keycode=key,.modifiers=mods,.codepoint=cp,.flags=flags};
     host_mutex_lock(&events_lock);
-    assert(event_count < sizeof(events)/sizeof(events[0]));
-    events[event_count++] = (terminal_key_event_t){
-        .keycode=key,.modifiers=mods,.codepoint=cp,.flags=flags};
+    assert(transition_count < sizeof(transitions)/sizeof(transitions[0]));
+    transitions[transition_count++] = event;
+    if (!(flags & ~(TERMINAL_KEY_EVENT_REPEAT | TERMINAL_KEY_EVENT_COOKED_BYTE))) {
+        assert(event_count < sizeof(events)/sizeof(events[0]));
+        events[event_count++] = event;
+    }
     host_mutex_unlock(&events_lock);
+    return true;
+}
+void console_reset_key_source(u32 source)
+{
+    (void)console_publish_key(source,0,0,0,TERMINAL_KEY_EVENT_RESET);
 }
 
 #include "../../kernel/src/irq.c"
@@ -154,7 +169,7 @@ static void reset(void)
     interleave_aux=false;
     /* Preserve AUX IRQ enable, clock-disable, system/reserved bits exactly. */
     config=0xAE;
-    event_count=discard_count=interrupts=cooked_count=0; raw=true;
+    event_count=transition_count=discard_count=interrupts=cooked_count=0; raw=true;
     __atomic_store_n(&keyboard_locks,0,__ATOMIC_RELAXED);
 #if PS2_INPUT_DIAGNOSTICS
     pith_input_diagnostics=(input_diagnostics_t){.version=1};
@@ -218,8 +233,19 @@ int main(void)
     assert(event_count==5 && events[0].codepoint=='h' &&
            events[1].codepoint=='e' && events[2].codepoint=='l' &&
            events[3].codepoint=='p' && events[4].codepoint=='\n');
-    assert(discard_count==5);
+    assert(discard_count==5 && transition_count==10);
+    for (unsigned i=0; i<10; i+=2) {
+        assert(transitions[i].source==TERMINAL_KEY_SOURCE_PS2 && !transitions[i].flags);
+        assert(transitions[i+1].keycode==transitions[i].keycode &&
+               transitions[i+1].flags==TERMINAL_KEY_EVENT_RELEASE && !transitions[i+1].codepoint);
+    }
     SEND(0x2A,0x36,0x1E,0x9E,0xAA,0x1E,0x9E,0xB6,0x1E,0x1E,0x9E);
+    assert(transitions[10].keycode==0xe1 && transitions[10].modifiers==2 &&
+           transitions[10].flags==TERMINAL_KEY_EVENT_PASSIVE);
+    assert(transitions[11].keycode==0xe5 && transitions[11].modifiers==0x22);
+    assert(transitions[14].keycode==0xe1 && transitions[14].modifiers==0x20 &&
+           transitions[14].flags==TERMINAL_KEY_EVENT_RELEASE);
+    assert(transitions[19].keycode==4 && transitions[19].flags==TERMINAL_KEY_EVENT_REPEAT);
     assert(events[5].modifiers==0x22 && events[5].codepoint=='A');
     assert(events[6].modifiers==0x20 && events[6].codepoint=='A');
     assert(events[7].modifiers==0 && events[7].codepoint=='a');
@@ -240,6 +266,7 @@ int main(void)
     assert(event_count==15 && events[14].codepoint=='H');
     unsigned before=event_count;
     enqueue(0x1E,0x80);dispatch(); assert(event_count==before);
+    assert(transitions[transition_count-1].flags==TERMINAL_KEY_EVENT_RESET);
     unsigned read_before=reads;
     enqueue(0x1E,0x20);dispatch(); assert(reads==read_before+1 && head==tail);
     assert(event_count==before); /* AUX cannot masquerade as a keyboard make */

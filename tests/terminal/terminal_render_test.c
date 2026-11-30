@@ -659,7 +659,36 @@ static i64 read_scroll_event(const terminal_key_event_t *event,
                              terminal_key_event_t *returned)
 {
     set_terminal_test_events(event, 1U);
-    return terminal_read_key_event_for_process(7U, 0U, returned);
+    return terminal_read_key_event_legacy_for_process(7U, 0U, returned);
+}
+
+static void test_ctrl_c_key_event_compatibility(void)
+{
+    const u32 modifiers[] = {
+        TERMINAL_KEY_MODIFIER_RIGHT_CTRL,
+        TERMINAL_KEY_MODIFIER_LEFT_CTRL | TERMINAL_KEY_MODIFIER_RIGHT_CTRL,
+    };
+
+    initialize(116U, 92U);
+    assert(terminal_set_raw_input_for_process(7U, true) == MG_OK);
+    for (usize i = 0; i < sizeof(modifiers) / sizeof(modifiers[0]); i++) {
+        terminal_key_event_t event = scroll_event(0x06U, modifiers[i], 0);
+        terminal_key_event_t returned;
+
+        event.codepoint = 'c';
+        event.source = TERMINAL_KEY_SOURCE_PS2;
+        set_terminal_test_events(&event, 1U);
+        assert(terminal_read_key_event_for_process(7U, 0U, &returned) == MG_OK);
+        assert(returned.keycode == 0x06U && returned.codepoint == 'c' &&
+               returned.modifiers == modifiers[i] &&
+               returned.source == TERMINAL_KEY_SOURCE_PS2 && returned.flags == 0);
+
+        assert(read_scroll_event(&event, &returned) == MG_OK);
+        assert(returned.keycode == 0x06U && returned.codepoint == 'c' &&
+               returned.modifiers == TERMINAL_KEY_MODIFIER_LEFT_CTRL &&
+               returned.flags == 0);
+    }
+    assert(terminal_set_raw_input_for_process(7U, false) == MG_OK);
 }
 
 static u32 terminal_rows_back(void)
@@ -743,6 +772,23 @@ static void test_scrollback_navigation_and_input_order(void)
         assert(terminal_rows_back() == 0U);
     }
 
+    /* v2 exposes scrollback transitions without dispatching a release as
+     * motion or returning the viewport live. */
+    {
+        terminal_key_event_t records[] = {
+            scroll_event(TERMINAL_KEY_PAGE_UP, 0, 0),
+            scroll_event(TERMINAL_KEY_PAGE_UP, 0, TERMINAL_KEY_EVENT_RELEASE),
+        };
+        set_terminal_test_events(records, 2U);
+        assert(terminal_read_key_event_for_process(7U, 0U, &returned) == MG_OK);
+        assert(returned.flags == TERMINAL_KEY_EVENT_PASSIVE);
+        assert(terminal_rows_back() == terminal.visible_rows);
+        assert(terminal_read_key_event_for_process(7U, 0U, &returned) == MG_OK);
+        assert(returned.flags == TERMINAL_KEY_EVENT_RELEASE);
+        assert(terminal_rows_back() == terminal.visible_rows);
+        terminal_scrollback_live_locked();
+    }
+
     /* Consuming a scrollback key must retain the caller's original timeout
      * deadline rather than restarting it for each terminal-owned event. */
     {
@@ -750,7 +796,7 @@ static void test_scrollback_navigation_and_input_order(void)
                                                      0U, 0U);
         set_terminal_test_events(&page_up, 1U);
         terminal_test_timeout_when_empty = true;
-        assert(terminal_read_key_event_for_process(7U, 10U, &returned) ==
+        assert(terminal_read_key_event_legacy_for_process(7U, 10U, &returned) ==
                MG_ERR_TIMEOUT);
         assert(terminal_test_wait_count == 2U);
         assert(terminal_test_waits[0] == 10U);
@@ -3428,6 +3474,8 @@ int main(int argument_count, char **arguments)
         test_kernel_diagnostics_use_owned_console_ring();
     if (run_all || !strcmp(arguments[1], "clear-history"))
         test_terminal_clear_erases_retained_session_rows();
+    if (run_all || !strcmp(arguments[1], "ctrl-c-key-event-compatibility"))
+        test_ctrl_c_key_event_compatibility();
     if (run_all || !strcmp(arguments[1], "scrollback-navigation"))
         test_scrollback_navigation_and_input_order();
     if (run_all || !strcmp(arguments[1], "scrollback-output"))

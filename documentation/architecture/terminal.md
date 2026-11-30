@@ -114,30 +114,76 @@ through the existing nonblocking transport sink.
 
 The normal input path turns keyboard text into UTF-8 bytes in a bounded
 console queue. Reads block through the scheduler until input arrives. An
-interactive process may claim the versioned `mg/terminal.h` key-event input
-mode while the normal screen is active; only that process may read those
-events. During an alternate-screen session, only its owner may claim and read
-events. Both transports use the same HID key identity, modifier state, text
-codepoint, and repeat state, but not a separate key-release event. An event
-reader claimed on the normal screen drains bytes queued before its claim as
-byte-tagged events. Alternate-screen clients retain the event-only queue
-contract. When a normal-screen owner releases the mode, queued unmodified
-text is returned to the cooked byte queue; control and navigation events are
-not converted to text. Simple cooked readers such as login retain their byte interface.
-Concurrent cooked byte reads return `MG_ERR_BUSY` while a process owns normal
-screen key-event input, so they cannot consume bytes from its editing session.
-Ctrl+C is delivered as a key event to the normal-screen input owner, including
-a nested Shoot. With cooked input or an alternate-screen owner, it follows
-the [foreground interruption path](processes-and-syscalls.md#foreground-interruption).
+interactive process may claim key-event input on the normal screen. Only the
+alternate-screen owner may claim it there. A competing cooked reader receives
+`MG_ERR_BUSY` while an event owner is active.
 
-On the normal screen, the terminal consumes Page Up and Page Down from the
-authorized key-event reader to move the displayed viewport by one visible
-page. Alt+Page Up selects the oldest retained row; Alt+Page Down returns to
-live output. Ctrl-modified Page keys and other modifier combinations are
-delivered to the application. When an ordinary input event is delivered while
-the viewport is historical, the terminal first returns to live output so a
-shell cannot edit a prompt hidden from view. Alternate-screen owners receive
-all Page events unchanged.
+### Native key events
+
+`terminal_read_key_event()` requests key-event version 2. The 24-byte
+result keeps the five version-1 words and appends a `source` word. Other
+terminal control requests retain their versions. An existing binary that
+requests version 1 on the same operation receives the original 20-byte
+result and action stream. Version 1 retains the historical left-Control
+mask on the prompt Ctrl+C record. The single-key read used by Tmon also
+retains the action stream. Applications that track held keys use the
+version-2 read consistently for the duration of a claim.
+
+- A physical event carries the canonical HID usage, a source, and that
+  source's left/right Ctrl, Shift, Alt, and GUI mask. A USB source is its
+  xHCI slot (1–255); 256 identifies translated PS/2. These values identify
+  sources in this stream, with USB slots reusable after detach.
+- A press has neither the `REPEAT` nor `RELEASE` bit. Repeat and release
+  each use their named bit. Press and repeat carry the existing US-keymap
+  text hint where applicable. Release has code point zero. A modifier or
+  lock press is marked `PASSIVE` and has code point zero. Modifier snapshots
+  include the modifier on its press and exclude it on its release. Modifier
+  and lock keys do not repeat.
+- USB boot reports are snapshots. For changes in one report, ordinary key
+  releases use the old modifier mask in prior report order, modifier
+  transitions follow in bit order, and ordinary presses use the final mask
+  in new report order. The order of simultaneous changes within a snapshot
+  is defined by that rule. PS/2 follows translated make/break order; Pause
+  has an immediate paired release because its hardware sequence has no break.
+- `PASSIVE` also marks terminal-owned actions in the raw stream. Main-screen
+  Page Up/Down and their Alt variants act only on press/repeat. Their release
+  remains visible without changing scroll position. Alternate-screen readers
+  retain Page keys for application use. Ctrl+C uses the event's original
+  modifier mask and source at a normal-screen prompt. Without a normal-screen
+  event owner, its press requests [foreground interruption](processes-and-syscalls.md#foreground-interruption).
+  The press is marked passive if an alternate-screen event owner can observe
+  it. A repeat never issues another interrupt.
+- Normal-screen readers first receive bytes already present in the cooked
+  queue as `COOKED_BYTE` records. These and other software-generated text
+  records have source zero and carry no held-key state. Releasing a
+  normal-screen claim still transfers queued unmodified actionable text to
+  the cooked queue. Physical releases, passive records, and reset records
+  do not generate cooked bytes.
+
+### Event loss and lifetime
+
+Start with no tracked holds on each successful input claim. End tracking when
+the claim is released or lost. A key already physically held across a claim
+can produce a repeat or release without a preceding press. A held-state
+client can act on a repeat if appropriate, but only a press establishes a
+tracked hold. Process teardown releases its claim. Session reset requires
+that the old session and its owners have retired, then discards cooked
+type-ahead before the next login. Physical locks and per-source modifier
+snapshot semantics survive these ownership changes.
+
+USB detach emits breaks for the source's remembered keys and modifiers and
+stops its repeat timer. Reports from a retired USB instance cannot recreate
+its state. Invalid rollover snapshots, USB transfer loss, and PS/2 decoder
+errors publish `RESET` with that source. PS/2 provides no reliable detach
+notification. A silent disconnect looks like a held key until a decoder
+reset or the end of the input claim. A reset has key, code point, and
+modifier fields zero. Clear tracked holds for the named source, or for every
+source when the reset source is zero. When the bounded raw queue loses a
+physical transition or source reset, it retains the valid queued prefix, drops
+new raw records until that prefix has drained, and delivers one global reset
+before accepting more raw input. Coalescing or dropping a repeat by itself
+does not lose a held-key transition. Version-1 and single-key readers skip
+release, passive, and reset records. These readers have no held-state contract.
 
 The normal screen and alternate screen each use their existing 512-row cell
 ring; scrollback does not add a second history store. Visible rows occupy part
@@ -180,8 +226,7 @@ file, including inherited command redirection. This capability does not imply
 ANSI or VT support.
 
 Console byte and raw-event queues, their indices and counts, raw-mode owner,
-and waiter slots are protected by one IRQ-safe SMP spinlock. Queue overflow
-continues to drop new input. Readers register under the lock, release it before
+and waiter slots are protected by one IRQ-safe SMP spinlock. Cooked queue overflow drops new input. The raw queue reports transition loss as described above. Readers register under the lock, release it before
 blocking, and recheck the durable queue after wakeup. Input producers use the
 scheduler's event-wake handshake: a wake either unblocks a parked waiter or is
 recorded if that waiter was preempted or still running before its block call.
@@ -194,7 +239,7 @@ those fields through the same lock. Lock ordering is keyboard-source lock to
 console-input lock to scheduler lock; terminal ownership transitions take the
 terminal lock before the console-input lock. No path takes those locks in the
 reverse order. LED transport synchronization occurs after releasing the
-keyboard-source lock. A raw client has at most one queued repeat per keycode.
+keyboard-source lock. A raw client has at most one queued repeat per source and keycode.
 When a newly pressed key takes over repeat generation on a USB source, a
 pending repeat for the previous key is discarded. Releasing the active key
 also cancels its pending repeats. PS/2 decoder state belongs exclusively to

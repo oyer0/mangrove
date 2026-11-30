@@ -27,6 +27,7 @@ static u32 raw_input_head;
 static u32 raw_input_tail;
 static u32 raw_input_count;
 static bool raw_input_enabled;
+static bool raw_input_lost;
 static bool raw_input_include_cooked;
 static kernel_thread_t *raw_input_owner;
 static kernel_thread_t *raw_input_waiter;
@@ -44,11 +45,17 @@ static void console_queue_byte(char c)
     input_count++;
 }
 
-static void console_queue_key_event(u32 keycode, u32 modifiers,
+static void console_queue_key_event(u32 source, u32 keycode, u32 modifiers,
                                     u32 codepoint, u32 flags)
 {
     terminal_key_event_t *event;
 
+    /* Keep the valid FIFO prefix. Once a transition is lost, drop new
+     * records until the reader consumes the reset after that prefix. */
+    if (raw_input_lost) {
+        INPUT_DIAG_INC(raw_drop);
+        return;
+    }
     /* A slow raw client must not accumulate an unbounded typematic tail.
      * There is at most one pending repeat for a physical key; a later repeat
      * will be generated after the client consumes it. */
@@ -59,7 +66,7 @@ static void console_queue_key_event(u32 keycode, u32 modifiers,
             terminal_key_event_t *queued = &raw_input_queue[index];
 
             if ((queued->flags & TERMINAL_KEY_EVENT_REPEAT) != 0 &&
-                queued->keycode == keycode) {
+                queued->source == source && queued->keycode == keycode) {
                 INPUT_DIAG_INC(raw_merge);
                 return;
             }
@@ -68,14 +75,18 @@ static void console_queue_key_event(u32 keycode, u32 modifiers,
     }
     if (raw_input_count == CONSOLE_RAW_QUEUE_SIZE) {
         INPUT_DIAG_INC(raw_drop);
+        if ((source && !(flags & TERMINAL_KEY_EVENT_REPEAT)) ||
+            (flags & TERMINAL_KEY_EVENT_RESET))
+            raw_input_lost = true;
         return;
     }
     event = &raw_input_queue[raw_input_tail];
-    event->version = 1U;
+    event->version = TERMINAL_KEY_EVENT_VERSION;
     event->keycode = keycode;
     event->modifiers = modifiers;
     event->codepoint = codepoint;
-    event->flags = flags & TERMINAL_KEY_EVENT_REPEAT;
+    event->flags = flags;
+    event->source = source;
     raw_input_tail = (raw_input_tail + 1U) % CONSOLE_RAW_QUEUE_SIZE;
     raw_input_count++;
     INPUT_DIAG_INC(raw_put);
@@ -103,7 +114,7 @@ static void console_input_codepoint_locked(u32 codepoint)
     }
 }
 
-void console_discard_key_repeats(u32 keycode)
+void console_discard_key_repeats(u32 source, u32 keycode)
 {
     u64 saved_flags;
     u32 read_index;
@@ -111,7 +122,6 @@ void console_discard_key_repeats(u32 keycode)
     u32 kept = 0;
     u32 queued;
 
-    if (!keycode) return;
     saved_flags = spin_lock_irqsave(&input_lock);
     read_index = raw_input_head;
     write_index = raw_input_head;
@@ -121,7 +131,7 @@ void console_discard_key_repeats(u32 keycode)
 
         read_index = (read_index + 1U) % CONSOLE_RAW_QUEUE_SIZE;
         if ((event.flags & TERMINAL_KEY_EVENT_REPEAT) != 0 &&
-            event.keycode == keycode)
+            event.source == source && (!keycode || event.keycode == keycode))
             continue;
         raw_input_queue[write_index] = event;
         write_index = (write_index + 1U) % CONSOLE_RAW_QUEUE_SIZE;
@@ -144,6 +154,7 @@ void console_init(void) {
     raw_input_head = 0;
     raw_input_tail = 0;
     raw_input_count = 0;
+    raw_input_lost = false;
     raw_input_enabled = false;
     raw_input_include_cooked = false;
     raw_input_owner = NULL;
@@ -166,7 +177,7 @@ void console_input(char c) {
         if (raw_input_count < CONSOLE_RAW_QUEUE_SIZE) {
             kernel_thread_t *waiter;
 
-            console_queue_key_event(0, 0, (u32)(u8)c, 0);
+            console_queue_key_event(0, 0, 0, (u32)(u8)c, 0);
             waiter = raw_input_waiter;
             raw_input_waiter = NULL;
             if (waiter) (void)scheduler_wake_waiter(waiter);
@@ -200,7 +211,7 @@ void console_input_key(u32 key)
         if (raw_input_count < CONSOLE_RAW_QUEUE_SIZE) {
             kernel_thread_t *waiter;
 
-            console_queue_key_event(0, 0, key, 0);
+            console_queue_key_event(0, 0, 0, key, 0);
             waiter = raw_input_waiter;
             raw_input_waiter = NULL;
             if (waiter) (void)scheduler_wake_waiter(waiter);
@@ -211,27 +222,31 @@ void console_input_key(u32 key)
     spin_unlock_irqrestore(&input_lock, saved_flags);
 }
 
-void console_input_key_event(u32 keycode, u32 modifiers, u32 codepoint)
+static void console_wake_raw_locked(void)
 {
-    console_input_key_event_flags(keycode, modifiers, codepoint, 0);
+    kernel_thread_t *waiter = raw_input_waiter;
+    raw_input_waiter = NULL;
+    if (waiter) (void)scheduler_wake_waiter(waiter);
 }
 
-void console_input_key_event_flags(u32 keycode, u32 modifiers,
-                                   u32 codepoint, u32 flags)
+bool console_publish_key(u32 source, u32 keycode, u32 modifiers,
+                         u32 codepoint, u32 flags)
 {
     u64 saved_flags = spin_lock_irqsave(&input_lock);
+    bool active = raw_input_enabled;
 
-    if (raw_input_enabled) {
-        kernel_thread_t *waiter;
-
-        console_queue_key_event(keycode, modifiers, codepoint, flags);
-        waiter = raw_input_waiter;
-        raw_input_waiter = NULL;
-        if (waiter) (void)scheduler_wake_waiter(waiter);
-    } else {
-        console_input_codepoint_locked(codepoint);
+    if (active) {
+        console_queue_key_event(source, keycode, modifiers, codepoint, flags);
+        console_wake_raw_locked();
     }
     spin_unlock_irqrestore(&input_lock, saved_flags);
+    return active;
+}
+
+void console_reset_key_source(u32 source)
+{
+    console_discard_key_repeats(source, 0);
+    (void)console_publish_key(source, 0, 0, 0, TERMINAL_KEY_EVENT_RESET);
 }
 
 bool console_raw_input_active(void)
@@ -252,27 +267,18 @@ void console_discard_cooked_input(void)
     spin_unlock_irqrestore(&input_lock, saved_flags);
 }
 
-bool console_control_c(void)
+bool console_control_c(u32 source, u32 modifiers)
 {
-    kernel_thread_t *waiter = NULL;
     u64 saved_flags = spin_lock_irqsave(&input_lock);
+    bool prompt = raw_input_enabled && raw_input_include_cooked;
 
-    if (raw_input_enabled && raw_input_include_cooked) {
-        /* A normal-screen event claim represents active line input, including
-         * at a nested Shoot prompt. Alternate-screen clients retain the
-         * foreground interruption path. */
-        if (raw_input_count < CONSOLE_RAW_QUEUE_SIZE) {
-            console_queue_key_event(0x06U, 0x01U, 'c', 0);
-            waiter = raw_input_waiter;
-            raw_input_waiter = NULL;
-        }
-        spin_unlock_irqrestore(&input_lock, saved_flags);
-        if (waiter) (void)scheduler_wake_waiter(waiter);
-        return true;
+    if (raw_input_enabled) {
+        console_queue_key_event(source, 0x06U, modifiers, prompt ? 'c' : 0,
+                                prompt ? 0 : TERMINAL_KEY_EVENT_PASSIVE);
+        console_wake_raw_locked();
     }
-
     spin_unlock_irqrestore(&input_lock, saved_flags);
-    return process_interrupt_foreground_session();
+    return prompt || process_interrupt_foreground_session();
 }
 
 static bool console_set_raw_input_mode(bool enabled,
@@ -290,6 +296,7 @@ static bool console_set_raw_input_mode(bool enabled,
         raw_input_head = 0;
         raw_input_tail = 0;
         raw_input_count = 0;
+        raw_input_lost = false;
         raw_input_owner = owner;
         raw_input_include_cooked = include_cooked;
         raw_input_enabled = true;
@@ -315,7 +322,9 @@ static bool console_set_raw_input_mode(bool enabled,
                      event.codepoint == '\t' || event.codepoint == '\b' ||
                      event.codepoint == 0x7fU);
 
-                if (text_event)
+                if (text_event &&
+                    (event.flags & ~(TERMINAL_KEY_EVENT_REPEAT |
+                                     TERMINAL_KEY_EVENT_COOKED_BYTE)) == 0)
                     console_input_codepoint_locked(event.codepoint);
                 index = (index + 1U) % CONSOLE_RAW_QUEUE_SIZE;
             }
@@ -333,6 +342,7 @@ static bool console_set_raw_input_mode(bool enabled,
         raw_input_head = 0;
         raw_input_tail = 0;
         raw_input_count = 0;
+        raw_input_lost = false;
         INPUT_DIAG_SET(raw_depth, 0);
     }
     spin_unlock_irqrestore(&input_lock, saved_flags);
@@ -376,11 +386,12 @@ i64 console_read_key_event(u32 timeout_ms, terminal_key_event_t *event)
          * byte-tagged events. Alternate-screen raw clients retain the
          * original event-only queue contract. */
         if (raw_input_include_cooked && input_count != 0) {
-            event->version = 1U;
+            event->version = TERMINAL_KEY_EVENT_VERSION;
             event->keycode = 0;
             event->modifiers = 0;
             event->codepoint = (u8)input_queue[input_head];
             event->flags = TERMINAL_KEY_EVENT_COOKED_BYTE;
+            event->source = 0;
             input_head = (input_head + 1U) % CONSOLE_QUEUE_SIZE;
             input_count--;
             spin_unlock_irqrestore(&input_lock, saved_flags);
@@ -394,6 +405,15 @@ i64 console_read_key_event(u32 timeout_ms, terminal_key_event_t *event)
             INPUT_DIAG_SET(raw_depth, raw_input_count);
             input_trace_record(INPUT_TRACE_READ, event->keycode,
                                event->flags, raw_input_count);
+            spin_unlock_irqrestore(&input_lock, saved_flags);
+            return MG_OK;
+        }
+        if (raw_input_lost) {
+            *event = (terminal_key_event_t){
+                .version = TERMINAL_KEY_EVENT_VERSION,
+                .flags = TERMINAL_KEY_EVENT_RESET,
+            };
+            raw_input_lost = false;
             spin_unlock_irqrestore(&input_lock, saved_flags);
             return MG_OK;
         }
@@ -417,7 +437,7 @@ i64 console_read_key_event(u32 timeout_ms, terminal_key_event_t *event)
         saved_flags = spin_lock_irqsave(&input_lock);
         if (raw_input_waiter == self) raw_input_waiter = NULL;
         bool still_owned = raw_input_enabled && raw_input_owner == self;
-        bool has_event = raw_input_count != 0;
+        bool has_event = raw_input_count != 0 || raw_input_lost;
         spin_unlock_irqrestore(&input_lock, saved_flags);
 
         if (!woke) return MG_ERR_BUSY;
@@ -427,15 +447,6 @@ i64 console_read_key_event(u32 timeout_ms, terminal_key_event_t *event)
         if (timeout_ms != CONSOLE_WAIT_FOREVER && !has_event)
             return MG_ERR_TIMEOUT;
     }
-}
-
-i64 console_read_key(u32 timeout_ms)
-{
-    terminal_key_event_t event;
-    i64 result = console_read_key_event(timeout_ms, &event);
-
-    if (result < 0) return result;
-    return (i64)(event.codepoint ? event.codepoint : event.keycode);
 }
 
 i64 console_read_bytes_checked(void *buffer, u64 length)

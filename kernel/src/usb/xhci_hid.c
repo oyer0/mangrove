@@ -296,8 +296,8 @@ void xhci_handle_transfer_event(xhci_controller_t *xhc, xhci_trb_t *event) {
             for (int i = 0; i < 6; i++) {
                 u8 key_code = report[2 + i];
                 
-                /* Filter empty slots (0x00) and rollover error states (0x01) */
-                if (key_code != 0x00 && key_code != 0x01) {
+                /* Keep rollover/error usages for the keyboard state machine. */
+                if (key_code != 0x00) {
                     active_keys[count++] = key_code;
                 }
             }
@@ -329,7 +329,7 @@ void xhci_handle_transfer_event(xhci_controller_t *xhc, xhci_trb_t *event) {
        pressed/typematic state now; a later valid report can establish fresh
        state for the same still-live instance. */
     if (!report_ready || !rearmed)
-        usb_keyboard_remove(slot_id, device_generation);
+        usb_keyboard_reset(slot_id, device_generation);
     if (hid_event_log_count[slot_id] < 4) {
         u32 residual = XHCI_TRB_STS_XFER_LEN_GET(event->status);
         XHCI_DEBUG_LOG("[HID-EV] s%u d%u cc=%u rem=%u raw=%02x/%02x/%02x/%02x keys=%u cb=%u re=%u\n",
