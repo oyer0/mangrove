@@ -257,12 +257,10 @@ bool console_control_c(void)
     kernel_thread_t *waiter = NULL;
     u64 saved_flags = spin_lock_irqsave(&input_lock);
 
-    if (raw_input_enabled && raw_input_owner &&
-        raw_input_owner->process &&
-        process_is_session_shell(raw_input_owner->process)) {
-        /* Shoot's raw line editor owns Ctrl+C at its prompt: deliver the key
-         * identity so it cancels the unfinished line without ending the
-         * login session. */
+    if (raw_input_enabled && raw_input_include_cooked) {
+        /* A normal-screen event claim represents active line input, including
+         * at a nested Shoot prompt. Alternate-screen clients retain the
+         * foreground interruption path. */
         if (raw_input_count < CONSOLE_RAW_QUEUE_SIZE) {
             console_queue_key_event(0x06U, 0x01U, 'c', 0);
             waiter = raw_input_waiter;

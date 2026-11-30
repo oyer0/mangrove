@@ -58,9 +58,10 @@ selection mode. Modifier combinations that have no binding are ignored rather
 than inserted as printable text. Cooked byte readers, including login input,
 retain their existing input path.
 
-While Shoot waits for a foreground command, Ctrl+C requests cooperative
-interruption of that command and returns to the prompt after its cleanup. This
-is not POSIX signal or process-group support; blocking console, IPC, network,
+At a login or nested Shoot prompt, Ctrl+C cancels the current input and keeps
+that shell running. While Shoot waits for a foreground command, Ctrl+C requests
+cooperative interruption and returns to the prompt after the command's cleanup.
+This is not POSIX signal or process-group support; blocking console, IPC, network,
 and sleep operations are interruptible, while CPU-only work must reach an
 interruptible operation. See the
 [process interruption contract](../architecture/processes-and-syscalls.md#foreground-interruption).

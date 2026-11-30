@@ -238,7 +238,8 @@ For a focused native console input check, run
 after building `binaries mkmgfs mgfsck`. This uses one disposable two-vCPU
 guest and virtual USB input. It queues input during a foreground wait before
 logout and checks the fresh login prompt. It also verifies that type-ahead
-reaches a shell in the same session.
+reaches a shell in the same session, Ctrl+C cancels a nested prompt without
+exiting it, and Ctrl+C interrupts a sleeping child of that nested shell.
 
 ### MTS execution and evidence
 

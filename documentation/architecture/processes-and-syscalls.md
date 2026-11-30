@@ -296,11 +296,12 @@ transaction is documented in [identity and authorization](../security/identity-a
 ## Foreground interruption
 
 Ctrl+C is a cooperative foreground-process interruption, not a POSIX signal.
-At a Shoot prompt, the line editor receives Ctrl+C as a key event and discards
-the unfinished command line. While Shoot waits for a foreground child, the
-kernel follows that session's authenticated parent/waiting-child chain and
-sets a one-shot interrupt request on the deepest active child, then wakes its
-main thread. Console reads, IPC waits, networking waits, and millisecond sleeps
+At a login or nested Shoot prompt, the line editor's normal-screen input claim
+receives Ctrl+C as a key event and discards the unfinished command line.
+While Shoot waits for a foreground child, the kernel follows that session's
+authenticated parent/waiting-child chain, sets a one-shot interrupt request on
+the deepest active child, and wakes its threads. Console reads, IPC waits,
+networking waits, and millisecond sleeps
 observe the request and return `MG_ERR_INTERRUPTED`; interrupted network
 operations retire any submitted request before returning. A program doing
 nonblocking or CPU-only work observes the request only when it next enters an

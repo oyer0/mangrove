@@ -126,6 +126,9 @@ text is returned to the cooked byte queue; control and navigation events are
 not converted to text. Simple cooked readers such as login retain their byte interface.
 Concurrent cooked byte reads return `MG_ERR_BUSY` while a process owns normal
 screen key-event input, so they cannot consume bytes from its editing session.
+Ctrl+C is delivered as a key event to the normal-screen input owner, including
+a nested Shoot. With cooked input or an alternate-screen owner, it follows
+the [foreground interruption path](processes-and-syscalls.md#foreground-interruption).
 
 On the normal screen, the terminal consumes Page Up and Page Down from the
 authorized key-event reader to move the displayed viewport by one visible

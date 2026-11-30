@@ -21,8 +21,8 @@ void console_discard_key_repeats(u32 keycode);
 bool console_raw_input_active(void);
 /* Drop cooked type-ahead at the authorized terminal session reset. */
 void console_discard_cooked_input(void);
-/* Ctrl+C goes to the session shell's line editor or interrupts its foreground
- * child, depending on who currently owns raw input. */
+/* Ctrl+C goes to the normal-screen event owner or interrupts the foreground
+ * child when no normal-screen event owner is active. */
 bool console_control_c(void);
 bool console_set_raw_input(bool enabled, struct kernel_thread *owner);
 /* Normal-screen line editors receive cooked type-ahead before raw events. */

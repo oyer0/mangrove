@@ -369,7 +369,7 @@ int main(void) {
        mechanism and never inserts a printable c byte. */
     process_t shell_process = {.session_shell = true};
     main_thread.process = &shell_process;
-    assert(console_set_raw_input(true, &main_thread));
+    assert(console_set_raw_input_with_cooked_bytes(true, &main_thread));
     const u8 key_c[1] = {0x06};
     usb_keyboard_handler(3, 33, 1, key_c, 1);
     assert(foreground_interrupt_calls == 0U);
@@ -383,6 +383,17 @@ int main(void) {
         .state = THREAD_STATE_RUNNING, .process = &foreground_process
     };
     assert(console_set_raw_input(false, NULL));
+    /* A nested Shoot is an ordinary process and claims normal input. */
+    assert(console_set_raw_input_with_cooked_bytes(true, &foreground_thread));
+    current = &foreground_thread;
+    usb_keyboard_handler(3, 33, 1, key_c, 1);
+    assert(foreground_interrupt_calls == 0U);
+    assert(console_read_key_event(0, &event) == MG_OK);
+    assert(event.keycode == 0x06 && event.modifiers == 1U &&
+           event.codepoint == 'c');
+    usb_keyboard_handler(3, 33, 0, no_keys, 0);
+    assert(console_set_raw_input_preserving_text(false, NULL));
+    current = &main_thread;
     assert(console_set_raw_input(true, &foreground_thread));
     usb_keyboard_handler(3, 33, 1, key_c, 1);
     assert(foreground_interrupt_calls == 1U);

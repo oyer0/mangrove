@@ -214,10 +214,33 @@ def boot_logout(folder, disk, args):
                          text.rstrip().endswith('developer ~:'),
                          'same-session type-ahead', 'same-session-typeahead')
 
+                enter('shoot')
+                time.sleep(0.2)
+                enter('jump /temp')
+                nested_prompt = 'developer /temp:'
+                wait_for(lambda text: text.rstrip().endswith(nested_prompt),
+                         'nested Shoot prompt')
+                queue_typeahead(qmp, 'nestedpartial')
+                wait_for(lambda text: text.rstrip().endswith('nestedpartial'),
+                         'nested input')
+                qmp_key(qmp, 'ctrl-c')
+                wait_for(lambda text: '^C' in text and
+                         text.rstrip().endswith(nested_prompt),
+                         'nested prompt cancels without exiting', 'nested-cancel')
+                enter('wait 30', nested_prompt)
+                time.sleep(0.3)
+                qmp_key(qmp, 'ctrl-c')
+                wait_for(lambda text: 'Could not wait: interrupted.' in text and
+                         text.rstrip().endswith(nested_prompt),
+                         'foreground wait interruption', 'nested-foreground-interrupt')
+                enter('exit', nested_prompt)
+                wait_for(lambda text: text.rstrip().endswith('developer ~:'),
+                         'parent prompt after nested exit')
                 stop_guest()
                 return {
                     'status': 'PASS', 'vcpus': args.cpus,
                     'retired_input_discarded': True, 'same_session_typeahead': True,
+                    'nested_prompt_cancellation': True, 'foreground_interruption': True,
                     'framebuffer_checks': framebuffer_checks,
                     'qemu_disposable_image': True, 'qemu_command': invocation,
                 }
@@ -370,7 +393,7 @@ def main():
     parser.add_argument('--timeout', type=int, default=240)
     parser.add_argument('--cpus', type=int, choices=(2,), default=2)
     parser.add_argument('--input-boundary', action='store_true',
-                        help='exercise logout and same-session type-ahead')
+                        help='exercise logout type-ahead and nested Shoot Ctrl+C')
     parser.add_argument('--output', type=Path,
                         help='new output directory retained for review')
     artifacts.add_retention_argument(parser)

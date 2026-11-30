@@ -76,7 +76,7 @@ KEYBINDINGS
     Alt+Delete — Delete to the next word boundary.
     Tab — Complete a command or built-in at command position; otherwise complete a path.
     Enter — Execute the command.
-    Ctrl+C — Cancel current input, or interrupt a foreground command.
+    Ctrl+C — Cancel current input at a login or nested Shoot prompt, or interrupt a foreground command.
     Ctrl+D — Return EOF on an empty line; otherwise delete at the cursor when possible.
     Ctrl+L — Clear the terminal and redraw the prompt and input.
     PgUp — Scroll up one visible page through terminal output.
