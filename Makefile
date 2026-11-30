@@ -2579,6 +2579,7 @@ USER_C_OBJS := $(SPROUT_DIR)/sprout.o \
                $(VOLUMED_DIR)/main.o \
                $(CLIPD_DIR)/main.o $(CLIPD_DIR)/clipboard.o \
                $(BUILD_DIR)/cliptest/main.o \
+               $(BUILD_DIR)/terminal-owner-probe/main.o \
                $(MOUNT_DIR)/main.o \
                $(UNMOUNT_DIR)/main.o \
                $(EJECT_DIR)/main.o \
@@ -3751,6 +3752,15 @@ $(BUILD_DIR)/cliptest/main.o: userspace/cliptest/main.c libc/include/mg/clipboar
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 $(BUILD_DIR)/cliptest/cliptest.elf: $(BUILD_DIR)/cliptest/main.o $(USER_CRT) $(USER_LIBC) $(USER_LINKER_SCRIPT)
 	$(LD_KERNEL) -z max-page-size=0x1000 -T $(USER_LINKER_SCRIPT) -o $@ $(USER_CRT) $(BUILD_DIR)/cliptest/main.o $(USER_LIBC)
+
+.PHONY: terminal-owner-probe
+terminal-owner-probe: $(BUILD_DIR)/terminal-owner-probe/terminal-owner-probe.elf
+$(BUILD_DIR)/terminal-owner-probe/main.o: tests/guest/terminal_owner_probe.c libc/include/mg/terminal.h $(USER_LIBC)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/terminal-owner-probe/terminal-owner-probe.elf: $(BUILD_DIR)/terminal-owner-probe/main.o $(USER_CRT) $(USER_LIBC) $(USER_LINKER_SCRIPT)
+	$(LD_KERNEL) -z max-page-size=0x1000 -T $(USER_LINKER_SCRIPT) -o $@ $(USER_CRT) $< $(USER_LIBC)
 
 .PHONY: test-reed-range-edit
 test-reed: test-reed-range-edit

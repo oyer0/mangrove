@@ -24,6 +24,11 @@ import guest_secondary_test as secondary
 SOURCE = 'hello clipboard 🌱\nsecond line\n'.encode()
 CLIENT_TEXT = 'native client 🌱\nsecond row\tend'.encode()
 SEARCH_SOURCE = b'needle first line\nmiddle line\nneedle second line\n'
+SPACED_TEXT = b'quoted filename probe\n'
+CLASSIC_RGB = (
+    '000000', '800000', '008000', '808000', '000080', '800080', '008080', 'c0c0c0',
+    '808080', 'ff0000', '00ff00', 'ffff00', '0000ff', 'ff00ff', '00ffff', 'ffffff',
+)
 
 
 def png(ppm, destination):
@@ -39,12 +44,51 @@ def png(ppm, destination):
         chunk(b'IDAT',zlib.compress(rows)) + chunk(b'IEND',b''))
 
 
+def check_about_pixels(path, text, prompt):
+    _, dimensions, _, pixels = path.read_bytes().split(b'\n', 3)
+    width, height = map(int, dimensions.split())
+    glyph_height, row_height, _, columns = guest.screen_geometry(width, height)
+    rows = text.rstrip().splitlines()
+    info_column = 42
+    if columns < info_column + 16 or rows[-1] != prompt:
+        raise ValueError('About capture does not have a wide layout and a following prompt')
+    shell = next(row for row, line in enumerate(rows) if line[info_column:].startswith('Shell'))
+    if len(rows) - 1 <= shell + 3:
+        raise ValueError('Shoot prompt overlaps About swatches')
+
+    def pixel_rows(column, row, pixel_width, pixel_height):
+        x = 10 + 8 * column
+        y = 10 + row_height * row
+        for line in range(y, y + pixel_height):
+            start = (line * width + x) * 3
+            yield pixels[start:start + pixel_width * 3]
+
+    if not all(line == bytes(8 * 16 * 3)
+               for line in pixel_rows(info_column, shell + 1, 8 * 16, row_height)):
+        raise ValueError('About has no blank palette separator below the information column')
+    for index, rgb in enumerate(CLASSIC_RGB):
+        wanted = bytes.fromhex(rgb) * 16
+        column = info_column + 2 * (index % 8)
+        row = shell + 2 + index // 8
+        if not all(line == wanted for line in pixel_rows(column, row, 16, row_height)):
+            raise ValueError(f'About swatch {index} differs from a contiguous {rgb} rectangle')
+    prompt_pixels = b''.join(pixel_rows(0, len(rows) - 1, len(prompt) * 8, glyph_height))
+    colors = {prompt_pixels[i:i+3].hex() for i in range(0, len(prompt_pixels), 3)}
+    if colors != {'000000', '00ff00'}:
+        raise ValueError(f'default Shoot prompt has unexpected colors {sorted(colors)}')
+    return {'framebuffer': [width, height], 'swatches': [8, 2],
+            'swatch_pixels': [16, row_height], 'info_column': info_column,
+            'palette_rgb': CLASSIC_RGB, 'prompt_rgb': '00ff00'}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     workload = parser.add_mutually_exclusive_group()
     workload.add_argument('--large', action='store_true', help='exercise 8 MiB Reed documents and cross-editor clipboard edits')
     workload.add_argument('--sessions', action='store_true',
                           help='exercise Reed/client interop and same-user logout and login')
+    workload.add_argument('--interactive', action='store_true',
+                          help='exercise integrated login, console, Shoot, Reed and clipboard use')
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--accel', choices=('kvm','tcg','whpx','hvf'))
@@ -53,6 +97,7 @@ def main():
     parser.add_argument('--ovmf-vars', type=Path, default=default_path('vars'))
     artifacts.add_retention_argument(parser)
     args = parser.parse_args()
+    args.sessions = args.sessions or args.interactive
     if args.accel is None:
         args.accel = qemu_accel.select_default_accel(args.qemu)
     source = SOURCE
@@ -72,7 +117,7 @@ def main():
               'payload_sha256':{name:guest.digest(build/name/(name+'.elf'))
                   for name in ('clipd','cliptest','reed','shoot')},
               'actions':[], 'observations':[], 'large_documents':args.large,
-              'session_workflow':args.sessions}
+              'session_workflow':args.sessions, 'interactive_workflow':args.interactive}
     process = qmp = None
     try:
         disk = guest.create_disk(work,build,'0123456789abcdef',power_history_smoke=True,
@@ -80,11 +125,17 @@ def main():
         workspace.set_failure_media(disk)
         image = bytearray((work/'initial-root.img').read_bytes())
         guest.install(image,2,'cliptest',(build/'cliptest/cliptest.elf').read_bytes())
+        if args.interactive:
+            probe = build/'terminal-owner-probe/terminal-owner-probe.elf'
+            guest.install(image, 2, 'terminal-owner-probe', probe.read_bytes())
+            report['payload_sha256']['terminal-owner-probe'] = guest.digest(probe)
+            secondary.install(image, 6, 'hello world!', SPACED_TEXT, owner=1000, permissions=3)
         secondary.install(image,6,'clip-source.txt',source,owner=1000,permissions=3)
         secondary.install(image,6,'clip-target.txt',b'TARGET\n',owner=1000,permissions=3)
-        if not args.sessions:
+        if not args.sessions or args.interactive:
             secondary.install(image,6,'search-next.txt',SEARCH_SOURCE,
                               owner=1000,permissions=3)
+        if not args.sessions:
             secondary.install(image,6,'search-prev.txt',SEARCH_SOURCE,
                               owner=1000,permissions=3)
         (work/'initial-root.img').write_bytes(image)
@@ -137,13 +188,19 @@ def main():
             (work/(name+'.txt')).write_text(text)
             png(work/'poll.ppm',work/(name+'.png'))
             report['observations'].append(name)
-        def command(text, complete=True):
+            return text
+        def type_input(text, prefix='', active_prompt=prompt):
+            def expect_input(value):
+                expected = (active_prompt + ' ' + prefix + value).rstrip()
+                wait(lambda t:t.rstrip().splitlines()[-1:]==[expected],
+                     'input echo for ' + expected)
             for index,char in enumerate(text):
-                expected=(prompt+' '+text[:index]).rstrip()
-                wait(lambda t:t.rstrip().splitlines()[-1:]==[expected])
-                key({'/':'slash',' ':'spc','.':'dot','-':'minus','>':'shift-dot'}.get(char,char))
-            wait(lambda t:t.rstrip().splitlines()[-1:]==[prompt+' '+text],
-                 'complete command echo for ' + text)
+                expect_input(text[:index])
+                key({'/':'slash',' ':'spc','.':'dot','-':'minus','>':'shift-dot',
+                     '=':'equal'}.get(char,char))
+            expect_input(text)
+        def command(text, complete=True):
+            type_input(text)
             key('ret')
             if complete:wait(at_prompt,timeout=180,
                              description='Shoot prompt after command')
@@ -163,8 +220,88 @@ def main():
             key('ret')
             wait(at_prompt, 'Shoot prompt after authentication')
 
+        def show_listing_and_edit():
+            command('clear')
+            command('about')
+            text = capture('about-and-prompt', lambda t:at_prompt(t) and 'Shell' in t and 'Display' in t)
+            report['appearance'] = check_about_pixels(work/'poll.ppm', text, prompt)
+
+            type_input('say stge')
+            key('left');key('left');key('a');key('end')
+            edited = 'say stage > /temp/edit-check.txt'
+            type_input(' > /temp/edit-check.txt', prefix='say stage')
+            key('ret');wait(at_prompt, 'prompt after edited command')
+            type_input('ty')
+            key('up')
+            wait(lambda t:t.rstrip().endswith(prompt+' '+edited), 'history recalled edited command')
+            key('down')
+            wait(lambda t:t.rstrip().endswith(prompt+' ty'), 'history restored the draft')
+            key('tab')
+            type_input(' /temp/edit-check.txt', prefix='type')
+            key('ret')
+            capture('shoot-edit-history-completion', lambda t:at_prompt(t) and 'stage' in t.splitlines())
+
+            command('list /temp')
+            capture('list-quoted-filename', lambda t:at_prompt(t) and "'hello world!'" in t)
+            type_input('type /temp/hel')
+            key('tab')
+            wait(lambda t:t.rstrip().endswith(r'type /temp/hello\ world!'), 'escaped path completion')
+            key('ret')
+            capture('shoot-completed-filename', lambda t:at_prompt(t) and
+                    'quoted filename probe' in t.splitlines())
+            command('type /temp/missing-acceptance-file')
+            capture('shoot-invalid-path', lambda t:at_prompt(t) and
+                    any('missing-acceptance-file' in line and 'Could not' in line
+                        for line in t.splitlines()))
+
+            command('wait 30',False)
+            time.sleep(.25)
+            key('ctrl-c')
+            capture('foreground-child-interrupted', lambda t:at_prompt(t) and
+                    'Could not wait: interrupted.' in t)
+
+            command('say normal screen witness')
+            command('/bin/terminal-owner-probe',False)
+            capture('alternate-owner-before-crash', lambda t:'alternate owner ready' in t and
+                    'normal screen witness' not in t)
+            key('x')
+            capture('alternate-owner-recovered', lambda t:at_prompt(t) and
+                    'terminal-owner-probe: PASS owner crashed' in t and
+                    'normal screen witness' in t and 'alternate owner ready' not in t)
+
+        def isolate_logout():
+            command('clear')
+            command('say retiredscrollmarker')
+            command('type /share/info/shoot')
+            wait(lambda t:at_prompt(t) and 'retiredscrollmarker' not in t, 'prior marker scrolled off live')
+            key('alt-pgup')
+            capture('old-session-scrollback', lambda t:'retiredscrollmarker' in t)
+            key('alt-pgdn');wait(at_prompt, 'return live before logout')
+            command('history -a')
+            command('/bin/cliptest prepare > /temp/clip-prepare.log')
+            for line, line_prompt in (('if 1 == 1', prompt), ('wait 4', '...>'),
+                                      ('exit', '...>'), ('end', '...>')):
+                type_input(line, active_prompt=line_prompt)
+                key('ret')
+            time.sleep(.25)
+            for char in 'retiredinput': key(char)
+            capture('logged-out', lambda t:t.strip()=='Username:')
+            time.sleep(.25)
+            if screen().strip() != 'Username:':
+                raise ValueError('queued retired input reached the next login')
+            login()
+            command('/bin/cliptest relogin > /temp/clip-relogin.log')
+            command('type /share/info/shoot')
+            key('alt-pgup')
+            oldest = capture('new-session-scrollback', lambda t:'NAME' in t and not at_prompt(t))
+            if 'retiredscrollmarker' in oldest:
+                raise ValueError('retired session output remained in oldest scrollback')
+            key('alt-pgdn');wait(at_prompt, 'return live after session isolation check')
+
         if args.sessions:
             login()
+            if args.interactive:
+                show_listing_and_edit()
         else:
             wait(at_prompt,timeout=90,description='initial Shoot prompt')
             command('/bin/cliptest suite > /temp/cliptest.log')
@@ -199,13 +336,7 @@ def main():
             capture('target-redo',lambda t:'hello clipboard' in t and 'TARGET' not in t)
         editor_command('s');capture('target-saved',lambda t:'Saved' in t)
         editor_command('q');wait(at_prompt)
-        if args.sessions:
-            command('/bin/cliptest prepare > /temp/clip-prepare.log')
-            command('exit',False)
-            capture('logged-out',lambda t:t.strip()=='Username:')
-            login()
-            command('/bin/cliptest relogin > /temp/clip-relogin.log')
-        else:
+        if not args.sessions:
             command('reed /temp/clip-target.txt',False)
             if args.large:
                 wait(lambda t:'NORMAL' in t and '/temp/clip-target.txt' in t);key('g')
@@ -231,7 +362,7 @@ def main():
             return wait(lambda t:'SEARCH' in t and 'Find:' not in t,
                         'accepted query in Search mode')
 
-        if not args.sessions:
+        if not args.sessions or args.interactive:
             open_search_file('search-next.txt')
             enter_search('needlx',edit_query=True)
             key('n')
@@ -250,6 +381,12 @@ def main():
                     lambda t:'Saved opened file.' in t and 'NORMAL' in t)
             editor_command('q');wait(at_prompt)
 
+        if args.interactive:
+            open_search_file('search-next.txt')
+            capture('search-file-reopened', lambda t:'needleX second line' in t and 'NORMAL' in t)
+            editor_command('q');wait(at_prompt)
+
+        if not args.sessions:
             open_search_file('search-prev.txt')
             enter_search('needle')
             key('n')
@@ -269,6 +406,16 @@ def main():
                     lambda t:'Saved opened file.' in t and 'NORMAL' in t)
             editor_command('q');wait(at_prompt)
 
+        if args.sessions:
+            if args.interactive:
+                isolate_logout()
+            else:
+                command('/bin/cliptest prepare > /temp/clip-prepare.log')
+                command('exit',False)
+                capture('logged-out',lambda t:t.strip()=='Username:')
+                login()
+                command('/bin/cliptest relogin > /temp/clip-relogin.log')
+
         command('say clipboard-restored')
         capture('shoot-restored',lambda t:at_prompt(t) and 'clipboard-restored' in t)
         command('/bin/shutdown',False)
@@ -284,7 +431,8 @@ def main():
         stopped=work/'stopped-root.img';stopped.write_bytes(image)
         guest.check_image(build,stopped,work/'stopped-check.log')
         def root_bytes(name):
-            return guest.payload(image, guest.find(image, '/temp/' + name)[1])
+            path = name if name.startswith('/') else '/temp/' + name
+            return guest.payload(image, guest.find(image, path)[1])
 
         def check_log(name, marker):
             result = root_bytes(name).decode()
@@ -302,6 +450,17 @@ def main():
             return hashlib.sha256(actual).hexdigest()
 
         # Reed copies editable bytes and retains the target's final-newline policy.
+        if args.interactive:
+            history = root_bytes('/home/developer/.state/shoot/history')
+            if b'say stage > /temp/edit-check.txt' not in history.splitlines():
+                raise ValueError('edited command is missing from persisted Shoot history')
+            (work/'shoot-history.txt').write_bytes(history)
+            report['persisted_sha256'] = {
+                'edit-check.txt': check_bytes('edit-check.txt', b'stage\n'),
+                'search-next.txt': check_bytes('search-next.txt', SEARCH_SOURCE.replace(
+                    b'needle second', b'needleX second')),
+                'hello world!': check_bytes('hello world!', SPACED_TEXT),
+            }
         if args.sessions:
             logs = {name: check_log(f'clip-{name}.log', f'cliptest: PASS {marker}')
                     for name, marker in (('exchange', 'exchange'),

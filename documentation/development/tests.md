@@ -2345,6 +2345,29 @@ and the outcome of stale read and upload replay. The session case uses manual
 logins through the normal login frontend. Use `--accel` and `--ovmf-code` /
 `--ovmf-vars` to select an explicit QEMU backend or firmware pair.
 
+### Integrated interactive workflow
+
+```sh
+make -j4 binaries cliptest terminal-owner-probe mkmgfs mgfsck
+python3 tests/guest/guest_clipboard_test.py --build-dir build --interactive \
+  --accel kvm --output build/guest-interactive-evidence
+```
+
+Use the normal production kernel build. The two-vCPU guest drives USB HID
+through manual login, Shoot editing, history, completion, foreground Ctrl+C,
+and Reed navigation, selection, search, save, reopen and clipboard use. The
+test-only alternate-screen probe faults in Ring 3 while it owns the screen
+and raw input. Its parent checks the native crash status and the runner
+checks normal-screen restoration and subsequent Reed use. The final logout
+checks scrollback and queued input isolation before the next authenticated
+session. The same clipboard byte and stale-token checks run as in `--sessions`.
+
+The About capture checks every pixel in the wide layout's sixteen swatches
+and verifies the RGB of the default prompt foreground. The retained output
+includes screenshots, decoded rows, a report with hashes of the verified saved
+files, the stopped image, and an independent `mgfsck` log. Select a new evidence
+directory when re-running the workflow.
+
 ### Large safe files and Reed documents
 
 `make test-large-safe-files` runs production MGFS, FAT32 and exFAT creation,
