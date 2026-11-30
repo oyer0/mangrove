@@ -1310,6 +1310,7 @@ bool terminal_reset_session_history_authorized(void)
     terminal.fg_color = (u8)default_style.foreground;
     terminal.bg_color = (u8)default_style.background;
     terminal_clear_locked();
+    console_discard_cooked_input();
     spin_unlock_irqrestore(&terminal_lock, saved_flags);
     return true;
 }

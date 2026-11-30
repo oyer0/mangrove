@@ -233,6 +233,13 @@ for prerequisites and workload details.
 | `guest_slab_test.py` / `test-slab-guest`, `test-hybrid-guest`, and `test-vmm-range-guest` | Focused one-, two-, and four-vCPU KVM boots exercise allocator participation, cross-CPU frees, overlapping reclamation, remote-CR3 invalidation, all-online-CPU TLB acknowledgements, mapped-frame release refusal, and physical frame reuse after acknowledged teardown. Host evidence validators reject missing CPU participation, acknowledgements, or frame-lifetime witnesses; host simulated IPI tests do not replace guest SMP evidence. Each stopped guest image receives an independent MGFS check. |
 | `guest_safe_test.py --reed-no-conflict` / `test-guest-reed` | One two-vCPU MGFS application run on the production hybrid kernel; USB HID drives Shoot command completion, cursor insertion, long wrapped redirection, history draft restoration, command/path completion, output and Reed-file readback; Shoot launches a per-run Reed script, which exercises edit, undo, a Shift+U redo attempt, save, Save As and terminal restoration before shell exit and independent MGFS checking. The controller advances only on rendered state and fails with the current shell/editor stages after 25 seconds without progress. The integrated run reads saved text through Shoot but does not relaunch Reed on the copy. Native redo is PASS only when the rendered edit is observed; otherwise it is reported INCOMPLETE and the remaining workflow continues. Native stale-save conflict remains outside this mode. |
 
+For a focused native console input check, run
+`python3 tests/guest/guest_logout_test.py --build-dir build --accel kvm --input-boundary`
+after building `binaries mkmgfs mgfsck`. This uses one disposable two-vCPU
+guest and virtual USB input. It queues input during a foreground wait before
+logout and checks the fresh login prompt. It also verifies that type-ahead
+reaches a shell in the same session.
+
 ### MTS execution and evidence
 
 Aggregate profiles invoke these existing Python runners directly after one

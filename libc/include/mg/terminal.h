@@ -167,8 +167,8 @@ mg_result_t terminal_clear_line(void);
 mg_result_t terminal_clear_to_end(void);
 /* Clear the visible screen and explicitly move the cursor to its origin. */
 mg_result_t terminal_clear_screen(void);
-/* Erase terminal contents and retained rows at an authenticated session
- * boundary. The kernel restricts this operation to logind. */
+/* Erase terminal contents, retained rows and queued cooked input at an
+ * authenticated session boundary. Restricted to logind. */
 mg_result_t terminal_reset_session_history(void);
 mg_result_t terminal_get_size(mg_terminal_size_t *out_size);
 mg_result_t terminal_get_capabilities(

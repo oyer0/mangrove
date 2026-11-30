@@ -36,12 +36,18 @@ def qmp_key(qmp, key):
 
 
 def type_text(qmp, value):
-    key_names = {' ': 'spc', '/': 'slash'}
+    key_names = {' ': 'spc', '/': 'slash', '=': 'equal'}
     for character in value:
         if character == '\n':
             qmp_key(qmp, 'ret')
         else:
             qmp_key(qmp, key_names.get(character, character))
+
+
+def queue_typeahead(qmp, value):
+    for character in value:
+        type_text(qmp, character)
+        time.sleep(0.05)  # Allow each USB make and break to reach the guest.
 
 
 def boot_logout(folder, disk, args):
@@ -158,6 +164,64 @@ def boot_logout(folder, disk, args):
                          text.rstrip().endswith('developer ~:'),
                          f'command output and next prompt for {token}')
 
+            def stop_guest():
+                qmp.call('quit')
+                process.wait(timeout=10)
+                if process.returncode != 0:
+                    raise RuntimeError(f'QEMU exited with status {process.returncode}')
+
+            if args.input_boundary:
+                def enter(value, prompt='developer ~:'):
+                    expected = prompt + ' ' + value
+                    queue_typeahead(qmp, value)
+                    wait_for(lambda text: text.rstrip().endswith(expected),
+                             f'complete input {expected!r}')
+                    qmp_key(qmp, 'ret')
+
+                login()
+                enter('if 1 == 1')
+                wait_for(lambda text: text.rstrip().endswith('...>'), 'block prompt')
+                enter('wait 4', '...>')
+                wait_for(lambda text: text.rstrip().endswith('...>'), 'block prompt')
+                enter('exit', '...>')
+                wait_for(lambda text: text.rstrip().endswith('...>'), 'block prompt')
+                enter('end', '...>')
+                # The block exits without another prompt read. Type into the
+                # cooked queue while the foreground wait is still running.
+                time.sleep(0.2)
+                queue_typeahead(qmp, 'retiredinput')
+
+                def login_at_bottom(text):
+                    rows = text.rstrip().splitlines()
+                    return bool(rows) and rows[-1].startswith('Username:')
+
+                boundary = wait_for(login_at_bottom, 'login after queued input',
+                                    'logout-typeahead')
+                deadline = time.monotonic() + 0.6
+                while True:
+                    if boundary.strip() != 'Username:':
+                        capture('retired-input-visible')
+                        raise AssertionError('queued prior-session input reached login')
+                    if time.monotonic() >= deadline:
+                        break
+                    boundary = capture()
+
+                login()
+                enter('wait 4')
+                time.sleep(0.2)
+                queue_typeahead(qmp, 'say sametypeahead\n')
+                wait_for(lambda text: 'sametypeahead' in text.splitlines() and
+                         text.rstrip().endswith('developer ~:'),
+                         'same-session type-ahead', 'same-session-typeahead')
+
+                stop_guest()
+                return {
+                    'status': 'PASS', 'vcpus': args.cpus,
+                    'retired_input_discarded': True, 'same_session_typeahead': True,
+                    'framebuffer_checks': framebuffer_checks,
+                    'qemu_disposable_image': True, 'qemu_command': invocation,
+                }
+
             # Authenticate through the virtual USB HID keyboard.  The first
             # session scrolls old text out of the physical viewport while it
             # remains in the terminal's retained cell ring.
@@ -269,10 +333,7 @@ def boot_logout(folder, disk, args):
             expect_clean_login('login-after-nonzero-exit')
             if 'Session ended unexpectedly' in capture():
                 raise AssertionError('unexpected-exit text remained on login screen')
-            qmp.call('quit')
-            process.wait(timeout=10)
-            if process.returncode != 0:
-                raise RuntimeError(f'QEMU exited with status {process.returncode}')
+            stop_guest()
             return {
                 'status': 'PASS', 'vcpus': args.cpus,
                 'normal_session_exit': True, 'repeated_session_exit': True,
@@ -308,6 +369,8 @@ def main():
                         default=default_path('vars'))
     parser.add_argument('--timeout', type=int, default=240)
     parser.add_argument('--cpus', type=int, choices=(2,), default=2)
+    parser.add_argument('--input-boundary', action='store_true',
+                        help='exercise logout and same-session type-ahead')
     parser.add_argument('--output', type=Path,
                         help='new output directory retained for review')
     artifacts.add_retention_argument(parser)

@@ -70,10 +70,10 @@ the remaining session processes and clears the terminal before showing the
 next `Username:` prompt; a nested Shoot exits to its parent process. Ctrl+D at
 an empty prompt has the same end-of-input effect. Ctrl+D on a nonempty command
 still deletes the scalar under the cursor. Session reset clears the terminal's
-retained cell ring as well as its visible framebuffer, so output from the
-previous session is not available through the console after logout. An
-unexpected login-shell exit is recorded by the logging service and follows
-the same reset path.
+retained cell ring, visible framebuffer, and queued console input before the
+next login. Type-ahead during a foreground command remains available within
+the same session. An unexpected login-shell exit follows the same reset path
+and is recorded by the logging service.
 
 Shoot's word model groups consecutive ASCII letters, digits, and underscore
 with any valid non-ASCII Unicode scalar. ASCII punctuation, spaces, and tabs

@@ -242,6 +242,16 @@ bool console_raw_input_active(void)
     return active;
 }
 
+void console_discard_cooked_input(void)
+{
+    u64 saved_flags = spin_lock_irqsave(&input_lock);
+
+    input_head = 0;
+    input_tail = 0;
+    input_count = 0;
+    spin_unlock_irqrestore(&input_lock, saved_flags);
+}
+
 bool console_control_c(void)
 {
     kernel_thread_t *waiter = NULL;

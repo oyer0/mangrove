@@ -19,6 +19,8 @@ void console_input_key_event_flags(u32 keycode, u32 modifiers,
  * raw queue packet, so stale repeats must be discarded at that boundary. */
 void console_discard_key_repeats(u32 keycode);
 bool console_raw_input_active(void);
+/* Drop cooked type-ahead at the authorized terminal session reset. */
+void console_discard_cooked_input(void);
 /* Ctrl+C goes to the session shell's line editor or interrupts its foreground
  * child, depending on who currently owns raw input. */
 bool console_control_c(void);

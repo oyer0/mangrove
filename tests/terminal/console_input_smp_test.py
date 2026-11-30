@@ -321,6 +321,18 @@ int main(void) {
     assert(console_set_raw_input_preserving_text(false, NULL));
     assert(console_read_bytes_checked(&recovered, 1) == 1 && recovered == 'z');
 
+    /* Session reset removes both cooked arrivals and text handed back from
+     * the normal-screen editor. A later reader still gets new input. */
+    console_input('x');
+    assert(console_set_raw_input_with_cooked_bytes(true, &main_thread));
+    console_input_key_event_flags(0x1c, 0, 'y', 0);
+    assert(console_set_raw_input_preserving_text(false, NULL));
+    assert(input_count == 2U);
+    console_discard_cooked_input();
+    console_input('n');
+    assert(console_read_bytes_checked(&recovered, 1) == 1 && recovered == 'n');
+    assert(input_count == 0U);
+
     /* Reed and other alternate-screen raw clients keep the event-only API;
      * stale cooked type-ahead must remain available to cooked readers. */
     console_input('b');

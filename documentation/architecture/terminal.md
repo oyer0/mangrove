@@ -158,9 +158,10 @@ and their validity metadata.
 At a login-session boundary, after sessiond has retired the previous session's
 processes, logind invokes a separate kernel operation restricted to its
 authenticated session-management service identity. That operation clears
-both rings and their history metadata before the next login prompt. The
-ordinary clear command cannot erase or expose another session's retained
-history.
+both rings, their history metadata, and queued cooked input before the next
+login prompt. Type-ahead remains available within the current session, for
+example when a foreground command finishes and its shell resumes reading.
+The ordinary clear command applies only to the display.
 
 A full-screen application can acquire the alternate screen, which saves and
 restores the normal screen state. Its owner may also request cursor/clear

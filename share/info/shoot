@@ -150,7 +150,8 @@ Terminal scrollback uses the normal screen's 512-row cell ring, including the
 visible rows; it is not 512 additional rows. `clear` and Ctrl+L erase visible
 cells and home the cursor. Visible-screen erasure leaves scrollback intact;
 erasing while viewing history blanks only that presentation. Logind erases
-retained terminal contents at session boundaries.
+retained terminal contents and discards queued input at session boundaries.
+Type-ahead remains available within the active session.
 
 SEE ALSO
 

@@ -158,7 +158,8 @@ cooperative exit of published members with retained process/list ownership.
 It never discards live syscall or mutex continuations. The record stays visible
 while any launch token or ACTIVE/EXITING member remains. `session_end` returns
 BUSY while the worker owns completion, and NOT_FOUND after retirement. Logind
-waits for retirement before clearing terminal history and admitting another login.
+waits for retirement before clearing terminal history and queued input and
+admitting another login.
 
 Retirement retries follow semantic lifecycle changes through a global work
 latch, which survives member destruction. Reference housekeeping alone does

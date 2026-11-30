@@ -438,6 +438,14 @@ bool console_set_raw_input_preserving_text(bool enabled,
     return true;
 }
 
+static unsigned cooked_discard_count;
+
+void console_discard_cooked_input(void)
+{
+    assert(__atomic_load_n(&terminal_lock.value, __ATOMIC_RELAXED) != 0U);
+    cooked_discard_count++;
+}
+
 i64 console_read_key_event(u32 timeout_ms, terminal_key_event_t *event)
 {
     assert(__atomic_load_n(&terminal_lock.value, __ATOMIC_RELAXED) == 0U);
@@ -912,6 +920,7 @@ static void test_scrollback_clear_cursor_and_alternate_passthrough(void)
 static void test_session_history_reset_state(void)
 {
     initialize(116U, 92U);
+    unsigned before = cooked_discard_count;
     write_scroll_rows(12U, 's');
     assert(terminal.history_rows != 0U);
     assert(terminal_reset_session_history_authorized());
@@ -940,6 +949,7 @@ static void test_session_history_reset_state(void)
     assert(terminal_alternate_enter_process(9U));
     assert(!terminal_reset_session_history_authorized());
     assert(terminal_alternate_leave_process(9U));
+    assert(cooked_discard_count == before + 1U);
 }
 
 static terminal_cell_t *screen_cell(u32 row, u32 column)
