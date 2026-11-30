@@ -464,7 +464,7 @@ consumers = r'''
 typedef struct {mg_directory_entry_ex_t entry; usize display_width;} list_entry_t;
 typedef struct {char text[512]; bool directory;} completion_candidate_t;
 typedef struct {const char *name;} shell_command_info_t;
-typedef struct {usize raw_start, raw_end, value_start, value_end; bool leading_quote, home_expand; char quote;} completion_token_t;
+typedef struct {usize raw_start, raw_end; bool home_expand; char quote;} completion_token_t;
 static unsigned reads, closes; static mg_result_t error;
 static char opened_path[128];
 static bool is_separator(char value) { return value == ' ' || value == '\t' || value == '>'; }
@@ -499,16 +499,16 @@ static bool command_expand_home_path_alloc(const char *a, bool b, char **out) {
 '''
 consumers += function((root/'userspace/list/main.c').read_text(), 'collect_directory')
 shoot = (root/'userspace/shoot/completion.c').read_text()
-for name in ('token_at', 'compare_candidates', 'sort_candidates', 'collect_commands', 'append_text', 'collect_paths'):
+for name in ('word_end', 'token_at', 'compare_candidates', 'sort_candidates', 'collect_commands', 'append_text', 'collect_paths'):
     consumers += function(shoot, name)
 consumers += r'''
 #undef printf
 int main(void) {
  completion_candidate_t candidates[4]; usize count = 0;
  completion_token_t token;
- token_at("shoot ~", 7, 7, &token); assert(token.home_expand && !token.leading_quote);
- token_at("shoot '~'", 9, 9, &token); assert(!token.home_expand && token.leading_quote);
- token_at("shoot \\~", 8, 8, &token); assert(!token.home_expand && !token.leading_quote);
+ token_at("shoot ~", 7, 7, &token); assert(token.home_expand && !token.quote);
+ token_at("shoot '~'", 9, 9, &token); assert(!token.home_expand && token.quote == '\'');
+ token_at("shoot \\~", 8, 8, &token); assert(!token.home_expand && !token.quote);
  token_at("shoot ~user", 11, 11, &token); assert(token.home_expand);
  for (unsigned i = 0; i < 2; i++) {
   error = i ? MG_ERR_IO : MG_ERR_NAME_TOO_LONG; reads = closes = 0;

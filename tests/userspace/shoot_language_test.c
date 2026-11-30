@@ -67,9 +67,31 @@ void shoot_history_record(shoot_history_t *history, const char *line)
 { (void)history; (void)line; unexpected_interactive_entry(); }
 mg_line_history_t *shoot_history_editor(shoot_history_t *history)
 { (void)history; unexpected_interactive_entry(); return NULL; }
-mg_result_t shell_complete_line(mg_line_editor_t *editor, void *context)
-{ (void)editor; (void)context; unexpected_interactive_entry(); return MG_ERR_IO; }
 #endif
+
+mg_result_t terminal_get_capabilities(mg_terminal_capabilities_t *capabilities)
+{
+    *capabilities = (mg_terminal_capabilities_t){0};
+    return MG_OK;
+}
+
+mg_result_t terminal_get_size(mg_terminal_size_t *size)
+{
+    *size = (mg_terminal_size_t){.columns = 80U};
+    return MG_OK;
+}
+
+mg_result_t terminal_overlay_set(const mg_terminal_overlay_cell_t *cells,
+                                 u32 rows, u32 columns)
+{
+    assert(cells && rows && columns);
+    return MG_OK;
+}
+
+void line_editor_set_temporary_display(mg_line_editor_t *editor, bool active)
+{
+    editor->temporary_display_active = active;
+}
 
 #define MOCK_FILE_COUNT 2300U
 #define MOCK_DIRECTORY_COUNT 64U
@@ -1190,6 +1212,69 @@ static void test_home_expansion(shell_state_t *state)
     strcpy(mock_home, "/home/developer");
 }
 
+static void complete_and_execute(shell_state_t *state, const char *line,
+                                 const char *argument)
+{
+    char buffer[SHOOT_LINE_CAPACITY];
+    strcpy(buffer, line);
+    mg_line_editor_t editor = {.buffer = buffer, .capacity = sizeof(buffer),
+                               .length = strlen(line), .cursor = strlen(line)};
+    assert(shell_complete_line(&editor, state) == MG_OK);
+    reset_observations();
+    bool executed = shell_execute_line(state, buffer, NULL, 0, false);
+    if (!executed || last_argc != 2U || strcmp(last_argv[1], argument)) {
+        fprintf(stderr, "Completion of %s produced %s; expected one argument %s\n",
+                line, buffer, argument);
+        assert(false);
+    }
+}
+
+static void test_completion_words(shell_state_t *state)
+{
+    directory_create_mock("/home/developer/completion");
+    directory_create_mock("/home/developer/~");
+    assert(file_create_mock("/home/developer/completion/hello world!"));
+    assert(file_create_mock("/home/developer/completion/quote'\"$name*?.txt"));
+    assert(file_create_mock("/home/developer/~/completion name"));
+    complete_and_execute(state, "say ~/completion/hel",
+                          "/home/developer/completion/hello world!");
+    complete_and_execute(state, "say ~/completion/hello\\ w",
+                          "/home/developer/completion/hello world!");
+    complete_and_execute(state, "say '~/compl", "~/completion name");
+    complete_and_execute(state, "say \\~/compl", "~/completion name");
+    complete_and_execute(state, "say \"completion/quo\"",
+                          "completion/quote'\"$name*?.txt");
+}
+
+static void test_completion_scalar_prefix(shell_state_t *state)
+{
+    assert(file_create_mock("/home/developer/completion/ab\xc3\xa9"));
+    assert(file_create_mock("/home/developer/completion/ab\xc3\xaa"));
+    char buffer[SHOOT_LINE_CAPACITY] = "say ~/completion/a";
+    mg_line_editor_t editor = {.buffer = buffer, .capacity = sizeof(buffer),
+                               .length = strlen(buffer), .cursor = strlen(buffer)};
+    assert(shell_complete_line(&editor, state) == MG_OK);
+    assert(!strcmp(buffer, "say ~/completion/ab") && editor.cursor == strlen(buffer));
+    assert(shell_complete_line(&editor, state) == MG_OK);
+    assert(!strcmp(buffer, "say ~/completion/ab"));
+    assert(editor.temporary_display_active);
+}
+
+static void test_completion_preserves_command_syntax(shell_state_t *state)
+{
+    char buffer[SHOOT_LINE_CAPACITY] = "say ~/completion/hel$var";
+    mg_line_editor_t editor = {.buffer = buffer, .capacity = sizeof(buffer),
+                               .length = strlen(buffer),
+                               .cursor = strlen("say ~/completion/hel")};
+    assert(shell_complete_line(&editor, state) == MG_OK);
+    assert(!strcmp(buffer, "say ~/completion/hel$var"));
+
+    strcpy(buffer, "say // ~/completion/hel");
+    editor.length = editor.cursor = strlen(buffer);
+    assert(shell_complete_line(&editor, state) == MG_OK);
+    assert(!strcmp(buffer, "say // ~/completion/hel"));
+}
+
 static void test_assignments_and_conditions(shell_state_t *state)
 {
     bool value = false;
@@ -2038,6 +2123,9 @@ int main(void)
     test_assignments_and_conditions(&state);
     test_variable_allocation_failures(&state);
     test_home_expansion(&state);
+    test_completion_words(&state);
+    test_completion_scalar_prefix(&state);
+    test_completion_preserves_command_syntax(&state);
     test_pathname_expansion(&state);
     test_large_globs_and_deletion(&state);
     test_external_argv_redirection_and_failure(&state);

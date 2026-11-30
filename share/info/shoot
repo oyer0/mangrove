@@ -26,8 +26,10 @@ An unquoted leading `~` or `~/` expands to the current user's home directory
 in command arguments, output redirection targets, script path arguments, and
 `exists` paths. Quoted or escaped tildes, tildes later in a word, variable-
 introduced tildes, and `~username` remain literal. Path completion follows the
-same quoted-versus-unquoted rule. Expansion uses the native identity's absolute
-home path and fails if it is unavailable; it never substitutes the current
+same quoted-versus-unquoted rule and inserts a filename as one shell word,
+escaping literal spaces and wildcard characters as needed. Shared completion
+prefixes end at a UTF-8 scalar boundary. Expansion uses the native identity's
+absolute home path and fails if it is unavailable, without substituting the
 working or root directory. Home paths containing spaces remain one argument.
 
 Unquoted pathname patterns support `*`, `?`, `[abc]`, `[a-z]`, and `[!abc]`

@@ -17,9 +17,6 @@
 typedef struct completion_token {
     usize raw_start;
     usize raw_end;
-    usize value_start;
-    usize value_end;
-    bool leading_quote;
     bool home_expand;
     char quote;
 } completion_token_t;
@@ -58,106 +55,91 @@ static bool starts_with(const char *text, const char *prefix,
     return true;
 }
 
-static void token_at(const char *line, usize length, usize position,
+static usize word_end(const char *line, usize length, usize start)
+{
+    char quote = '\0';
+
+    while (start < length) {
+        char value = line[start++];
+        if (quote) {
+            if (value == quote) quote = '\0';
+        } else if (value == '\\' && start < length) {
+            start++;
+        } else if (value == '\'' || value == '"') {
+            quote = value;
+        } else if (is_separator(value)) {
+            return start - 1U;
+        }
+    }
+    return start;
+}
+
+static bool token_at(const char *line, usize length, usize position,
                      completion_token_t *token)
 {
     usize start = 0;
-    usize end;
-    char quote = '\0';
-    bool closed = false;
 
-    if (!line || !token) return;
-    if (position > length) position = length;
-    for (usize index = 0; index < position; index++) {
-        char value = line[index];
-
-        if (quote) {
-            if (value == quote) quote = '\0';
-        } else if (value == '\'' || value == '"') {
-            quote = value;
-        } else if (is_separator(value)) {
-            start = index + 1U;
+    while (start < position) {
+        if (is_separator(line[start])) {
+            start++;
+            continue;
         }
+        if (line[start] == '/' && line[start + 1U] == '/') return false;
+        usize end = word_end(line, length, start);
+        if (end >= position) break;
+        start = end;
     }
-
-    end = start;
-    quote = '\0';
-    for (; end < length; end++) {
-        char value = line[end];
-
-        if (quote) {
-            if (value == quote) {
-                quote = '\0';
-                closed = true;
-            }
-        } else if (value == '\'' || value == '"') {
-            quote = value;
-        } else if (is_separator(value)) {
-            break;
-        }
-    }
-
     token->raw_start = start;
-    token->raw_end = end;
-    token->home_expand = start < end && line[start] == '~';
-    token->leading_quote = start < end &&
-        (line[start] == '\'' || line[start] == '"');
-    token->quote = token->leading_quote ? line[start] : '\0';
-    token->value_start = token->leading_quote ? start + 1U : start;
-    token->value_end = end;
-    if (token->leading_quote && closed && end > token->value_start &&
-        line[end - 1U] == token->quote)
-        token->value_end = end - 1U;
+    token->raw_end = word_end(line, length, start);
+    token->home_expand = start < token->raw_end && line[start] == '~';
+    token->quote = start < token->raw_end &&
+        (line[start] == '\'' || line[start] == '"') ? line[start] : '\0';
+    return true;
+}
+
+/* Decode the editable spelling, including an open quote. Leave words with
+ * live variable references alone: replacing one would change its meaning. */
+static bool decode_prefix(const char *word, usize length, char *prefix,
+                          usize capacity)
+{
+    char quote = '\0';
+    usize used = 0;
+
+    for (usize index = 0; index < length; index++) {
+        char value = word[index];
+
+        if (quote && value == quote) {
+            quote = '\0';
+            continue;
+        }
+        if (!quote && (value == '\'' || value == '"')) {
+            quote = value;
+            continue;
+        }
+        if (!quote && value == '\\') {
+            if (++index == length) return false;
+            value = word[index];
+        } else if (quote != '\'' && value == '$' && index + 1U < length) {
+            char next = ascii_lower(word[index + 1U]);
+            if (next == '_' || (next >= 'a' && next <= 'z')) return false;
+        }
+        if (used + 1U >= capacity) return false;
+        prefix[used++] = value;
+    }
+    prefix[used] = '\0';
+    return true;
 }
 
 static bool first_command(const char *line, usize length, char *name,
                           usize capacity, usize *out_start)
 {
     usize start = 0;
-    usize used = 0;
-    char quote = '\0';
-
-    if (!line || !name || capacity < 2U || !out_start) return false;
     while (start < length && (line[start] == ' ' || line[start] == '\t'))
         start++;
-    if (start == length) return false;
-    for (usize index = start; index < length; index++) {
-        char value = line[index];
-
-        if (quote) {
-            if (value == quote) quote = '\0';
-            else if (used + 1U < capacity) name[used++] = value;
-        } else if (value == '\'' || value == '"') {
-            quote = value;
-        } else if (is_separator(value)) {
-            break;
-        } else if (used + 1U < capacity) {
-            name[used++] = value;
-        } else {
-            return false;
-        }
-    }
-    if (!used || quote) return false;
-    name[used] = '\0';
+    usize end = word_end(line, length, start);
+    if (start == end || !decode_prefix(line + start, end - start, name,
+                                       capacity) || !name[0]) return false;
     *out_start = start;
-    return true;
-}
-
-static bool current_prefix(const mg_line_editor_t *editor,
-                           const completion_token_t *token,
-                           char *prefix, usize capacity)
-{
-    usize end;
-    usize length;
-
-    if (!editor || !token || !prefix || capacity == 0) return false;
-    end = editor->cursor < token->value_end ? editor->cursor :
-          token->value_end;
-    if (end < token->value_start) end = token->value_start;
-    length = end - token->value_start;
-    if (length >= capacity) return false;
-    memcpy(prefix, editor->buffer + token->value_start, length);
-    prefix[length] = '\0';
     return true;
 }
 
@@ -260,8 +242,6 @@ static bool collect_paths(const char *prefix, bool directories_only,
     COMMAND_PATH_AUTO char *directory_path = NULL;
     const char *slash = NULL;
     usize prefix_length;
-    usize directory_length = 0;
-    usize base_start = 0;
     bool home_prefix;
     mg_handle_t directory;
     mg_directory_entry_ex_t *batch;
@@ -275,20 +255,14 @@ static bool collect_paths(const char *prefix, bool directories_only,
         (prefix[1] == '\0' || prefix[1] == '/');
     if (!slash && home_prefix) {
         strcpy(directory_input, "~/");
-        directory_length = 2U;
-        base_start = 1U;
     } else if (slash) {
-        directory_length = (usize)(slash - prefix) + 1U;
+        usize directory_length = (usize)(slash - prefix) + 1U;
         if (directory_length >= sizeof(directory_input)) return false;
         memcpy(directory_input, prefix, directory_length);
         directory_input[directory_length] = '\0';
-        base_start = directory_length;
     } else {
         strcpy(directory_input, ".");
-        directory_length = 0;
-        base_start = 0;
     }
-    (void)directory_length;
     if (!command_expand_home_path_alloc(directory_input, home_prefix,
                                         &directory_path)) return false;
 
@@ -314,13 +288,7 @@ static bool collect_paths(const char *prefix, bool directories_only,
 
             if (directories_only && !is_directory) continue;
             bool candidate_valid = append_text(candidate, &used,
-                sizeof(candidate), home_prefix && !slash ? "~/" : "");
-            if (slash) {
-                candidate_valid = candidate_valid &&
-                    append_text(candidate, &used, sizeof(candidate), prefix);
-                candidate[base_start] = '\0';
-                used = base_start;
-            }
+                sizeof(candidate), (home_prefix || slash) ? directory_input : "");
             candidate_valid = candidate_valid && append_text(candidate, &used,
                 sizeof(candidate), batch[index].name);
             if (is_directory &&
@@ -616,6 +584,36 @@ static bool replace_editor_range(mg_line_editor_t *editor, usize first,
     return true;
 }
 
+static bool replace_completed_word(mg_line_editor_t *editor,
+                                   const completion_token_t *token,
+                                   const char *text)
+{
+    char replacement[SHOOT_LINE_CAPACITY];
+    char quote = token->quote;
+    usize used = 0;
+
+    /* Backslash is literal within quotes. Fall back to unquoted escapes if
+     * the preferred quote cannot express the candidate literally. */
+    if (quote && (strchr(text, quote) || (quote == '"' && strchr(text, '$'))))
+        quote = '\0';
+    if (quote) replacement[used++] = quote;
+    for (usize index = 0; text[index]; index++) {
+        char value = text[index];
+        bool escape = !quote &&
+            (strchr(" \t>'\"\\$*?[", value) ||
+             (index == 0U && ((value == '~' && !token->home_expand) ||
+                              (value == '/' && text[1] == '/'))));
+        usize needed = (escape ? 2U : 1U) + (quote ? 1U : 0U);
+        if (needed >= sizeof(replacement) - used) return false;
+        if (escape) replacement[used++] = '\\';
+        replacement[used++] = value;
+    }
+    if (quote) replacement[used++] = quote;
+    replacement[used] = '\0';
+    return replace_editor_range(editor, token->raw_start, token->raw_end,
+                                replacement);
+}
+
 static bool common_prefix(const completion_candidate_t *candidates, usize count,
                           bool case_sensitive, char *out, usize capacity)
 {
@@ -632,8 +630,17 @@ static bool common_prefix(const completion_candidate_t *candidates, usize count,
         length = current;
     }
     if (length >= capacity) length = capacity - 1U;
-    memcpy(out, candidates[0].text, length);
-    out[length] = '\0';
+    usize valid_length = 0;
+    while (valid_length < length) {
+        u32 codepoint;
+        usize consumed;
+        if (mg_utf8_decode_one((const u8 *)candidates[0].text + valid_length,
+                               length - valid_length, &codepoint,
+                               &consumed) != MG_UTF8_OK) break;
+        valid_length += consumed;
+    }
+    memcpy(out, candidates[0].text, valid_length);
+    out[valid_length] = '\0';
     return true;
 }
 
@@ -659,7 +666,6 @@ mg_result_t shell_complete_line(mg_line_editor_t *editor, void *context)
     usize count = 0;
     usize command_start = 0;
     usize prefix_length;
-    usize replace_end;
     bool command_token;
     bool case_sensitive;
     mg_terminal_capabilities_t terminal_capabilities = {0};
@@ -670,22 +676,27 @@ mg_result_t shell_complete_line(mg_line_editor_t *editor, void *context)
     case_sensitive = state->config.completion_case_sensitive;
     styled_output = terminal_get_capabilities(&terminal_capabilities) == MG_OK &&
         (terminal_capabilities.capabilities & MG_TERMINAL_CAP_STYLED_OUTPUT) != 0;
-    token_at(editor->buffer, editor->length, editor->cursor, &token);
-    if (!current_prefix(editor, &token, prefix, sizeof(prefix)))
+    if (editor->cursor > editor->length) return MG_ERR_BAD_ARGUMENT;
+    if (!token_at(editor->buffer, editor->length, editor->cursor, &token))
+        return MG_OK;
+    usize prefix_end = editor->cursor < token.raw_end ?
+        editor->cursor : token.raw_end;
+    const char *word = editor->buffer + token.raw_start;
+    if (!decode_prefix(word, token.raw_end - token.raw_start,
+                       prefix, sizeof(prefix)) ||
+        (prefix_end < token.raw_end &&
+         !decode_prefix(word, prefix_end - token.raw_start, prefix,
+                        sizeof(prefix))))
         return MG_OK;
     prefix_length = strlen(prefix);
-    replace_end = token.value_end;
-    if (replace_end < token.value_start) replace_end = token.value_start;
-    command_token = first_command(editor->buffer, editor->length,
-                                  command_name, sizeof(command_name),
-                                  &command_start) &&
-                   token.raw_start == command_start;
-
-    if (!command_token && first_command(editor->buffer, editor->length,
-                                        command_name, sizeof(command_name),
-                                        &command_start)) {
-        const shell_command_info_t *builtin = find_builtin(command_name);
-        if (builtin) kind = builtin->completion_kind;
+    command_token = false;
+    if (first_command(editor->buffer, editor->length, command_name,
+                      sizeof(command_name), &command_start)) {
+        command_token = token.raw_start == command_start;
+        if (!command_token) {
+            const shell_command_info_t *builtin = find_builtin(command_name);
+            if (builtin) kind = builtin->completion_kind;
+        }
     }
     if (command_token) kind = SHELL_COMPLETION_COMMAND;
     if (kind == SHELL_COMPLETION_NONE) {
@@ -710,8 +721,7 @@ mg_result_t shell_complete_line(mg_line_editor_t *editor, void *context)
         return MG_OK;
     }
     if (count == 1U) {
-        if (!replace_editor_range(editor, token.value_start, replace_end,
-                                  candidates[0].text)) {
+        if (!replace_completed_word(editor, &token, candidates[0].text)) {
             free(candidates);
             return MG_OK;
         }
@@ -722,8 +732,7 @@ mg_result_t shell_complete_line(mg_line_editor_t *editor, void *context)
     (void)common_prefix(candidates, count, case_sensitive, common,
                         sizeof(common));
     if (strlen(common) > prefix_length) {
-        if (replace_editor_range(editor, token.value_start, replace_end,
-                                 common))
+        if (replace_completed_word(editor, &token, common))
             remember_completion(state, editor, true);
         free(candidates);
         return MG_OK;

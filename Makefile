@@ -1525,7 +1525,7 @@ test-shoot:
 		tests/userspace/shoot_language_test.c \
 		$(HOST_TEST_DIR)/mangrove-shoot-language-test.o \
 		$(HOST_TEST_DIR)/mangrove-shoot-script-test.o userspace/shoot/shell.c \
-		userspace/shoot/builtin.c userspace/common/path.c \
+		userspace/shoot/builtin.c userspace/shoot/completion.c userspace/common/path.c \
 		userspace/common/cli_options.c \
 		userspace/say/escape.c \
 		libc/src/utf8.c \

@@ -94,6 +94,11 @@ word segmentation.
 
 Tab completion uses an overlay that is temporary display state; it is not
 written into terminal scrollback.
+Completed paths are inserted as one shell word with quoting or escaping as
+needed. Spaces and wildcard characters in a selected filename remain literal.
+An unquoted `~/` still refers to the home directory, and quoted or escaped
+leading tildes still refer to literal paths. Common prefixes end at a UTF-8
+scalar boundary. Completion leaves live variable references in place.
 
 The line editor accepts valid UTF-8 key-event text and drops malformed cooked
 byte sequences. Its display model counts one terminal cell per Unicode scalar.
