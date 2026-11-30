@@ -236,12 +236,15 @@ else
 endif
 
 ifeq ($(UNAME),Linux)
+ifneq ($(filter run run-usb fresh-run diagnose-reed-input,$(MAKECMDGOALS)),)
 QEMU_RESOLUTION ?= $(shell python3 scripts/qemu_display.py --resolution)
-QEMU_DISPLAY_DEVICE_ARGS := $(shell python3 scripts/qemu_display.py --device-args "$(QEMU_RESOLUTION)" 2>/dev/null || echo invalid)
+QEMU_INTERACTIVE_RESOLUTION := $(QEMU_RESOLUTION)
+QEMU_DISPLAY_DEVICE_ARGS := $(shell python3 scripts/qemu_display.py --device-args '$(subst ','"'"',$(QEMU_INTERACTIVE_RESOLUTION))' 2>/dev/null || echo invalid)
 ifeq ($(QEMU_DISPLAY_DEVICE_ARGS),invalid)
-$(error Invalid QEMU_RESOLUTION '$(QEMU_RESOLUTION)'. Use WIDTHxHEIGHT from 100x100 through 8192x8192.)
+$(error Invalid QEMU_RESOLUTION '$(QEMU_INTERACTIVE_RESOLUTION)'. Use WIDTHxHEIGHT from 100x100 through 8192x8192.)
 endif
-QEMU_DISPLAY_OVERRIDE_ARGS := -fw_cfg name=opt/mangrove/gop-resolution,string=$(QEMU_RESOLUTION)
+QEMU_DISPLAY_OVERRIDE_ARGS := -fw_cfg name=opt/mangrove/gop-resolution,string=$(QEMU_INTERACTIVE_RESOLUTION)
+endif
 endif
 
 QEMU_PLATFORM_ARGS = -accel $(QEMU_ACCEL) -cpu $(QEMU_CPU)
@@ -1141,7 +1144,7 @@ test-guest-boot-diagnostics:
 
 .PHONY: test-qemu-display
 test-qemu-display:
-	PYTHONPATH=scripts python3 tests/development/qemu_display_test.py
+	PYTHONPATH=scripts python3 tests/development/qemu_display_test.py "$(MAKE)"
 	@mkdir -p $(HOST_TEST_DIR)
 	$(HOST_CC_COMMAND) -std=c11 -Wall -Wextra -Werror -Wno-unused-variable \
 		-fsanitize=address,undefined -fno-sanitize-recover=all \

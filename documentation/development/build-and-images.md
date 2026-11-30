@@ -283,8 +283,10 @@ detection is unavailable, the launcher uses `1920x1080`. Set
 `QEMU_RESOLUTION=1600x900 make run`. The launcher supplies that mode both to
 QEMU's VGA device and as an optional firmware-config request, so the UEFI
 loader selects the matching GOP framebuffer mode. Without the request, the
-loader keeps its normal GOP selection behavior. Automated guest runners use
-fixed resolution requests and do not read host display geometry. Windows and
+loader keeps its normal GOP selection behavior. Resolution detection and override
+validation run for `run`, `fresh-run`, the `run-usb` alias, and
+`diagnose-reed-input`. Other Make goals and automated guest runners are
+independent of `QEMU_RESOLUTION` and host display detection. Windows and
 macOS launch configuration is unchanged.
 
 The defaults for `make run` and the native guest runners are KVM on Linux,
