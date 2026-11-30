@@ -129,9 +129,21 @@ concurrent replacement, cancellation, empty/absent text, and unsupported MIME.
 USB events then drive copy/cut/undo in one Reed process and paste/undo/redo/save/
 reopen in another. Framebuffer glyph observations, exact stopped-image file
 bytes, child status checks, clean shutdown and an independent MGFS check are
-separate evidence. Physical keyboards, physical hardware, native multi-session
-logout, daemon restart and actual native PMM exhaustion are not qualified by
-this workflow; controlled host tests cover their policy/failure boundaries.
+separate evidence.
+
+The focused `--sessions` workflow uses an independent native client to discover
+the MIME type, size and generation of text copied by Reed. It verifies exact
+bytes in both directions after each publishing process exits. Two manual logins
+to the same account exercise different authenticated session IDs. The second
+session starts empty, rejects the retired session's read and uncommitted upload
+tokens, and publishes a later generation. A host fixture also exercises two
+active sessions for one UID, rejects requests from an ENDING session before
+collection, and checks that collection releases the retired session's clipboard
+storage and transfer state. Native console logins are sequential. See the
+[test procedures](../development/tests.md#clipboard-service-and-editor-integration).
+
+Physical keyboards, native daemon restart, and actual native PMM exhaustion
+are outside these guest workflows.
 
 In one bounded 512 MiB two-vCPU KVM run, the 8 MiB publisher's process start,
 upload and exit took 1,080 ms; the subsequent read and byte verification in a

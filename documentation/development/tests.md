@@ -2318,8 +2318,9 @@ secondary-volume QEMU workflow rather than a runtime-specific guest harness.
 
 `make test-clipboard` runs production daemon/client host regressions, including
 an 8 MiB transfer, UTF-8 chunk boundaries, atomic replacement, immutable read
-pins, session/PID isolation, cancellation, expiry, restart, queue/table resource
-limits and allocation/transport failure. It is included in the MTS host profile.
+pins, session/PID isolation, same-UID session separation and retirement,
+cancellation, expiry, restart, queue/table resource limits and
+allocation/transport failure. It is included in the MTS host profile.
 `make test-reed` also checks clipboard edits and all prepared-edit allocation
 boundaries. ASan/UBSan run with leak detection disabled.
 
@@ -2330,6 +2331,19 @@ build storage and `GUEST_CLIPBOARD_OUTPUT` must name a new retained evidence
 directory. The [clipboard contract](../architecture/clipboard.md) describes the
 native workload and remaining qualification limits. The optional `cliptest`
 binary is not installed in normal images.
+
+For the focused format-discovery, Reed/client interop, and logout workflow:
+
+```sh
+make -j4 binaries cliptest mkmgfs mgfsck
+python3 tests/guest/guest_clipboard_test.py --build-dir build --sessions
+```
+
+The runner checks both directions of transfer against exact bytes on the
+stopped image, then reports authenticated session IDs, clipboard generations,
+and the outcome of stale read and upload replay. The session case uses manual
+logins through the normal login frontend. Use `--accel` and `--ovmf-code` /
+`--ovmf-vars` to select an explicit QEMU backend or firmware pair.
 
 ### Large safe files and Reed documents
 

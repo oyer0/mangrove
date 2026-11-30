@@ -11,6 +11,7 @@
 
 static clip_state_t state;
 static u64 now, active_sessions = 6, calls, mapped_bytes, peak_bytes, wire_bytes;
+static bool session_one_ending;
 static mg_ipc_requester_t caller = {.pid = 10, .uid = 100, .session_id = 1};
 static mg_handle_t incarnation = 1;
 static int fail_map_after = -1, fail_malloc_after = -1, fail_ipc_after = -1;
@@ -38,8 +39,9 @@ mg_result_t memory_unmap(void *address) {
 }
 mg_result_t session_query(mg_session_id_t id, mg_session_status_t *status) {
     if (id > 2 || !(active_sessions & (1ULL << id))) return MG_ERR_NOT_FOUND;
-    *status = (mg_session_status_t){.id = id, .uid = id == 1 ? 100 : 200,
-                                   .state = MG_SESSION_STATE_ACTIVE};
+    *status = (mg_session_status_t){.id = id, .uid = 100,
+        .state = id == 1 && session_one_ending ? MG_SESSION_STATE_ENDING :
+                                                MG_SESSION_STATE_ACTIVE};
     return MG_OK;
 }
 mg_result_t service_lookup(const char *name, mg_handle_t *endpoint) {
@@ -78,6 +80,7 @@ static void reset(void) {
     assert(clip_collect(&state, now, 100000));
     assert(!mapped_bytes);
     clip_init(&state, 64U * 1024U * 1024U);
+    session_one_ending = false;
     active_sessions = 6; caller = (mg_ipc_requester_t){.pid=10,.uid=100,.session_id=1};
 }
 static void test_atomic_and_sessions(void) {
@@ -99,7 +102,7 @@ static void test_atomic_and_sessions(void) {
     caller.pid = 11; /* source process no longer participates */
     expect_text("new",3);
     assert(clipboard_read_begin("image/png",&read)==MG_ERR_UNSUPPORTED);
-    caller.session_id=2;caller.uid=200;
+    caller.session_id=2;
     assert(clipboard_get_text(100,(char **)&(char *){0},&length)==MG_ERR_NOT_FOUND);
     assert(clipboard_set_text("other",5)==MG_OK);
     caller.session_id=1;caller.uid=100;expect_text("new",3);
@@ -115,6 +118,61 @@ static void test_atomic_and_sessions(void) {
     assert(clipboard_query(&(mg_clipboard_info_t){0})==MG_ERR_NOT_FOUND);
     reset();
 }
+
+static void test_same_user_retirement(void)
+{
+    mg_clipboard_info_t first, second, info;
+    mg_clipboard_transfer_t reader, writer;
+    char byte;
+    usize got;
+
+    assert(clipboard_set_text("first", 5) == MG_OK);
+    assert(clipboard_query_format(0, &first) == MG_OK);
+    assert(first.size == 5 && first.formats == 1 && first.generation != 0);
+    assert(!strcmp(first.format, MG_CLIPBOARD_TEXT));
+    assert(clipboard_query_format(1, &info) == MG_ERR_NOT_FOUND);
+    assert(clipboard_read_begin(first.format, &reader) == MG_OK);
+    assert(clipboard_publish_begin(first.format, 7, &writer) == MG_OK);
+    assert(clipboard_write(&writer, "pending", 7) == MG_OK);
+
+    /* Keep the PID and UID fixed in the adapter to isolate the session check. */
+    caller.session_id = 2;
+    assert(clipboard_query_format(0, &info) == MG_ERR_NOT_FOUND);
+    assert(clipboard_read(&reader, &byte, 1, &got) == MG_ERR_STALE_GENERATION);
+    assert(got == 0 && reader.offset == 0);
+    mg_clipboard_transfer_t replay = writer;
+    assert(clipboard_publish_commit(&replay) == MG_ERR_STALE_GENERATION);
+    caller.pid = 20;
+    assert(clipboard_set_text("second", 6) == MG_OK);
+    assert(clipboard_query_format(0, &second) == MG_OK);
+    assert(second.size == 6 && second.formats == 1 &&
+           second.generation > first.generation &&
+           !strcmp(second.format, first.format));
+    caller.session_id = 1;
+    assert(clipboard_query(&info) == MG_OK && info.generation == first.generation);
+    expect_text("first", 5);
+    assert(mapped_bytes == 3U * CLIPD_BLOCK_BYTES);
+
+    /* ENDING is still queryable by clipd. Test rejection before collection,
+     * then confirm that the old item, read pin, and staged upload are gone. */
+    caller.pid = 10;
+    session_one_ending = true;
+    assert(clipboard_query(&info) == MG_ERR_ACCESS_DENIED);
+    assert(clipboard_read(&reader, &byte, 1, &got) == MG_ERR_ACCESS_DENIED);
+    replay = writer;
+    assert(clipboard_publish_commit(&replay) == MG_ERR_ACCESS_DENIED);
+    assert(clip_collect(&state, now, CLIPD_TRANSFERS));
+    assert(mapped_bytes == CLIPD_BLOCK_BYTES);
+    active_sessions &= ~(1ULL << 1);
+    assert(clipboard_query(&info) == MG_ERR_ACCESS_DENIED);
+    assert(clipboard_transfer_close(&reader) == MG_ERR_ACCESS_DENIED);
+    assert(clipboard_transfer_close(&writer) == MG_ERR_ACCESS_DENIED);
+    caller.session_id = 2;
+    assert(clipboard_query(&info) == MG_OK && info.generation == second.generation);
+    expect_text("second", 6);
+    reset();
+}
+
 static void test_failures(void) {
     assert(clipboard_set_text("saved",5)==MG_OK);
     mg_clipboard_transfer_t transfer;
@@ -244,6 +302,7 @@ static void test_large(void) {
 }
 int main(void) {
     clip_init(&state,64U*1024U*1024U);
-    test_atomic_and_sessions();test_failures();test_capacity_and_protocol();test_large();
+    test_atomic_and_sessions();test_same_user_retirement();
+    test_failures();test_capacity_and_protocol();test_large();
     puts("clipboard: atomic items, pinned reads, session isolation, UTF-8, expiry, restart and allocation recovery passed");
 }

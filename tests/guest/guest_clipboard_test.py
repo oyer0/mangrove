@@ -22,6 +22,7 @@ import guest_mgfs_test as guest
 import guest_secondary_test as secondary
 
 SOURCE = 'hello clipboard 🌱\nsecond line\n'.encode()
+CLIENT_TEXT = 'native client 🌱\nsecond row\tend'.encode()
 SEARCH_SOURCE = b'needle first line\nmiddle line\nneedle second line\n'
 
 
@@ -40,7 +41,10 @@ def png(ppm, destination):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--large', action='store_true', help='exercise 8 MiB Reed documents and cross-editor clipboard edits')
+    workload = parser.add_mutually_exclusive_group()
+    workload.add_argument('--large', action='store_true', help='exercise 8 MiB Reed documents and cross-editor clipboard edits')
+    workload.add_argument('--sessions', action='store_true',
+                          help='exercise Reed/client interop and same-user logout and login')
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--accel', choices=('kvm','tcg','whpx','hvf'))
@@ -67,19 +71,22 @@ def main():
               'kernel_sha256':guest.digest(build/'Mangrove/pith.elf'),
               'payload_sha256':{name:guest.digest(build/name/(name+'.elf'))
                   for name in ('clipd','cliptest','reed','shoot')},
-              'actions':[], 'observations':[], 'large_documents':args.large}
+              'actions':[], 'observations':[], 'large_documents':args.large,
+              'session_workflow':args.sessions}
     process = qmp = None
     try:
-        disk = guest.create_disk(work,build,'0123456789abcdef',power_history_smoke=True)
+        disk = guest.create_disk(work,build,'0123456789abcdef',power_history_smoke=True,
+                                 manual_login=args.sessions)
         workspace.set_failure_media(disk)
         image = bytearray((work/'initial-root.img').read_bytes())
         guest.install(image,2,'cliptest',(build/'cliptest/cliptest.elf').read_bytes())
         secondary.install(image,6,'clip-source.txt',source,owner=1000,permissions=3)
         secondary.install(image,6,'clip-target.txt',b'TARGET\n',owner=1000,permissions=3)
-        secondary.install(image,6,'search-next.txt',SEARCH_SOURCE,
-                          owner=1000,permissions=3)
-        secondary.install(image,6,'search-prev.txt',SEARCH_SOURCE,
-                          owner=1000,permissions=3)
+        if not args.sessions:
+            secondary.install(image,6,'search-next.txt',SEARCH_SOURCE,
+                              owner=1000,permissions=3)
+            secondary.install(image,6,'search-prev.txt',SEARCH_SOURCE,
+                              owner=1000,permissions=3)
         (work/'initial-root.img').write_bytes(image)
         guest.check_image(build,work/'initial-root.img',work/'prepared-check.log')
         with disk.open('r+b') as stream: stream.seek(guest.ROOT_OFFSET);stream.write(image)
@@ -135,6 +142,8 @@ def main():
                 expected=(prompt+' '+text[:index]).rstrip()
                 wait(lambda t:t.rstrip().splitlines()[-1:]==[expected])
                 key({'/':'slash',' ':'spc','.':'dot','-':'minus','>':'shift-dot'}.get(char,char))
+            wait(lambda t:t.rstrip().splitlines()[-1:]==[prompt+' '+text],
+                 'complete command echo for ' + text)
             key('ret')
             if complete:wait(at_prompt,timeout=180,
                              description='Shoot prompt after command')
@@ -142,39 +151,66 @@ def main():
             key('slash')
             for char in text:key(char)
             key('ret')
-        wait(at_prompt,timeout=90,description='initial Shoot prompt')
-        command('/bin/cliptest suite > /temp/cliptest.log')
-        capture('suite-returned',at_prompt)
+
+        def login():
+            wait(lambda t:t.rstrip().endswith('Username:'), 'username prompt', timeout=90)
+            for char in 'developer': key(char)
+            wait(lambda t:t.rstrip().endswith('Username: developer'), 'username echo')
+            key('ret')
+            wait(lambda t:t.rstrip().endswith('Password:'), 'password prompt')
+            for char in 'mangrove': key(char)
+            wait(lambda t:t.rstrip().endswith('Password: ********'), 'masked password echo')
+            key('ret')
+            wait(at_prompt, 'Shoot prompt after authentication')
+
+        if args.sessions:
+            login()
+        else:
+            wait(at_prompt,timeout=90,description='initial Shoot prompt')
+            command('/bin/cliptest suite > /temp/cliptest.log')
+            capture('suite-returned',at_prompt)
         command('reed /temp/clip-source.txt',False)
         if args.large:
             wait(lambda t:'NORMAL' in t and '/temp/clip-source.txt' in t);key('g')
         capture('source-open',lambda t:'hello clipboard' in t and 'NORMAL' in t)
         key('alt-s');capture('source-selection',lambda t:'SELECT-CHAR' in t)
         key('c');capture('source-copy',lambda t:'Copied to clipboard.' in t)
-        key('alt-s');key('x');capture('source-cut',lambda t:'Cut to clipboard.' in t and 'hello clipboard' not in t)
-        key('u')
-        if args.large:
-            wait(lambda t:'NORMAL' in t and 'Opened.' not in t);key('g')
-        capture('source-undo',lambda t:'hello clipboard' in t and 'NORMAL' in t)
+        if not args.sessions:
+            key('alt-s');key('x');capture('source-cut',lambda t:'Cut to clipboard.' in t and 'hello clipboard' not in t)
+            key('u')
+            if args.large:
+                wait(lambda t:'NORMAL' in t and 'Opened.' not in t);key('g')
+            capture('source-undo',lambda t:'hello clipboard' in t and 'NORMAL' in t)
         editor_command('q');wait(at_prompt)
+        if args.sessions:
+            command('/bin/cliptest exchange > /temp/clip-exchange.log')
         command('reed /temp/clip-target.txt',False)
         capture('target-open',lambda t:'TARGET' in t and 'NORMAL' in t)
         key('alt-s');key('v')
         if args.large:
             wait(lambda t:'Pasted from clipboard.' in t);key('g')
-        capture('target-paste',lambda t:'hello clipboard' in t and 'Pasted from clipboard.' in t)
-        key('u');capture('target-undo',lambda t:'TARGET' in t and 'hello clipboard' not in t)
-        key('shift-u')
-        if args.large:
-            wait(lambda t:'NORMAL' in t and 'TARGET' not in t);key('g')
-        capture('target-redo',lambda t:'hello clipboard' in t and 'TARGET' not in t)
+        pasted = 'native client' if args.sessions else 'hello clipboard'
+        capture('target-paste',lambda t:pasted in t and 'Pasted from clipboard.' in t)
+        if not args.sessions:
+            key('u');capture('target-undo',lambda t:'TARGET' in t and 'hello clipboard' not in t)
+            key('shift-u')
+            if args.large:
+                wait(lambda t:'NORMAL' in t and 'TARGET' not in t);key('g')
+            capture('target-redo',lambda t:'hello clipboard' in t and 'TARGET' not in t)
         editor_command('s');capture('target-saved',lambda t:'Saved' in t)
         editor_command('q');wait(at_prompt)
-        command('reed /temp/clip-target.txt',False)
-        if args.large:
-            wait(lambda t:'NORMAL' in t and '/temp/clip-target.txt' in t);key('g')
-        capture('target-reopened',lambda t:'hello clipboard' in t and 'NORMAL' in t)
-        editor_command('q');wait(at_prompt)
+        if args.sessions:
+            command('/bin/cliptest prepare > /temp/clip-prepare.log')
+            command('exit',False)
+            capture('logged-out',lambda t:t.strip()=='Username:')
+            login()
+            command('/bin/cliptest relogin > /temp/clip-relogin.log')
+        else:
+            command('reed /temp/clip-target.txt',False)
+            if args.large:
+                wait(lambda t:'NORMAL' in t and '/temp/clip-target.txt' in t);key('g')
+            capture('target-reopened',lambda t:'hello clipboard' in t and 'NORMAL' in t)
+            editor_command('q');wait(at_prompt)
 
         def open_search_file(name):
             command('reed /temp/' + name,False)
@@ -195,42 +231,43 @@ def main():
             return wait(lambda t:'SEARCH' in t and 'Find:' not in t,
                         'accepted query in Search mode')
 
-        open_search_file('search-next.txt')
-        enter_search('needlx',edit_query=True)
-        key('n')
-        key('n')
-        key('esc')
-        wait(lambda t:'NORMAL' in t and 'Find:' not in t,
-             'Escape exits Search mode')
-        key('i')
-        wait(lambda t:'INSERT' in t,'ordinary Insert input after Search')
-        key('shift-x')
-        wait(lambda t:'needleX second line' in t and 'INSERT' in t,
-             'ordinary text input after Search')
-        key('esc')
-        editor_command('s')
-        capture('search-next-saved',
-                lambda t:'Saved opened file.' in t and 'NORMAL' in t)
-        editor_command('q');wait(at_prompt)
+        if not args.sessions:
+            open_search_file('search-next.txt')
+            enter_search('needlx',edit_query=True)
+            key('n')
+            key('n')
+            key('esc')
+            wait(lambda t:'NORMAL' in t and 'Find:' not in t,
+                 'Escape exits Search mode')
+            key('i')
+            wait(lambda t:'INSERT' in t,'ordinary Insert input after Search')
+            key('shift-x')
+            wait(lambda t:'needleX second line' in t and 'INSERT' in t,
+                 'ordinary text input after Search')
+            key('esc')
+            editor_command('s')
+            capture('search-next-saved',
+                    lambda t:'Saved opened file.' in t and 'NORMAL' in t)
+            editor_command('q');wait(at_prompt)
 
-        open_search_file('search-prev.txt')
-        enter_search('needle')
-        key('n')
-        key('b')
-        key('b')
-        key('esc')
-        wait(lambda t:'NORMAL' in t and 'Find:' not in t,
-             'Search mode exits after reverse navigation')
-        key('i')
-        wait(lambda t:'INSERT' in t,'ordinary editing after reverse search')
-        key('shift-y')
-        wait(lambda t:'needleY first line' in t and 'INSERT' in t,
-             'ordinary editing at previous match')
-        key('esc')
-        editor_command('s')
-        capture('search-prev-saved',
-                lambda t:'Saved opened file.' in t and 'NORMAL' in t)
-        editor_command('q');wait(at_prompt)
+            open_search_file('search-prev.txt')
+            enter_search('needle')
+            key('n')
+            key('b')
+            key('b')
+            key('esc')
+            wait(lambda t:'NORMAL' in t and 'Find:' not in t,
+                 'Search mode exits after reverse navigation')
+            key('i')
+            wait(lambda t:'INSERT' in t,'ordinary editing after reverse search')
+            key('shift-y')
+            wait(lambda t:'needleY first line' in t and 'INSERT' in t,
+                 'ordinary editing at previous match')
+            key('esc')
+            editor_command('s')
+            capture('search-prev-saved',
+                    lambda t:'Saved opened file.' in t and 'NORMAL' in t)
+            editor_command('q');wait(at_prompt)
 
         command('say clipboard-restored')
         capture('shoot-restored',lambda t:at_prompt(t) and 'clipboard-restored' in t)
@@ -246,35 +283,49 @@ def main():
             stream.seek(guest.ROOT_OFFSET);image=stream.read(guest.PART_BYTES)
         stopped=work/'stopped-root.img';stopped.write_bytes(image)
         guest.check_image(build,stopped,work/'stopped-check.log')
-        result=guest.payload(image,guest.find(image,'/temp/cliptest.log')[1]).decode()
-        (work/'cliptest.log').write_text(result)
-        if 'cliptest: PASS publisher-exit, 8-MiB' not in result or 'FAIL' in result:
-            raise ValueError('native clipboard suite failed: '+result)
-        for name in ('source','target'):
-            actual=guest.payload(image,guest.find(image,f'/temp/clip-{name}.txt')[1])
-            # Select All copies editable bytes; the target retains its own
-            # final-newline setting. The source may deliberately lack one.
-            expected = source if name == 'source' or source.endswith(b'\n') else source + b'\n'
-            if actual!=expected:raise ValueError(f'{name}: saved bytes differ from its final-newline contract')
-        expected_search = {
-            'search-next.txt': SEARCH_SOURCE.replace(
-                b'needle second',b'needleX second'),
-            'search-prev.txt': SEARCH_SOURCE.replace(
-                b'needle first',b'needleY first'),
-        }
-        for name, expected in expected_search.items():
-            actual = guest.payload(image,guest.find(image,'/temp/'+name)[1])
+        def root_bytes(name):
+            return guest.payload(image, guest.find(image, '/temp/' + name)[1])
+
+        def check_log(name, marker):
+            result = root_bytes(name).decode()
+            (work / name).write_text(result)
+            if not any(line.startswith(marker) for line in result.splitlines()) or 'FAIL' in result:
+                raise ValueError(f'native clipboard check failed in {name}: {result}')
+            return result
+
+        def check_bytes(name, expected):
+            actual = root_bytes(name)
             if actual != expected:
-                raise ValueError(f'Reed search navigation produced incorrect edit in {name}: '
-                                 f'{actual!r}')
-        report.update(status='PASS',native_suite=result,source_bytes=len(source),
-            saved_bytes=len(source) + (0 if source.endswith(b'\n') else 1),
-            source_sha256=hashlib.sha256(source).hexdigest(),
-            saved_sha256=hashlib.sha256(source if source.endswith(b'\n') else source+b'\n').hexdigest(),
-            reed_search='PASS: query edit, n/b navigation, boundaries, Escape and normal input',
-            search_files_sha256={name:hashlib.sha256(data).hexdigest()
-                                 for name,data in expected_search.items()},
-            smp=guest.inspect_smp_boot(disk,2),independent_mgfs='PASS')
+                raise ValueError(f'{name}: expected {len(expected)} bytes with SHA-256 '
+                                 f'{hashlib.sha256(expected).hexdigest()}, got {len(actual)} '
+                                 f'with SHA-256 {hashlib.sha256(actual).hexdigest()}')
+            return hashlib.sha256(actual).hexdigest()
+
+        # Reed copies editable bytes and retains the target's final-newline policy.
+        if args.sessions:
+            logs = {name: check_log(f'clip-{name}.log', f'cliptest: PASS {marker}')
+                    for name, marker in (('exchange', 'exchange'),
+                                         ('prepare', 'prepared logout'),
+                                         ('relogin', 'relogin'))}
+            report.update(native_checks=logs,
+                          reed_to_client_sha256=check_bytes('clip-from-reed.txt',
+                                                            source.removesuffix(b'\n')),
+                          client_to_reed_sha256=check_bytes('clip-target.txt', CLIENT_TEXT+b'\n'))
+            check_bytes('clip-source.txt', source)
+        else:
+            result = check_log('cliptest.log', 'cliptest: PASS publisher-exit, 8-MiB')
+            saved = source if source.endswith(b'\n') else source + b'\n'
+            expected_search = {
+                'search-next.txt': SEARCH_SOURCE.replace(b'needle second',b'needleX second'),
+                'search-prev.txt': SEARCH_SOURCE.replace(b'needle first',b'needleY first'),
+            }
+            report.update(native_suite=result, source_bytes=len(source), saved_bytes=len(saved),
+                          source_sha256=check_bytes('clip-source.txt', source),
+                          saved_sha256=check_bytes('clip-target.txt', saved),
+                          reed_search='PASS: query edit, n/b navigation, boundaries, Escape and normal input',
+                          search_files_sha256={name:check_bytes(name, data)
+                                               for name,data in expected_search.items()})
+        report.update(status='PASS', smp=guest.inspect_smp_boot(disk,2),independent_mgfs='PASS')
     except Exception as error:
         report['status']='FAIL';report['error']=str(error)
     finally:
