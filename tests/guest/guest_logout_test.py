@@ -257,14 +257,12 @@ def boot_logout(folder, disk, args):
                 b'\n', 3)
             framebuffer_width, framebuffer_height = map(
                 int, dimensions.split())
-            last_visible_fill = None
             for index in range(1, scroll_fill_limit(
                     framebuffer_width, framebuffer_height) + 1):
                 token = f'priorsessionfill{index:02d}'
                 run_say(token)
                 visible = capture()
                 if 'priorsessionmarker' not in visible:
-                    last_visible_fill = token
                     save_capture('session-output-after-scroll', visible)
                     break
             else:
@@ -281,41 +279,45 @@ def boot_logout(folder, disk, args):
             wait_for(lambda text: text.rstrip().endswith('developer ~:'),
                      'Alt+PageDown to restore live Shoot output')
 
-            # Clearing the live viewport must retain the rows that were just
-            # visible, while leaving older retained output reachable farther
-            # back in the same ring.
+            # Erase the live cells and check separately that already retained
+            # history survives. Erase does not place the live page in history.
+            run_say('liveerasemarker')
             send_line('clear', 'clear')
             cleared = wait_for(lambda text: text.rstrip().endswith('developer ~:'),
                                'clear command and next prompt',
                                'after-clear-live')
-            if last_visible_fill in cleared:
+            if 'liveerasemarker' in cleared:
                 raise AssertionError('clear left the old live page visible')
-            qmp_key(qmp, 'pgup')
-            wait_for(lambda text: last_visible_fill in text,
-                     'Page Up to recover the just-cleared live page',
-                     'scrollback-after-clear')
             qmp_key(qmp, 'alt-pgup')
-            wait_for(lambda text: 'priorsessionmarker' in text,
-                     'older history remains available after clear')
+            retained = wait_for(lambda text: 'priorsessionmarker' in text,
+                                'older history remains available after clear',
+                                'scrollback-after-clear')
+            if 'liveerasemarker' in retained:
+                raise AssertionError('erase added the live marker to history')
             qmp_key(qmp, 'alt-pgdn')
             wait_for(lambda text: text.rstrip().endswith('developer ~:'),
                      'return live after clear-history check')
 
-            # Ctrl+L uses the same clear plus explicit home sequence before
-            # redrawing the current input. That input page also remains in
-            # scrollback and does not cause the command to execute.
+            # Ctrl+L erases the display and redraws the pending input only.
+            run_say('ctrlldiscardmarker')
             type_text(qmp, 'partialclear')
             wait_for(lambda text: text.rstrip().endswith('partialclear'),
                      'partially typed line before Ctrl+L')
             qmp_key(qmp, 'ctrl-l')
-            wait_for(lambda text: text.rstrip().endswith('partialclear'),
+            wait_for(lambda text: text.rstrip().endswith('partialclear') and
+                     'ctrlldiscardmarker' not in text,
                      'prompt redraw after Ctrl+L')
-            qmp_key(qmp, 'pgup')
-            wait_for(lambda text: 'partialclear' in text,
-                     'Page Up to recover the pre-Ctrl+L screen',
-                     'scrollback-after-ctrl-l')
+            qmp_key(qmp, 'alt-pgup')
+            history = wait_for(lambda text: 'priorsessionmarker' in text,
+                               'retained history after Ctrl+L',
+                               'scrollback-after-ctrl-l')
+            # A short history page can overlap the first live row containing
+            # the redrawn input. The erased output witness cannot reappear.
+            if 'ctrlldiscardmarker' in history:
+                raise AssertionError('Ctrl+L appended the erased page to history')
             qmp_key(qmp, 'alt-pgdn')
-            wait_for(lambda text: text.rstrip().endswith('partialclear'),
+            wait_for(lambda text: text.rstrip().endswith('partialclear') and
+                     'priorsessionmarker' not in text,
                      'return live after Ctrl+L scrollback check')
             qmp_key(qmp, 'ctrl-c')
             wait_for(lambda text: text.rstrip().endswith('developer ~:'),
@@ -363,8 +365,8 @@ def boot_logout(folder, disk, args):
                 'empty_ctrl_d': True, 'nonzero_shell_exit': True,
                 'scroll_before_session_exit': True,
                 'scrollback_reaches_prior_session_output': True,
-                'clear_preserves_live_and_older_history': True,
-                'ctrl_l_preserves_visible_input_page': True,
+                'clear_erases_live_and_preserves_history': True,
+                'ctrl_l_preserves_pending_input_and_history': True,
                 'scrollback_session_isolation': True,
                 'framebuffer_clean_after_each_session': True,
                 'framebuffer_checks': framebuffer_checks,
