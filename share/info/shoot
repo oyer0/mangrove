@@ -46,10 +46,11 @@ support file existence, string equality, and signed integer comparisons.
 Blocks are checked before execution. A later command failure can follow
 earlier completed commands; the script then stops with a failure status.
 
-One stdout redirection may be attached to a command:
+One stdout redirection may appear in a command, including before its name:
 
     command arguments > PATH
     command arguments >> PATH
+    > PATH command arguments
 
 `>` creates or truncates a regular file. `>>` creates a missing file or
 appends. There is no input redirection, stderr redirection, pipeline,

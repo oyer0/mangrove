@@ -125,13 +125,15 @@ native process argument interface, preserving empty arguments and quote
 characters that were ordinary text inside another quote style. They are not
 inherited as an environment.
 
-One output redirection may appear in a command:
+One output redirection may appear in a command, including before its name:
 
 ```text
 command arguments > PATH
 command arguments >> PATH
+> PATH command arguments
 ```
 
+The same quoting and home expansion rules apply to `PATH` in each position.
 `>` creates a missing file or truncates an existing regular file before
 launch. `>>` creates a missing file or seeks an existing file to its end.
 Only standard output is redirected. For an external command, Shoot passes the

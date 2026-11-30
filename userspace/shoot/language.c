@@ -344,8 +344,7 @@ shell_parse_result_t shell_parse_command(shell_state_t *state,
 
         usize word_start = command->storage_length;
         bool home_expand = false;
-        if (!parse_word(state, &cursor, command, &word,
-                        name_seen ? &home_expand : &output_home_expand,
+        if (!parse_word(state, &cursor, command, &word, &home_expand,
                         false, name_seen))
             return command->allocation_failed ? SHELL_PARSE_NO_MEMORY :
                 SHELL_PARSE_INVALID_SYNTAX;

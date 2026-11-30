@@ -1212,6 +1212,20 @@ static void test_home_expansion(shell_state_t *state)
     strcpy(mock_home, "/home/developer");
 }
 
+static void test_leading_redirection(shell_state_t *state)
+{
+    directory_create_mock("/home/developer/~");
+    reset_observations();
+    assert(shell_execute_line(state, "> ~/leading.txt say first", NULL, 0, false));
+    assert(shell_execute_line(state, ">> ~/leading.txt say second", NULL, 0, false));
+    mock_file_t *file = file_find("/home/developer/leading.txt");
+    assert(file && file->length == strlen("first\nsecond\n") &&
+           !memcmp(file->contents, "first\nsecond\n", file->length));
+    assert(!file_find("/home/developer/~/leading.txt"));
+    assert(shell_execute_line(state, "> '~/leading.txt' say literal", NULL, 0, false));
+    assert(file_find("/home/developer/~/leading.txt"));
+}
+
 static void complete_and_execute(shell_state_t *state, const char *line,
                                  const char *argument)
 {
@@ -2126,6 +2140,7 @@ int main(void)
     test_completion_words(&state);
     test_completion_scalar_prefix(&state);
     test_completion_preserves_command_syntax(&state);
+    test_leading_redirection(&state);
     test_pathname_expansion(&state);
     test_large_globs_and_deletion(&state);
     test_external_argv_redirection_and_failure(&state);
