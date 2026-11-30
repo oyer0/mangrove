@@ -48,6 +48,7 @@ headers = '\n'.join(header(n) for n in ('xhci_trb.h', 'xhci_context.h', 'xhci.h'
 structures = source[source.index('typedef struct {\n    bool pending;'):source.index('/* Accessors are implemented below')].replace('static bool g_xhc_init_started;', '')
 model = r'''
 static unsigned stop_calls, disable_calls, frees, ring_frees, removes, hid_removes, ticks;
+static unsigned keyboard_controller_stops;
 static bool fail_stop, fail_disable, fail_halt, busy_storage, clock_fail;
 static bool publish_on_yield, delayed_command, force_expired, cancel_on_yield;
 static u32 delayed_code;
@@ -67,7 +68,10 @@ static bool xhci_storage_remove_device(xhci_controller_t *x,u8 slot)
 static bool xhci_storage_device_teardown_pending(xhci_controller_t *x,u8 s)
 {(void)x;(void)s;return false;}
 void xhci_hid_remove_device(u8 s,u64 gen)
-{(void)gen;assert(g_xhc_instance.devices[s].hardware_disabled);hid_removes++;}
+{assert(gen==42&&g_xhc_instance.devices[s].quarantined&&
+        !g_xhc_instance.devices[s].hid_armed);hid_removes++;}
+void usb_keyboard_retire_controller(void)
+{assert(g_xhc_instance.quarantined);keyboard_controller_stops++;}
 static void dma_free(dma_buffer_t b) {(void)b;frees++;}
 static uintptr_t virt_to_phys(void *v) {return (uintptr_t)v;}
 static void pmm_free_frame(uintptr_t p) {(void)p;frees++;}
@@ -133,6 +137,7 @@ static xhci_controller_t *init(void){memset(&g_xhc_instance,0,sizeof(g_xhc_insta
  ring_trbs[0].param1=0x8000;ring_trbs[0].status=512;
  ring_trbs[0].control=XHCI_TRB_CTRL_TYPE_SET(XHCI_TRB_TYPE_NORMAL);
  stop_calls=disable_calls=frees=ring_frees=removes=hid_removes=ticks=0;
+ keyboard_controller_stops=0;
  fail_stop=fail_disable=fail_halt=busy_storage=clock_fail=false;
  publish_on_yield=delayed_command=force_expired=cancel_on_yield=false;
  delayed_code=XHCI_COMP_SUCCESS;return x;}
@@ -194,22 +199,24 @@ int main(void){xhci_trb_t e={0};xhci_controller_t*x=init();
  e=(xhci_trb_t){.param1=0x1000,.status=XHCI_COMP_SUCCESS<<24,.control=(1U<<24)|(1U<<16)};
  assert(xhci_route_transfer_event(x,&e)==XHCI_TRANSFER_EVENT_STALE);
  assert(!xhci_arm_transfer_wait(x,1,1,0x1000,0x1000,0x1000));
- busy_storage=true;assert(!xhci_cleanup_failed_device(x,&x->devices[1]));assert(!stop_calls&&!frees);
+ busy_storage=true;assert(!xhci_cleanup_failed_device(x,&x->devices[1]));
+ assert(hid_removes==1&&!stop_calls&&!frees);
  busy_storage=false;assert(xhci_cleanup_failed_device(x,&x->devices[1]));
  assert(!(x->pending_device_teardowns[0] & (1U<<1)));
  assert(!x->pending_device_removal_event[1]);
- assert(stop_calls==1&&disable_calls==1&&ring_frees==1&&frees==2&&hid_removes==1);
+ assert(stop_calls==1&&disable_calls==1&&ring_frees==1&&frees==2);
  assert(!xhci_cleanup_failed_device(x,&x->devices[1]));assert(stop_calls==1);
  x=init();arm(x);xhci_timeout_transfer_wait(x);fail_stop=true;
- assert(!xhci_cleanup_failed_device(x,&x->devices[1]));assert(!disable_calls&&!frees);
+ assert(!xhci_cleanup_failed_device(x,&x->devices[1]));assert(hid_removes==1&&!disable_calls&&!frees);
  assert(!xhci_cleanup_failed_device(x,&x->devices[1]));assert(stop_calls==1);
  x=init();arm(x);xhci_timeout_transfer_wait(x);fail_disable=true;
- assert(!xhci_cleanup_failed_device(x,&x->devices[1]));assert(!frees&&!ring_frees&&!hid_removes&&!removes);
+ assert(!xhci_cleanup_failed_device(x,&x->devices[1]));assert(hid_removes==1&&!frees&&!ring_frees&&!removes);
  assert(!xhci_cleanup_failed_device(x,&x->devices[1]));assert(disable_calls==1);
  x=init();arm(x);fail_halt=true;xhci_shutdown(x);assert(x->quarantined&&!x->halt_confirmed);
+ assert(keyboard_controller_stops==1);
  xhci_dma_free((void*)0x8000,4096);assert(!frees&&!ring_frees);
  assert(!xhci_arm_command_wait(x,XHCI_TRB_TYPE_DISABLE_SLOT,0x2000,1));
- xhci_shutdown(x);assert(!ring_frees);
+ xhci_shutdown(x);assert(!ring_frees&&keyboard_controller_stops==1);
  x=init();xhci_shutdown(x);assert(x->halt_confirmed&&!ring_frees);
  x=init();arm(x);x->transfer_completion.status=XHCI_COMP_STALL_ERR<<24;
  x->transfer_completion_ready=true;assert(xhci_wait_for_transfer_completion(x,&e)==XHCI_ERR_TRANSACTION);

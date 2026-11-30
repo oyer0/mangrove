@@ -16,6 +16,7 @@
 #include <kprint.h>
 #include <stddef.h>
 #include <block.h>
+#include <drivers/input/keyboard.h>
 #include <input_trace.h>
 #include <x250_boot_trace.h>
 
@@ -340,6 +341,7 @@ void xhci_quarantine_controller(xhci_controller_t *xhc)
     /* A timed-out command cannot be bypassed with another command: the
      * command ring itself is uncertain.  Halt once; never recycle its rings. */
     xhc->state = XHCI_CONTROLLER_FAILED;
+    usb_keyboard_retire_controller();
     xhc->halt_confirmed = xhci_stop(xhc) == XHCI_SUCCESS;
     kprint("[xHCI] controller quarantined; halt %s; rings retained\n",
            xhc->halt_confirmed ? "confirmed" : "unconfirmed");
@@ -2286,6 +2288,10 @@ static bool xhci_cleanup_failed_device(xhci_controller_t *xhc,
     xhc->has_quarantined_slots = true;
     dev->quarantined = true;
     dev->hid_armed = false;
+    /* The input stream ends even if stop or DMA teardown cannot complete.
+     * Retirement is idempotent for this instance on a later cleanup retry. */
+    if (dev->class_flags & XHCI_DEVICE_CLASS_HID)
+        xhci_hid_remove_device(slot_id, dev->instance_generation);
     if (dev->recovery_failed || xhc->quarantined)
         return false;
     if (!xhci_storage_prepare_teardown(xhc, slot_id))
@@ -2325,8 +2331,6 @@ static bool xhci_cleanup_failed_device(xhci_controller_t *xhc,
             xhci_storage_device_teardown_pending(xhc, slot_id))
             return false;
     }
-    if (dev->class_flags & XHCI_DEVICE_CLASS_HID)
-        xhci_hid_remove_device(slot_id, dev->instance_generation);
     dev->state = XHCI_DEVICE_NO_SLOT;
     for (u8 dci = 1; dci < 32; dci++) {
         for (u32 i = 0; i < XHCI_TRANSFER_RECORD_SLOTS; i++) {

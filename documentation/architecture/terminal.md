@@ -171,19 +171,23 @@ that the old session and its owners have retired, then discards cooked
 type-ahead before the next login. Physical locks and per-source modifier
 snapshot semantics survive these ownership changes.
 
-USB detach emits breaks for the source's remembered keys and modifiers and
-stops its repeat timer. Reports from a retired USB instance cannot recreate
-its state. Invalid rollover snapshots, USB transfer loss, and PS/2 decoder
-errors publish `RESET` with that source. PS/2 provides no reliable detach
-notification. A silent disconnect looks like a held key until a decoder
-reset or the end of the input claim. A reset has key, code point, and
-modifier fields zero. Clear tracked holds for the named source, or for every
-source when the reset source is zero. When the bounded raw queue loses a
-physical transition or source reset, it retains the valid queued prefix, drops
-new raw records until that prefix has drained, and delivers one global reset
-before accepting more raw input. Coalescing or dropping a repeat by itself
-does not lose a held-key transition. Version-1 and single-key readers skip
-release, passive, and reset records. These readers have no held-state contract.
+USB slot teardown emits breaks for the source's remembered keys and modifiers
+and stops its repeat timer before attempting hardware cleanup. This covers
+detach and fatal transfer errors that retire the slot, even if hardware
+resources must be retained. An unrecoverable xHCI controller failure retires
+all its keyboard sources. Reports from a retired USB instance cannot recreate
+its state. Invalid rollover snapshots, a lost report on a still-live USB slot,
+and PS/2 decoder errors publish `RESET` with that source. PS/2
+provides no reliable detach notification. A silent disconnect looks like a
+held key until a decoder reset or the end of the input claim. A reset has
+key, code point, and modifier fields zero. Clear tracked holds for the named
+source, or for every source when the reset source is zero. When the bounded
+raw queue loses a physical transition or source reset, it retains the valid
+queued prefix, drops new raw records until that prefix has drained, and
+delivers one global reset before accepting more raw input. Coalescing or
+dropping a repeat by itself does not lose a held-key transition. Version-1 and
+single-key readers skip release, passive, and reset records. These readers have
+no held-state contract.
 
 The normal screen and alternate screen each use their existing 512-row cell
 ring; scrollback does not add a second history store. Visible rows occupy part

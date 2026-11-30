@@ -150,7 +150,22 @@ int main(void) {
     atomic_store(&fake_time, UINT64_MAX / 2U + 1000U);
     keyboard_update();
     assert(atomic_load(&output_count) > before_remove);
-    puts("keyboard input: repeat delay/release, concurrent HID/PIT updates, detach and generation checks passed");
+
+    /* A failed controller closes every USB source, including the source of
+     * an in-flight report that has not reached the keyboard state machine. */
+    atomic_store(&raw_mode, true);
+    atomic_store(&raw_event_count, 0);
+    usb_keyboard_handler(10, 100, 0, key_a, 1);
+    usb_keyboard_retire_controller();
+    assert(atomic_load(&raw_event_count) == 3);
+    assert(raw_events[1].source == 9 && raw_events[1].flags == TERMINAL_KEY_EVENT_RELEASE);
+    assert(raw_events[2].source == 10 && raw_events[2].flags == TERMINAL_KEY_EVENT_RELEASE);
+    usb_keyboard_handler(10, 100, 0, key_a, 1);
+    usb_keyboard_handler(11, 110, 0, key_a, 1);
+    atomic_fetch_add(&fake_time, 1000);
+    keyboard_update();
+    assert(atomic_load(&raw_event_count) == 3);
+    puts("keyboard input: repeat delay/release, concurrent HID/PIT updates, and source retirement passed");
 }
 '''
 

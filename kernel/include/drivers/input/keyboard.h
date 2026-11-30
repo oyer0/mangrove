@@ -32,3 +32,4 @@ void usb_keyboard_handler(u8 slot_id, u64 device_generation,
                           u8 modifier_mask, const u8 *key_codes, u8 count);
 void usb_keyboard_remove(u8 slot_id, u64 device_generation);
 void usb_keyboard_reset(u8 slot_id, u64 device_generation);
+void usb_keyboard_retire_controller(void);

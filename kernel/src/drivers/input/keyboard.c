@@ -135,6 +135,7 @@ typedef struct {
 } usb_keyboard_source_t;
 
 static usb_keyboard_source_t usb_keyboard_sources[256];
+static bool usb_keyboard_controller_retired;
 
 static void usb_keyboard_sources_init(void)
 {
@@ -456,6 +457,22 @@ static void usb_keyboard_clear(usb_keyboard_source_t *source, u8 slot)
     __builtin_memset(source->previous_keys, 0, sizeof(source->previous_keys));
 }
 
+void usb_keyboard_retire_controller(void)
+{
+    /* The system's xHCI controller cannot restart after quarantine.
+     * Close admission before clearing sources, including late callbacks. */
+    __atomic_store_n(&usb_keyboard_controller_retired, true, __ATOMIC_RELEASE);
+    for (u32 slot = 1; slot < 256U; slot++) {
+        usb_keyboard_source_t *source = &usb_keyboard_sources[slot];
+        u64 flags = spin_lock_irqsave(&source->state_lock);
+        if (source->active) {
+            usb_keyboard_clear(source, (u8)slot);
+            source->active = false;
+        }
+        spin_unlock_irqrestore(&source->state_lock, flags);
+    }
+}
+
 void usb_keyboard_remove(u8 slot_id, u64 device_generation)
 {
     if (!slot_id || !device_generation) return;
@@ -504,7 +521,8 @@ void usb_keyboard_handler(u8 slot_id, u64 device_generation,
     }
     usb_keyboard_source_t *source = &usb_keyboard_sources[slot_id];
     u64 flags = spin_lock_irqsave(&source->state_lock);
-    if (device_generation < source->generation ||
+    if (__atomic_load_n(&usb_keyboard_controller_retired, __ATOMIC_ACQUIRE) ||
+        device_generation < source->generation ||
         (device_generation == source->generation && !source->active)) {
         spin_unlock_irqrestore(&source->state_lock, flags);
         return;
