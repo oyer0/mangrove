@@ -5,7 +5,7 @@ It has its own UEFI loader, Pith kernel, loam C library, and native userspace.
 It does not use Linux or another existing kernel. The aim is to build a usable
 desktop operating system.
 
-![Mangrove running the info command in Shoot](documentation/assets/mangrove-info.png)
+![Mangrove running the about command in Shoot](documentation/assets/mangrove-info.png)
 
 ## Features
 
