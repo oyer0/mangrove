@@ -33,6 +33,11 @@ status is stated in the relevant sections below:
   atomic transfers, and session isolation. Source-process exit does not destroy
   published clipboard content. The initial implementation may transfer only
   UTF-8 plain text.
+- The native console has no clipboard interaction or text selection for
+  copying. Shoot provides no command-line selection or clipboard shortcuts.
+  Reed and other native applications can use the session clipboard through
+  its public native API. Clipboard interaction in graphical terminal
+  applications is a separate desktop design decision.
 - Internationalization is a permanent architecture goal. Valid text should be
   preserved even when the current console cannot fully enter or render it.
 
@@ -209,12 +214,9 @@ exits at the current cursor and clears highlights. Editing commands are
 unavailable in Search mode.
 
 Shoot retains its line editing, history, completion, and process-control
-semantics. It may reuse shared text boundaries and clipboard client functions,
-but not Reed's modal keymap. Ctrl+C should remain available for line
-cancellation or foreground process control, according to terminal state; it
-must not silently become copy. Alt+C/X/V are candidate clipboard operations
-for a selected command-line range, but are not approved bindings. Tab
-completion and Up/Down history retain priority.
+semantics. Ctrl+C cancels the line at an active prompt or requests cooperative
+interruption of a foreground process. Tab completes the current token and
+Up/Down navigate history.
 
 ## Clipboard architecture
 
