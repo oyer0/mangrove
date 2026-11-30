@@ -279,8 +279,10 @@ class ReedControl:
                 if self.shell_submit(qmp,part,text,'list','shell-list-spaced-filename-submit'):
                     self.shell_stage=28
         elif self.shell_stage==28:
-            if (self.shell_input(text,self.shell_prompt)==self.shell_prompt and
-                    "'hello world!'" in text):
+            if self.shell_input(text,self.shell_prompt)==self.shell_prompt:
+                if "'hello world!'" not in text:
+                    raise ValueError('spaced filename missing from completed listing; '
+                                     'verify fstest was built with FSTEST_REED_NO_CONFLICT=1')
                 self.record(qmp,part,text,'list-space-filename',None)
                 self.shell_stage=18;self.shell_typed=0
         elif self.shell_stage==18:

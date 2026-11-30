@@ -53,4 +53,19 @@ with tempfile.TemporaryDirectory(prefix='mangrove-reed-watchdog-') as directory:
     else:
         raise AssertionError('stalled post-Reed workflow was accepted')
 
-print('Reed guest controller: post-editor no-progress fails with stage diagnostics')
+    control.shell_stage = 28
+    control.shell_prompt = 'developer /vol/QUAL_MGFS/work:'
+    control.shell_progress = time.monotonic()
+    try:
+        control.observe(None, 'seed.txt\n' + control.shell_prompt, Path(directory), 0)
+    except ValueError as error:
+        assert 'FSTEST_REED_NO_CONFLICT=1' in str(error)
+    else:
+        raise AssertionError('completed listing without the fixture filename was accepted')
+
+    control.record = lambda *_: None
+    control.observe(None, "'hello world!'  seed.txt\n" + control.shell_prompt,
+                    Path(directory), 0)
+    assert control.shell_stage == 18
+
+print('Reed guest controller: stalled workflow and missing filename fixture diagnosed')

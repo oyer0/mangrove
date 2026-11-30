@@ -68,13 +68,16 @@ make test-guest-reed GUEST_REED_BUILD="$PWD/build/guest-reed-build" \
   GUEST_REED_ACCEL=tcg
 ```
 
-This target uses the ordinary production hybrid kernel and a test-only `fstest`
-mode. Its two-vCPU interactive Shoot child receives normal emulated USB HID
-events. Fstest keeps its assertion log redirected to a file but explicitly
-selects its writable console handle as stdout for interactive Shoot and Reed
-children. Script children continue to inherit the log destination. Screen
-controls in the canonical output stream follow stdout; a console input handle
-alone does not make redirected output interactive.
+This target uses the production hybrid allocator, a guest build with
+`RTC_UTC_TRUST=1` for the clock checks, and a test-only `fstest` mode.
+When invoking the runner directly with `--reed-no-conflict`, use a fresh
+build with both `RTC_UTC_TRUST=1` and `FSTEST_REED_NO_CONFLICT=1`. The latter
+stages the quoted filename probes and Reed launch script. The two-vCPU
+interactive Shoot child receives emulated USB HID events. Fstest redirects
+its assertion log to a file and selects its writable console handle as stdout
+for interactive Shoot and Reed children. Script children inherit the log
+destination. The stdout destination determines whether the canonical output
+stream's screen controls apply.
 
 It checks command completion, cursor insertion, a command longer than
 the terminal width, redirection, `history` Up/Down draft restoration, command
